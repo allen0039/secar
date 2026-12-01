@@ -998,6 +998,9 @@ func TestManagerHotSwapKeepsInFlightRequestOnOldTransport(t *testing.T) {
 
 	cfg := managerConfig()
 	cfg.Proxy.DefaultURL = firstProxy.URL
+	avfanSource := cfg.Sources["avfan"]
+	avfanSource.Proxy = ModeInherit
+	cfg.Sources["avfan"] = avfanSource
 	manager, err := NewManager(ctx, &memorySettingStore{}, cfg)
 	if err != nil {
 		t.Fatal(err)
