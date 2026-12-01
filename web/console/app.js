@@ -149,7 +149,7 @@ async function api(path, options = {}) {
     }
     let message = payload?.error?.message || `请求失败（HTTP ${response.status}）`;
     if (code === "login_required") {
-      message = "AVFan 登录态无效或已过期，请重新登录后粘贴最新 Cookie。";
+      message = "AVFan 返回了登录页：请刷新 avfan.com 后重新复制最新的 sess_af，不要使用旧请求里的 Cookie。";
     }
     throw new APIError(message, response.status, code);
   }

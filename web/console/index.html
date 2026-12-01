@@ -384,9 +384,9 @@
             <input id="setting-avfan-url" type="url" placeholder="https://avfan.com">
           </label>
           <label>登录会话 Cookie
-            <textarea id="setting-avfan-cookie" rows="3" placeholder="登录 AVFan 后粘贴 sess_af Cookie；留空保留已保存值" spellcheck="false"></textarea>
+            <textarea id="setting-avfan-cookie" rows="3" placeholder="粘贴 sess_af 的值，或整段 Cookie（只会提取 sess_af）；留空保留已保存值" spellcheck="false"></textarea>
           </label>
-          <p class="fine-print">AVFan 登录需要图片验证码，请先在浏览器完成登录，再粘贴 Cookie 进行校验和加密保存。</p>
+          <p class="fine-print">AVFan 登录需要图片验证码。请刷新 avfan.com 后从最新一次请求复制 sess_af；旧请求里的 Cookie 可能已经失效。</p>
           <div class="test-row">
             <span id="avfan-secret-state" class="secret-state"></span>
             <button id="login-avfan" class="button subtle" type="button">验证并保存登录态</button>

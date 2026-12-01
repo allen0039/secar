@@ -123,6 +123,23 @@ func TestClientSendsSessionCookie(t *testing.T) {
 	}
 }
 
+func TestNormalizeCookieExtractsSessionFromRequestHeader(t *testing.T) {
+	header := "Cookie: locale=en; legal_age=1; cf_clearance=browser-bound; " +
+		"remember_token=old-remember-token; sess_af=token%2Fvalue; path=/"
+	if got, want := NormalizeCookie(header), "sess_af=token%2Fvalue"; got != want {
+		t.Fatalf("NormalizeCookie() = %q, want %q", got, want)
+	}
+}
+
+func TestNormalizeCookiePrefersExplicitSessionCookie(t *testing.T) {
+	if got, want := NormalizeCookie("sess_af=token-value"), "sess_af=token-value"; got != want {
+		t.Fatalf("NormalizeCookie() = %q, want %q", got, want)
+	}
+	if got, want := NormalizeCookie("remember_token=fallback"), "remember_token=fallback"; got != want {
+		t.Fatalf("NormalizeCookie() = %q, want %q", got, want)
+	}
+}
+
 func TestCheckSessionRejectsLoginRedirect(t *testing.T) {
 	fetcher := &mockFetcher{
 		err: &fetch.Error{Kind: fetch.LoginRequired, Status: 200, Message: "login page"},

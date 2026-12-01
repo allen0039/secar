@@ -47,7 +47,19 @@ func (c *Client) WithCookie(cookie string) *Client {
 
 func NormalizeCookie(value string) string {
 	value = strings.TrimSpace(value)
-	if value == "" || strings.Contains(value, "=") {
+	if value == "" {
+		return value
+	}
+	if len(value) >= len("cookie:") && strings.EqualFold(value[:len("cookie:")], "cookie:") {
+		value = strings.TrimSpace(value[len("cookie:"):])
+	}
+	for _, part := range strings.Split(value, ";") {
+		name, session, ok := strings.Cut(part, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(name), "sess_af") {
+			return "sess_af=" + strings.TrimSpace(session)
+		}
+	}
+	if strings.Contains(value, "=") {
 		return value
 	}
 	return "sess_af=" + value

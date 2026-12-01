@@ -134,10 +134,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.1.1
+docker pull ghcr.io/allen0039/secar:0.1.2
 ```
 
-`0.1.1` is the current public test release. Pin an exact version in production;
+`0.1.2` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
