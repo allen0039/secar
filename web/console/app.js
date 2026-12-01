@@ -149,7 +149,17 @@ async function api(path, options = {}) {
     }
     let message = payload?.error?.message || `请求失败（HTTP ${response.status}）`;
     if (code === "login_required") {
-      message = "AVFan 返回了登录页：请刷新 avfan.com 后重新复制最新的 sess_af，不要使用旧请求里的 Cookie。";
+      message =
+        "AVFan 登录态无效：请复制完整 Cookie（至少包含 sess_af 和 remember_token）。只复制 sess_af 不足以登录。";
+    } else if (code === "avfan_cookie_incomplete") {
+      message =
+        "AVFan Cookie 不完整：还需要 remember_token。请在 Chrome DevTools → Application → Cookies → avfan.com 复制 remember_token，与 sess_af 一起粘贴。";
+    } else if (code === "network_blocked") {
+      message =
+        "AVFan 拒绝了服务器当前网络出口（版权限制）：请确认 Mac 上的 Surge 和 AVFan 反向隧道在线，或更换可访问 AVFan 的出口。";
+    } else if (code === "challenge_detected") {
+      message =
+        "AVFan 触发了 Cloudflare/反爬验证：请确认出口网络可正常打开 avfan.com，或更换出口后重试。";
     }
     throw new APIError(message, response.status, code);
   }

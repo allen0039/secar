@@ -34,7 +34,7 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Proxy.DefaultURL != "" {
 		t.Fatalf("unexpected proxy %q", cfg.Proxy.DefaultURL)
 	}
-	if cfg.Sources["avfan"].Proxy != "inherit" {
+	if cfg.Sources["avfan"].Proxy != "direct" {
 		t.Fatalf("avfan proxy mode = %q", cfg.Sources["avfan"].Proxy)
 	}
 	if cfg.Delivery["qbittorrent"].Proxy != "direct" {

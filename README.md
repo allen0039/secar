@@ -257,8 +257,12 @@ attachments and rejects ED2K before any network request.
 
 ### Anti-bot responses
 
-- AVFan needs a valid session cookie. Without one the site answers with a
-  Cloudflare Turnstile 403 and remote search/ranking sync pauses for 15 minutes.
+- AVFan needs the complete login cookie, not just `sess_af`: copy the browser's
+  `Cookie` request header so `remember_token` is included. Without a valid
+  session the site answers with a login page or Cloudflare challenge.
+- Some data-center and proxy egress IPs receive the AVFan copyright block page.
+  Route AVFan through an egress that can open `avfan.com` normally; the synced
+  error names the block instead of treating it as an expired cookie.
 - Sehuatang can answer with a `safeid` / `static/safe/js` interstitial or a
   Cloudflare challenge. Refresh the cookie from a browser session; the source
   pauses for 15 minutes after a challenge.

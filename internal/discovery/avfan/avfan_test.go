@@ -126,8 +126,30 @@ func TestClientSendsSessionCookie(t *testing.T) {
 func TestNormalizeCookieExtractsSessionFromRequestHeader(t *testing.T) {
 	header := "Cookie: locale=en; legal_age=1; cf_clearance=browser-bound; " +
 		"remember_token=old-remember-token; sess_af=token%2Fvalue; path=/"
-	if got, want := NormalizeCookie(header), "sess_af=token%2Fvalue"; got != want {
+	if got, want := NormalizeCookie(header), "sess_af=token%2Fvalue; remember_token=old-remember-token"; got != want {
 		t.Fatalf("NormalizeCookie() = %q, want %q", got, want)
+	}
+}
+
+func TestNormalizeCookieKeepsRememberTokenFromCurlHeader(t *testing.T) {
+	header := `curl 'https://avfan.com/' -H 'cookie: sess_af=token-value; remember_token=remember-value; cf_clearance=bound'`
+	if got, want := NormalizeCookie(header), "sess_af=token-value; remember_token=remember-value"; got != want {
+		t.Fatalf("NormalizeCookie() = %q, want %q", got, want)
+	}
+}
+
+func TestNormalizeCookieTreatsBareValueAsSession(t *testing.T) {
+	if got, want := NormalizeCookie("abc+/def=="), "sess_af=abc+/def=="; got != want {
+		t.Fatalf("NormalizeCookie() = %q, want %q", got, want)
+	}
+}
+
+func TestHasRememberToken(t *testing.T) {
+	if HasRememberToken("sess_af=only") {
+		t.Fatal("sess_af alone must not be treated as a complete login")
+	}
+	if !HasRememberToken("sess_af=session; remember_token=token") {
+		t.Fatal("remember_token was not detected")
 	}
 }
 

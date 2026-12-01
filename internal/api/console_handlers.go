@@ -495,6 +495,10 @@ func (s *Server) loginAVFan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "login_required", "AVFan login session is invalid or expired")
 		return
 	}
+	if errors.Is(err, app.ErrAVFanCookieIncomplete) {
+		writeError(w, http.StatusBadRequest, "avfan_cookie_incomplete", "AVFan cookie must include remember_token; copy the full Cookie request header instead of only the sess_af value")
+		return
+	}
 	if err != nil {
 		var fetchErr *fetch.Error
 		if errors.As(err, &fetchErr) {

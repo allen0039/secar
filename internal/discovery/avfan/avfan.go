@@ -50,19 +50,82 @@ func NormalizeCookie(value string) string {
 	if value == "" {
 		return value
 	}
-	if len(value) >= len("cookie:") && strings.EqualFold(value[:len("cookie:")], "cookie:") {
-		value = strings.TrimSpace(value[len("cookie:"):])
-	}
-	for _, part := range strings.Split(value, ";") {
-		name, session, ok := strings.Cut(part, "=")
-		if ok && strings.EqualFold(strings.TrimSpace(name), "sess_af") {
-			return "sess_af=" + strings.TrimSpace(session)
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	if index := strings.Index(strings.ToLower(value), "cookie:"); index >= 0 {
+		value = strings.TrimSpace(value[index+len("cookie:"):])
+		value = strings.Trim(value, "'\"")
+		if cut := strings.IndexAny(value, "'\""); cut >= 0 {
+			value = value[:cut]
 		}
 	}
-	if strings.Contains(value, "=") {
-		return value
+	parsed := make(map[string]string)
+	for _, part := range strings.FieldsFunc(value, func(r rune) bool {
+		return r == ';' || r == '\n'
+	}) {
+		name, session, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		name = strings.ToLower(strings.TrimSpace(name))
+		session = strings.TrimSpace(session)
+		if session == "" {
+			continue
+		}
+		switch name {
+		case "sess_af", "remember_token":
+			parsed[name] = session
+		}
 	}
-	return "sess_af=" + value
+	parts := make([]string, 0, 2)
+	if session := parsed["sess_af"]; session != "" {
+		parts = append(parts, "sess_af="+session)
+	}
+	if token := parsed["remember_token"]; token != "" {
+		parts = append(parts, "remember_token="+token)
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, "; ")
+	}
+	if !looksLikeCookieHeader(value) {
+		return "sess_af=" + value
+	}
+	return value
+}
+
+func HasRememberToken(cookie string) bool {
+	for _, part := range strings.Split(cookie, ";") {
+		name, token, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && strings.EqualFold(strings.TrimSpace(name), "remember_token") && strings.TrimSpace(token) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeCookieHeader(value string) bool {
+	for _, part := range strings.FieldsFunc(value, func(r rune) bool {
+		return r == ';' || r == '\n'
+	}) {
+		name, _, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		valid := true
+		for _, char := range name {
+			if !unicode.IsLetter(char) && !unicode.IsDigit(char) && char != '_' && char != '-' && char != '.' {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) headers() map[string]string {
@@ -187,6 +250,7 @@ func (c *Client) CheckSession(ctx context.Context) (bool, error) {
 		URL:      c.baseURL + "/en/sign_in",
 		Purpose:  "avfan_login_check",
 		Headers:  c.headers(),
+		NoCache:  true,
 	})
 	if err != nil {
 		var fetchErr *fetch.Error

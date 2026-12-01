@@ -29,6 +29,7 @@ const (
 	Forbidden     Kind = "forbidden"
 	RateLimited   Kind = "rate_limited"
 	Challenge     Kind = "challenge"
+	Blocked       Kind = "blocked"
 	LoginRequired Kind = "login_required"
 	ParseError    Kind = "parse_error"
 	NetworkError  Kind = "network_error"
@@ -417,6 +418,9 @@ func challengeKind(reason string) Kind {
 	if reason == "login page" {
 		return LoginRequired
 	}
+	if reason == "network blocked by site" {
+		return Blocked
+	}
 	return Challenge
 }
 
@@ -656,6 +660,15 @@ func DetectChallenge(finalURL *url.URL, header http.Header, body []byte) string 
 	for _, marker := range captchaMarkers {
 		if strings.Contains(lower, marker) {
 			return "captcha verification page"
+		}
+	}
+	blockedMarkers := []string{
+		"due to copyright restrictions",
+		"network you are using cannot access the content",
+	}
+	for _, marker := range blockedMarkers {
+		if strings.Contains(lower, marker) {
+			return "network blocked by site"
 		}
 	}
 	if finalURL != nil {

@@ -383,10 +383,10 @@
           <label>站点地址
             <input id="setting-avfan-url" type="url" placeholder="https://avfan.com">
           </label>
-          <label>登录会话 Cookie
-            <textarea id="setting-avfan-cookie" rows="3" placeholder="粘贴 sess_af 的值，或整段 Cookie（只会提取 sess_af）；留空保留已保存值" spellcheck="false"></textarea>
+          <label>登录 Cookie（完整）
+            <textarea id="setting-avfan-cookie" rows="3" placeholder="粘贴完整 Cookie，例如 sess_af=...; remember_token=...；留空保留已保存值" spellcheck="false"></textarea>
           </label>
-          <p class="fine-print">AVFan 登录需要图片验证码。请刷新 avfan.com 后从最新一次请求复制 sess_af；旧请求里的 Cookie 可能已经失效。</p>
+          <p class="fine-print">只复制 sess_af 不足以登录。请在 Chrome DevTools → Network → 最新文档请求 → Request Headers → Cookie 复制整段，至少保留 sess_af 和 remember_token。</p>
           <div class="test-row">
             <span id="avfan-secret-state" class="secret-state"></span>
             <button id="login-avfan" class="button subtle" type="button">验证并保存登录态</button>

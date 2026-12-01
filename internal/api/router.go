@@ -413,6 +413,8 @@ func (s *Server) fetchOrInternalError(w http.ResponseWriter, err error) {
 			status, code = http.StatusForbidden, "forbidden"
 		case fetch.Challenge:
 			status, code = http.StatusForbidden, "challenge_detected"
+		case fetch.Blocked:
+			status, code = http.StatusForbidden, "network_blocked"
 		case fetch.NotFound:
 			status, code = http.StatusNotFound, "not_found"
 		case fetch.RateLimited:

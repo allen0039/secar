@@ -223,6 +223,9 @@ func TestProxySaveEncryptedBlankCredentialAndHotSwap(t *testing.T) {
 		cfg.Proxy.Enabled = true
 		cfg.Proxy.DefaultURL = proxyOne.URL
 		cfg.Proxy.Source = "config"
+		source := cfg.Sources["avfan"]
+		source.Proxy = "inherit"
+		cfg.Sources["avfan"] = source
 	})
 	token := env.csrf(t)
 
@@ -660,13 +663,15 @@ func TestAVFanChallengeDoesNotWriteDatabase(t *testing.T) {
 
 func TestAVFanLoginValidatesAndEncryptsSessionCookie(t *testing.T) {
 	const (
-		cookieName  = "sess_af"
-		cookieValue = "valid-session-value"
+		cookieName   = "sess_af"
+		cookieValue  = "valid-session-value"
+		rememberName = "remember_token"
+		remember     = "valid-remember-value"
 	)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/en/sign_in":
-			if r.Header.Get("Cookie") == cookieName+"="+cookieValue {
+			if r.Header.Get("Cookie") == cookieName+"="+cookieValue+"; "+rememberName+"="+remember {
 				http.Redirect(w, r, "/en", http.StatusFound)
 				return
 			}
@@ -687,7 +692,7 @@ func TestAVFanLoginValidatesAndEncryptsSessionCookie(t *testing.T) {
 	})
 	token := env.csrf(t)
 	status, body, _ := env.request(t, http.MethodPost, "/api/settings/integrations/avfan/login", map[string]any{
-		"cookie": cookieValue,
+		"cookie": "Cookie: " + cookieName + "=" + cookieValue + "; cf_clearance=browser-bound; " + rememberName + "=" + remember,
 	}, token)
 	if status != http.StatusOK || body["logged_in"] != true {
 		t.Fatalf("status=%d body=%#v", status, body)
@@ -703,7 +708,7 @@ func TestAVFanLoginValidatesAndEncryptsSessionCookie(t *testing.T) {
 	if bytes.Contains(rawSetting, []byte(cookieValue)) {
 		t.Fatal("AVFan cookie was stored in plaintext")
 	}
-	if got := env.app.Integrations.Settings().AVFanCookie; got != cookieName+"="+cookieValue {
+	if got := env.app.Integrations.Settings().AVFanCookie; got != cookieName+"="+cookieValue+"; "+rememberName+"="+remember {
 		t.Fatalf("stored AVFan cookie = %q", got)
 	}
 }

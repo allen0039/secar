@@ -134,7 +134,8 @@ http://127.0.0.1:18088/settings/proxy
 首次打开管理台后，建议按顺序完成：
 
 1. 在“设置”确认 AVFan 地址并决定是否开启自动榜单；
-2. 填写 SeHuaTang Cookie；
+2. 填写 AVFan 完整 Cookie（请求头里的 `sess_af` + `remember_token`，
+   只复制 `sess_af` 不足以登录）；
 3. 填写 qBittorrent API 地址、账号、密码和容器内保存目录；
 4. 如使用 CloudDrive2，填写 gRPC 地址、API Token 和远端目录；
 5. 使用“测试连接”验证 qBittorrent / CD2，再运行一次 AVFan 榜单更新；

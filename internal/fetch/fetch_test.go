@@ -177,6 +177,20 @@ func TestLoginPageDetection(t *testing.T) {
 	}
 }
 
+func TestNetworkBlockDetection(t *testing.T) {
+	body := `<html><body>Due to copyright restrictions, the network you are using cannot access the content of this site.</body></html>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	fetcher := newTestFetcher(t, 0, 1<<20, 0)
+	_, err := fetcher.Get(context.Background(), Request{SourceID: "avfan", URL: server.URL + "/en/sign_in"})
+	var fetchErr *Error
+	if !errors.As(err, &fetchErr) || fetchErr.Kind != Blocked {
+		t.Fatalf("expected network block, got %v", err)
+	}
+}
+
 func TestETagCacheAnd304(t *testing.T) {
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

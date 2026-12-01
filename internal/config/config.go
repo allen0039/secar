@@ -14,7 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var buildVersion = "0.1.2"
+var buildVersion = "0.1.3"
 
 // validSSLModes mirrors the modes accepted by libpq/pgx.
 var validSSLModes = map[string]bool{
@@ -192,7 +192,7 @@ func Defaults() Config {
 		Sources: map[string]Source{
 			"avfan": {
 				BaseURL:      "https://avfan.com",
-				Proxy:        "inherit",
+				Proxy:        "direct",
 				MinInterval:  Duration(time.Second),
 				Timeout:      Duration(30 * time.Second),
 				MaxRetries:   2,

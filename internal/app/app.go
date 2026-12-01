@@ -36,6 +36,7 @@ import (
 const ProbeURL = "https://avfan.com/en"
 
 var ErrAVFanSessionInvalid = errors.New("AVFan login session is invalid or expired")
+var ErrAVFanCookieIncomplete = errors.New("AVFan cookie is incomplete: remember_token is required")
 
 var avfanRankingKinds = []string{"hot_24h", "hot_7d", "hot_30d", "fanza_ranking"}
 
@@ -376,6 +377,9 @@ func (a *App) LoginAVFan(ctx context.Context, cookie string) (integrations.View,
 	cookie = avfan.NormalizeCookie(cookie)
 	if cookie == "" {
 		return integrations.View{}, errors.New("AVFan session cookie is required")
+	}
+	if !avfan.HasRememberToken(cookie) {
+		return integrations.View{}, ErrAVFanCookieIncomplete
 	}
 	settings := a.Integrations.Settings()
 	client := avfan.New(a.Fetcher, settings.AVFanBaseURL).WithCookie(cookie)
