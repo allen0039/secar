@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +138,26 @@ func TestSessionLoginFlow(t *testing.T) {
 	auth.now = func() time.Time { return now }
 	protected := auth.wrap(next, false)
 
+	fetchLoginCSRF := func(t *testing.T) (string, *http.Cookie) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		protected.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/login", nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("csrf page status = %d", recorder.Code)
+		}
+		match := regexp.MustCompile(`name="csrf_token" value="([^"]+)"`).FindStringSubmatch(recorder.Body.String())
+		if len(match) != 2 {
+			t.Fatalf("csrf token missing from login page: %q", recorder.Body.String())
+		}
+		for _, cookie := range recorder.Result().Cookies() {
+			if cookie.Name == loginCSRFCookieName {
+				return match[1], cookie
+			}
+		}
+		t.Fatal("login CSRF cookie missing")
+		return "", nil
+	}
+
 	t.Run("home page renders the login page", func(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/", nil)
 		request.Header.Set("Accept", "text/html")
@@ -191,9 +212,12 @@ func TestSessionLoginFlow(t *testing.T) {
 	})
 
 	t.Run("wrong password keeps the login page", func(t *testing.T) {
+		csrf, csrfCookie := fetchLoginCSRF(t)
 		form := url.Values{"username": {"user"}, "password": {"wrong"}}
+		form.Set("csrf_token", csrf)
 		request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.AddCookie(csrfCookie)
 		recorder := httptest.NewRecorder()
 		protected.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusUnauthorized {
@@ -206,9 +230,12 @@ func TestSessionLoginFlow(t *testing.T) {
 
 	var sessionCookie *http.Cookie
 	t.Run("successful login sets a persistent session cookie", func(t *testing.T) {
+		csrf, csrfCookie := fetchLoginCSRF(t)
 		form := url.Values{"username": {"user"}, "password": {"pass"}, "next": {"/#settings"}}
+		form.Set("csrf_token", csrf)
 		request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.AddCookie(csrfCookie)
 		recorder := httptest.NewRecorder()
 		protected.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusSeeOther {
@@ -231,6 +258,36 @@ func TestSessionLoginFlow(t *testing.T) {
 		}
 		if sessionCookie.MaxAge != int(sessionTTL.Seconds()) {
 			t.Fatalf("cookie max age = %d", sessionCookie.MaxAge)
+		}
+	})
+
+	t.Run("opaque browser origin is accepted with a valid login token", func(t *testing.T) {
+		csrf, csrfCookie := fetchLoginCSRF(t)
+		form := url.Values{"username": {"user"}, "password": {"pass"}}
+		form.Set("csrf_token", csrf)
+		request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set("Origin", "null")
+		request.AddCookie(csrfCookie)
+		recorder := httptest.NewRecorder()
+		protected.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d", recorder.Code)
+		}
+	})
+
+	t.Run("cross-origin login is rejected even with a valid token", func(t *testing.T) {
+		csrf, csrfCookie := fetchLoginCSRF(t)
+		form := url.Values{"username": {"user"}, "password": {"pass"}}
+		form.Set("csrf_token", csrf)
+		request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set("Origin", "https://evil.example")
+		request.AddCookie(csrfCookie)
+		recorder := httptest.NewRecorder()
+		protected.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusForbidden {
+			t.Fatalf("status = %d", recorder.Code)
 		}
 	})
 
@@ -268,6 +325,7 @@ func TestSessionLoginFlow(t *testing.T) {
 
 	t.Run("logout clears the session cookie", func(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/logout", nil)
+		request.Header.Set("Origin", "null")
 		recorder := httptest.NewRecorder()
 		protected.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusSeeOther || recorder.Header().Get("Location") != "/login" {

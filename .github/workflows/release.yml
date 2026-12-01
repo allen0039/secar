@@ -106,7 +106,7 @@ jobs:
           cat > release-notes.md <<EOF
           ## SECAR ${TAG} (beta)
 
-          首个公开测试版，提供单二进制服务、管理台、PostgreSQL 持久化以及
+          公开测试版，提供单二进制服务、管理台、PostgreSQL 持久化以及
           qBittorrent / CloudDrive2 / Emby / Telegram 集成。
 
           ### Container image
