@@ -1,0 +1,61 @@
+{
+  "base_url": "https://sehuatang.invalid/",
+  "pages": [
+    {
+      "role": "list",
+      "file": "list.html",
+      "request_url": "/forum.php?mod=forumdisplay&fid=103&page=1",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "detail-magnet",
+      "file": "detail-magnet.html",
+      "request_url": "/thread-100001-1-1.html",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "detail-ed2k",
+      "file": "detail-ed2k.html",
+      "request_url": "/thread-100002-1-1.html",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "detail-torrent",
+      "file": "detail-torrent.html",
+      "request_url": "/thread-100003-1-1.html",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "list-page-2",
+      "file": "list-page2.html",
+      "request_url": "/forum-103-2.html",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "login-expired",
+      "file": "login-expired.html",
+      "request_url": "/member.php?mod=logging&action=login",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "challenge",
+      "file": "challenge.html",
+      "request_url": "/forum.php?mod=forumdisplay&fid=103&page=1&fixture=challenge",
+      "status": 403,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "attachment-torrent",
+      "file": "attachments/EBWH-362-fixture.torrent",
+      "request_url": "/forum.php?mod=attachment&aid=fixtureattachment",
+      "status": 200,
+      "content_type": "application/x-bittorrent"
+    }
+  ]
+}

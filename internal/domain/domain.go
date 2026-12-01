@@ -1,0 +1,258 @@
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+	"time"
+)
+
+type Performer struct {
+	Name   string `json:"name"`
+	Gender string `json:"gender,omitempty"`
+}
+
+type Movie struct {
+	ID              string         `json:"id"`
+	ExternalID      string         `json:"external_id,omitempty"`
+	SourceID        string         `json:"source_id,omitempty"`
+	URL             string         `json:"url,omitempty"`
+	NormalizedCode  string         `json:"normalized_code"`
+	Title           string         `json:"title"`
+	Description     string         `json:"description,omitempty"`
+	ReleaseDate     string         `json:"release_date,omitempty"`
+	DurationMinutes int            `json:"duration_minutes,omitempty"`
+	Rating          float64        `json:"rating,omitempty"`
+	RatingCount     int            `json:"rating_count,omitempty"`
+	CoverURL        string         `json:"cover_url,omitempty"`
+	Maker           string         `json:"maker,omitempty"`
+	Publisher       string         `json:"publisher,omitempty"`
+	Series          string         `json:"series,omitempty"`
+	Directors       []string       `json:"directors,omitempty"`
+	Performers      []Performer    `json:"performers,omitempty"`
+	Tags            []string       `json:"tags,omitempty"`
+	ParseWarnings   []string       `json:"parse_warnings,omitempty"`
+	Metadata        map[string]any `json:"metadata,omitempty"`
+	CreatedAt       time.Time      `json:"created_at,omitempty"`
+	UpdatedAt       time.Time      `json:"updated_at,omitempty"`
+}
+
+type RankingEntry struct {
+	Rank  int     `json:"rank"`
+	Page  int     `json:"page,omitempty"`
+	Movie Movie   `json:"movie"`
+	Score float64 `json:"score,omitempty"`
+}
+
+type Ranking struct {
+	ID         string         `json:"id"`
+	SourceID   string         `json:"source_id"`
+	Kind       string         `json:"kind"`
+	CapturedAt time.Time      `json:"captured_at"`
+	Page       int            `json:"page"`
+	Pages      int            `json:"pages,omitempty"`
+	RawHash    string         `json:"raw_hash"`
+	Entries    []RankingEntry `json:"entries"`
+}
+
+type Resource struct {
+	ID          string          `json:"id"`
+	SourceID    string          `json:"source_id"`
+	PostID      string          `json:"post_id,omitempty"`
+	MovieID     string          `json:"movie_id,omitempty"`
+	AssetType   string          `json:"asset_type"`
+	URI         string          `json:"-"`
+	URIHash     string          `json:"uri_hash,omitempty"`
+	Infohash    string          `json:"infohash,omitempty"`
+	ED2KHash    string          `json:"ed2k_hash,omitempty"`
+	TorrentSHA1 string          `json:"torrent_sha1,omitempty"`
+	Name        string          `json:"name"`
+	SizeBytes   int64           `json:"size_bytes,omitempty"`
+	Quality     []string        `json:"quality,omitempty"`
+	Subtitles   []string        `json:"subtitles,omitempty"`
+	PublishedAt string          `json:"published_at,omitempty"`
+	Attachment  string          `json:"attachment_name,omitempty"`
+	BodyText    string          `json:"-"`
+	Payload     *TorrentPayload `json:"-"`
+	Metadata    map[string]any  `json:"metadata,omitempty"`
+	CreatedAt   time.Time       `json:"created_at,omitempty"`
+}
+
+type TorrentPayload struct {
+	FileName string `json:"-"`
+	MIMEType string `json:"-"`
+	Size     int64  `json:"-"`
+	SHA256   string `json:"-"`
+	Data     []byte `json:"-"`
+}
+
+type ContentPost struct {
+	ID            string    `json:"id"`
+	SourceID      string    `json:"source_id"`
+	ExternalID    string    `json:"external_id"`
+	ForumID       string    `json:"forum_id,omitempty"`
+	Title         string    `json:"title"`
+	URL           string    `json:"url,omitempty"`
+	Author        string    `json:"author,omitempty"`
+	PublishedAt   string    `json:"published_at,omitempty"`
+	BodyText      string    `json:"-"`
+	ContentHash   string    `json:"content_hash"`
+	ParseWarnings []string  `json:"parse_warnings,omitempty"`
+	FetchedAt     time.Time `json:"fetched_at,omitempty"`
+}
+
+type DeliveryState string
+
+const (
+	DeliveryPending          DeliveryState = "pending"
+	DeliverySubmitted        DeliveryState = "submitted"
+	DeliveryDownloading      DeliveryState = "downloading"
+	DeliveryCompleted        DeliveryState = "completed"
+	DeliverySkippedDuplicate DeliveryState = "skipped_duplicate"
+	DeliveryFailed           DeliveryState = "failed"
+)
+
+type DeliveryJob struct {
+	ID          string        `json:"id"`
+	MovieID     string        `json:"movie_id"`
+	ResourceID  string        `json:"resource_id"`
+	TargetID    string        `json:"target_id"`
+	SavePath    string        `json:"save_path"`
+	DeliveryKey string        `json:"delivery_key"`
+	State       DeliveryState `json:"state"`
+	RetryRound  int           `json:"retry_round"`
+	ExternalID  string        `json:"external_id,omitempty"`
+	CreatedAt   time.Time     `json:"created_at,omitempty"`
+	UpdatedAt   time.Time     `json:"updated_at,omitempty"`
+}
+
+type DeliveryJobView struct {
+	DeliveryJob
+	AssetType  string `json:"asset_type"`
+	Name       string `json:"name"`
+	MovieCode  string `json:"movie_code,omitempty"`
+	MovieTitle string `json:"movie_title,omitempty"`
+}
+
+type MatchStatus string
+
+const (
+	MatchAutomatic MatchStatus = "automatic"
+	MatchReview    MatchStatus = "review"
+	MatchRejected  MatchStatus = "rejected"
+)
+
+type Candidate struct {
+	Resource Resource    `json:"resource"`
+	Score    int         `json:"score"`
+	Reason   string      `json:"reason"`
+	Status   MatchStatus `json:"status"`
+}
+
+type DeliveryCapability struct {
+	Target    string `json:"target"`
+	AssetType string `json:"asset_type"`
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+type EmbyItem struct {
+	ID             string            `json:"id"`
+	EmbyID         string            `json:"emby_id"`
+	Name           string            `json:"name"`
+	Path           string            `json:"path,omitempty"`
+	Code           string            `json:"code,omitempty"`
+	MovieID        string            `json:"movie_id,omitempty"`
+	ProviderIDs    map[string]string `json:"provider_ids,omitempty"`
+	ProductionYear int               `json:"production_year,omitempty"`
+	PremiereDate   string            `json:"premiere_date,omitempty"`
+	DateCreated    string            `json:"date_created,omitempty"`
+	LastSeenAt     time.Time         `json:"last_seen_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
+}
+
+type EmbyStats struct {
+	Items                int        `json:"items"`
+	LinkedMovies         int        `json:"linked_movies"`
+	Movies               int        `json:"movies"`
+	MoviesWithoutEmby    int        `json:"movies_without_emby"`
+	ItemsWithoutMovie    int        `json:"items_without_movie"`
+	ItemsWithoutMetadata int        `json:"items_without_metadata"`
+	ItemsWithoutCode     int        `json:"items_without_code"`
+	CoveragePercent      float64    `json:"coverage_percent"`
+	LastSyncAt           *time.Time `json:"last_sync_at,omitempty"`
+}
+
+type ScrapeStats struct {
+	Movies              int     `json:"movies"`
+	Complete            int     `json:"complete"`
+	Unscraped           int     `json:"unscraped"`
+	MissingCover        int     `json:"missing_cover"`
+	MissingDescription  int     `json:"missing_description"`
+	MissingPerformers   int     `json:"missing_performers"`
+	MissingMaker        int     `json:"missing_maker"`
+	MissingCode         int     `json:"missing_code"`
+	ScrapeCompleteRatio float64 `json:"scrape_complete_ratio"`
+}
+
+type WatchEvent struct {
+	ID        string         `json:"id"`
+	MovieID   string         `json:"movie_id"`
+	EventType string         `json:"event_type"`
+	Source    string         `json:"source,omitempty"`
+	Weight    float64        `json:"weight,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
+}
+
+type Recommendation struct {
+	Movie        Movie    `json:"movie"`
+	Score        float64  `json:"score"`
+	Reasons      []string `json:"reasons,omitempty"`
+	RankingScore float64  `json:"ranking_score,omitempty"`
+	LastRankedAt string   `json:"last_ranked_at,omitempty"`
+}
+
+type DryRunCandidate struct {
+	Source         string             `json:"source"`
+	ResourceID     string             `json:"resource_id"`
+	Title          string             `json:"title"`
+	AssetType      string             `json:"asset_type"`
+	Score          int                `json:"score"`
+	Reason         string             `json:"reason"`
+	Status         MatchStatus        `json:"status"`
+	Target         string             `json:"target"`
+	SavePath       string             `json:"save_path"`
+	WouldDuplicate bool               `json:"would_duplicate"`
+	Capability     DeliveryCapability `json:"capability"`
+}
+
+type DryRun struct {
+	Mode            string            `json:"mode"`
+	Movie           Movie             `json:"movie"`
+	Candidates      []DryRunCandidate `json:"candidates"`
+	AutoThreshold   int               `json:"auto_threshold"`
+	WouldCreateJobs int               `json:"would_create_jobs"`
+	GeneratedAt     time.Time         `json:"generated_at"`
+}
+
+func (r Resource) DedupHash() string {
+	if value := strings.ToLower(strings.TrimSpace(r.Infohash)); value != "" {
+		return "btih:" + value
+	}
+	if value := strings.ToLower(strings.TrimSpace(r.ED2KHash)); value != "" {
+		return "ed2k:" + value
+	}
+	if value := strings.ToLower(strings.TrimSpace(r.TorrentSHA1)); value != "" {
+		return "sha1:" + value
+	}
+	if value := strings.TrimSpace(r.URIHash); value != "" {
+		return "uri:" + value
+	}
+	return "name:" + strings.TrimSpace(r.Name)
+}
+
+func HashName(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}

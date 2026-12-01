@@ -1,0 +1,247 @@
+package momo
+
+import (
+	"errors"
+	"io"
+	"sort"
+	"strings"
+
+	"mgb-light/internal/domain"
+)
+
+type HashPlan struct {
+	Infohash             string
+	CanonicalRow         int
+	CanonicalMagnetIndex int
+	PrimaryCode          string
+	Codes                []string
+	Occurrences          int
+}
+
+type ED2KPlan struct {
+	Hash               string
+	CanonicalRow       int
+	CanonicalLinkIndex int
+	PrimaryCode        string
+	Codes              []string
+	Occurrences        int
+}
+
+type Plan struct {
+	Hashes      map[string]*HashPlan
+	ED2K        map[string]*ED2KPlan
+	Stats       domain.ImportStats
+	SourceSites map[string]struct{}
+}
+
+type canonicalCandidate struct {
+	row   int
+	index int
+	code  string
+}
+
+func Analyze(input io.Reader) (*Plan, error) {
+	reader, err := NewReader(input)
+	if err != nil {
+		return nil, err
+	}
+	defer closeIfPossible(input)
+	plan := &Plan{
+		Hashes:      make(map[string]*HashPlan),
+		ED2K:        make(map[string]*ED2KPlan),
+		SourceSites: make(map[string]struct{}),
+		Stats: domain.ImportStats{
+			Skipped:  map[string]int{},
+			Degraded: map[string]int{},
+		},
+	}
+	candidates := make(map[string]canonicalCandidate)
+	ed2kCandidates := make(map[string]canonicalCandidate)
+	codeSets := make(map[string]map[string]struct{})
+	ed2kCodeSets := make(map[string]map[string]struct{})
+	var magnetEntries int
+	var ed2kEntries int
+	for {
+		row, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		plan.Stats.RowsTotal++
+		plan.Stats.RowsAnalyzed++
+		plan.Stats.SizeBytesTotal += row.SizeBytes
+		plan.SourceSites[row.SourceSite] = struct{}{}
+		for _, warning := range row.Warnings {
+			plan.Stats.Degraded[warning]++
+		}
+		if row.Code == "" {
+			plan.Stats.Degraded["no_code_collection"]++
+		}
+		if len(row.Magnets)+len(row.ED2K) > 1 {
+			plan.Stats.Degraded["multi_magnet_row"]++
+			if row.Code != "" && !codeInAnyDisplay(row.Code, row.Magnets, row.ED2K) {
+				plan.Stats.Degraded["code_dn_mismatch"]++
+			}
+		}
+		for _, magnet := range row.Magnets {
+			magnetEntries++
+			state, ok := plan.Hashes[magnet.Infohash]
+			if !ok {
+				state = &HashPlan{Infohash: magnet.Infohash}
+				plan.Hashes[magnet.Infohash] = state
+			}
+			state.Occurrences++
+			if row.Code != "" {
+				if codeSets[magnet.Infohash] == nil {
+					codeSets[magnet.Infohash] = map[string]struct{}{}
+				}
+				codeSets[magnet.Infohash][row.Code] = struct{}{}
+			}
+			next := canonicalCandidate{row: row.RowNumber, index: magnet.Index, code: row.Code}
+			if betterCanonical(next, candidates[magnet.Infohash]) {
+				candidates[magnet.Infohash] = next
+			}
+		}
+		for _, link := range row.ED2K {
+			ed2kEntries++
+			state, ok := plan.ED2K[link.Hash]
+			if !ok {
+				state = &ED2KPlan{Hash: link.Hash}
+				plan.ED2K[link.Hash] = state
+			}
+			state.Occurrences++
+			if row.Code != "" {
+				if ed2kCodeSets[link.Hash] == nil {
+					ed2kCodeSets[link.Hash] = map[string]struct{}{}
+				}
+				ed2kCodeSets[link.Hash][row.Code] = struct{}{}
+			}
+			next := canonicalCandidate{row: row.RowNumber, index: link.Index, code: row.Code}
+			if betterCanonical(next, ed2kCandidates[link.Hash]) {
+				ed2kCandidates[link.Hash] = next
+			}
+		}
+	}
+	for hash, state := range plan.Hashes {
+		candidate := candidates[hash]
+		state.CanonicalRow = candidate.row
+		state.CanonicalMagnetIndex = candidate.index
+		state.PrimaryCode = candidate.code
+		state.Codes = sortedKeys(codeSets[hash])
+		if len(state.Codes) > 1 {
+			plan.Stats.Degraded["multi_movie_infohash"]++
+		}
+	}
+	for hash, state := range plan.ED2K {
+		candidate := ed2kCandidates[hash]
+		state.CanonicalRow = candidate.row
+		state.CanonicalLinkIndex = candidate.index
+		state.PrimaryCode = candidate.code
+		state.Codes = sortedKeys(ed2kCodeSets[hash])
+		if len(state.Codes) > 1 {
+			plan.Stats.Degraded["multi_movie_ed2k"]++
+		}
+	}
+	plan.Stats.Skipped["duplicate_infohash_global"] = magnetEntries - len(plan.Hashes)
+	plan.Stats.Skipped["duplicate_ed2k_global"] = ed2kEntries - len(plan.ED2K)
+	plan.Stats.LinksTotal = magnetEntries + ed2kEntries
+	plan.Stats.MagnetLinks = magnetEntries
+	plan.Stats.ED2KLinks = ed2kEntries
+	plan.Stats.DistinctInfohash = len(plan.Hashes)
+	plan.Stats.DistinctED2K = len(plan.ED2K)
+	return plan, nil
+}
+
+func betterCanonical(next, current canonicalCandidate) bool {
+	if current.row == 0 {
+		return true
+	}
+	nextCode := strings.TrimSpace(next.code)
+	currentCode := strings.TrimSpace(current.code)
+	switch {
+	case nextCode != "" && currentCode == "":
+		return true
+	case nextCode == "" && currentCode != "":
+		return false
+	case nextCode != currentCode:
+		return nextCode < currentCode
+	case next.row != current.row:
+		return next.row < current.row
+	default:
+		return next.index < current.index
+	}
+}
+
+func (p *Plan) IsCanonical(infohash string, row, magnetIndex int) bool {
+	if p == nil {
+		return false
+	}
+	state, ok := p.Hashes[infohash]
+	if !ok {
+		return false
+	}
+	return state.CanonicalRow == row && state.CanonicalMagnetIndex == magnetIndex
+}
+
+func (p *Plan) Hash(infohash string) *HashPlan {
+	if p == nil {
+		return nil
+	}
+	return p.Hashes[infohash]
+}
+
+func (p *Plan) IsCanonicalED2K(hash string, row, linkIndex int) bool {
+	if p == nil {
+		return false
+	}
+	state, ok := p.ED2K[hash]
+	if !ok {
+		return false
+	}
+	return state.CanonicalRow == row && state.CanonicalLinkIndex == linkIndex
+}
+
+func (p *Plan) ED2KHash(hash string) *ED2KPlan {
+	if p == nil {
+		return nil
+	}
+	return p.ED2K[hash]
+}
+
+func codeInAnyDisplay(code string, magnets []Magnet, links []ED2KLink) bool {
+	target := compactCode(code)
+	for _, magnet := range magnets {
+		if strings.Contains(compactCode(magnet.Display), target) {
+			return true
+		}
+	}
+	for _, link := range links {
+		if strings.Contains(compactCode(link.Name), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func compactCode(value string) string {
+	value = strings.ToUpper(strings.TrimSpace(value))
+	replacer := strings.NewReplacer("-", "", "_", "", " ", "", ".", "", "【", "", "】", "")
+	return replacer.Replace(value)
+}
+
+func sortedKeys(values map[string]struct{}) []string {
+	out := make([]string, 0, len(values))
+	for value := range values {
+		out = append(out, value)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func closeIfPossible(input io.Reader) {
+	if closer, ok := input.(io.Closer); ok {
+		_ = closer.Close()
+	}
+}

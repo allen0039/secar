@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Proxy settings · mgb-light</title>
+  <link rel="stylesheet" href="/settings/proxy.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="eyebrow">mgb-light</p>
+        <h1>Network proxy</h1>
+        <p class="muted">Runtime settings override YAML and environment bootstrap values. Credentials are encrypted at rest and never rendered back.</p>
+      </div>
+      <a class="quiet-link" href="/healthz">System health</a>
+    </header>
+
+    <section id="notice" class="notice" role="status" aria-live="polite">Loading current configuration…</section>
+
+    <form id="proxy-form">
+      <fieldset id="main-fields">
+        <legend>Global proxy</legend>
+        <label class="row check">
+          <input id="enabled" name="enabled" type="checkbox">
+          <span>Enable global proxy for sources using <code>inherit</code></span>
+        </label>
+        <label>
+          <span>Proxy URL</span>
+          <input id="url" name="url" type="url" autocomplete="off" spellcheck="false" placeholder="http://host:port">
+          <small>Supported: http://, https://, socks5://, socks5h://. Leave the credential blank to retain the stored credential for the same endpoint.</small>
+        </label>
+        <label>
+          <span>no_proxy</span>
+          <textarea id="no-proxy" name="no_proxy" rows="4" spellcheck="false"></textarea>
+          <small>Comma or newline separated. Domains, exact IPs, CIDR blocks, and host:port are supported.</small>
+        </label>
+        <div class="grid two">
+          <label>
+            <span>Connect timeout</span>
+            <input id="connect-timeout" name="connect_timeout" type="text" placeholder="10s">
+          </label>
+          <label>
+            <span>Request timeout</span>
+            <input id="request-timeout" name="request_timeout" type="text" placeholder="30s">
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Source routing</legend>
+        <div id="sources" class="sources"></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Apply</legend>
+        <label class="row check">
+          <input id="test-before-apply" type="checkbox">
+          <span>Test the fixed AVFan probe target before saving</span>
+        </label>
+        <div class="actions">
+          <button id="save" type="submit" class="primary">Save and apply</button>
+          <button id="test" type="button">Test current draft</button>
+          <button id="reset" type="button" class="danger">Reset to bootstrap</button>
+        </div>
+        <p class="muted small">A proxy failure is reported as <code>network_error</code>. mgbd never silently falls back to direct connections.</p>
+      </fieldset>
+    </form>
+  </main>
+  <script src="/settings/proxy.ts" type="module"></script>
+</body>
+</html>

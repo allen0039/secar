@@ -1,0 +1,473 @@
+package momo
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"net/url"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"mgb-light/internal/domain"
+)
+
+type Options struct {
+	FileName  string
+	DryRun    bool
+	BatchSize int
+	JobID     string
+	Logger    *slog.Logger
+	Progress  func(domain.ImportStats)
+	// OnBatch runs after each transaction commits. It is used for optional
+	// post-import automation and must not mutate the rows.
+	OnBatch func([]domain.ImportRow, []domain.ImportRowResult)
+}
+
+type Result struct {
+	Job   domain.ImportJob   `json:"job"`
+	Stats domain.ImportStats `json:"stats"`
+}
+
+type importStore interface {
+	EnsureSource(context.Context, string, string, string, string) error
+	CreateImportJob(context.Context, *domain.ImportJob) error
+	UpdateImportJob(context.Context, *domain.ImportJob) error
+	TouchImportJob(context.Context, string, domain.ImportStats) error
+	AppendImportItems(context.Context, string, []domain.ImportItem) error
+	ApplyImportRows(context.Context, []domain.ImportRow) ([]domain.ImportRowResult, error)
+}
+
+// Import analyzes the export and then applies it in bounded transactions.
+// open is called twice so callers can use a file, an uploaded temp file, or an
+// object-store reader without retaining 150k raw rows.
+func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, error), options Options) (*Result, error) {
+	if open == nil {
+		return nil, errors.New("import source opener is required")
+	}
+	if options.FileName == "" {
+		options.FileName = "momo.csv"
+	}
+	if options.BatchSize <= 0 || options.BatchSize > 5000 {
+		options.BatchSize = 1000
+	}
+	if options.Logger == nil {
+		options.Logger = slog.Default()
+	}
+	first, err := open()
+	if err != nil {
+		return nil, err
+	}
+	plan, err := Analyze(first)
+	if err != nil {
+		return nil, err
+	}
+	job := domain.ImportJob{
+		ID:        options.JobID,
+		Kind:      "momo_csv",
+		FileName:  filepath.Base(options.FileName),
+		Status:    "running",
+		Stats:     cloneStats(plan.Stats),
+		StartedAt: time.Now().UTC(),
+	}
+	if job.ID == "" {
+		job.ID = randomJobID()
+	}
+	if options.DryRun {
+		job.Status = "dry_run"
+		finished := time.Now().UTC()
+		job.FinishedAt = &finished
+		return &Result{Job: job, Stats: job.Stats}, nil
+	}
+	if st == nil {
+		return nil, errors.New("import store is required unless --dry-run is set")
+	}
+	if err := st.CreateImportJob(ctx, &job); err != nil {
+		return nil, err
+	}
+	fail := func(cause error) (*Result, error) {
+		job.Status = "failed"
+		job.Error = cause.Error()
+		finished := time.Now().UTC()
+		job.FinishedAt = &finished
+		_ = st.UpdateImportJob(context.WithoutCancel(ctx), &job)
+		return &Result{Job: job, Stats: job.Stats}, cause
+	}
+	for source := range plan.SourceSites {
+		if source == "" {
+			continue
+		}
+		baseURL := sourceBaseURL(source)
+		if err := st.EnsureSource(ctx, source, "import", source, baseURL); err != nil {
+			return fail(err)
+		}
+	}
+
+	second, err := open()
+	if err != nil {
+		return fail(err)
+	}
+	reader, err := NewReader(second)
+	if err != nil {
+		_ = second.Close()
+		return fail(err)
+	}
+	defer second.Close()
+	stats := cloneStats(plan.Stats)
+	stats.RowsTotal = 0
+	stats.PostsCreated = 0
+	stats.PostsUpdated = 0
+	stats.MoviesCreated = 0
+	stats.MoviesUpdated = 0
+	stats.ResourcesCreated = 0
+	stats.ResourcesSkipped = 0
+	var batch []domain.ImportRow
+	var items []domain.ImportItem
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		results, err := st.ApplyImportRows(ctx, batch)
+		if err != nil {
+			return err
+		}
+		for index, result := range results {
+			stats.PostsCreated += boolInt(result.PostCreated)
+			stats.PostsUpdated += boolInt(!result.PostCreated)
+			stats.MoviesCreated += boolInt(result.MovieCreated)
+			if batch[index].Movie != nil && !result.MovieCreated {
+				stats.MoviesUpdated++
+			}
+			stats.ResourcesCreated += result.ResourcesCreated
+			stats.ResourcesSkipped += result.ResourcesSkipped
+			if result.Skipped > 0 {
+				items = append(items, domain.ImportItem{
+					RowNumber:  batch[index].RowNumber,
+					Outcome:    "skipped",
+					Reason:     "duplicate_existing",
+					MovieID:    result.MovieID,
+					ExternalID: batch[index].Post.ExternalID,
+				})
+			}
+		}
+		if err := st.AppendImportItems(ctx, job.ID, items); err != nil {
+			return err
+		}
+		if options.OnBatch != nil {
+			options.OnBatch(batch, results)
+		}
+		batch = batch[:0]
+		items = items[:0]
+		job.Stats = cloneStats(stats)
+		if err := st.TouchImportJob(ctx, job.ID, stats); err != nil {
+			return err
+		}
+		if options.Progress != nil {
+			options.Progress(cloneStats(stats))
+		}
+		return nil
+	}
+
+	for {
+		row, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fail(err)
+		}
+		importRow, rowItems := buildImportRow(row, plan)
+		batch = append(batch, importRow)
+		items = append(items, rowItems...)
+		stats.RowsTotal++
+		if len(batch) >= options.BatchSize {
+			if err := flush(); err != nil {
+				return fail(err)
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return fail(err)
+	}
+	job.Status = "completed"
+	finished := time.Now().UTC()
+	job.FinishedAt = &finished
+	job.Stats = cloneStats(stats)
+	if err := st.UpdateImportJob(ctx, &job); err != nil {
+		return fail(err)
+	}
+	options.Logger.Info("MOMO import completed",
+		"job_id", job.ID, "rows", stats.RowsTotal, "rows_analyzed", stats.RowsAnalyzed,
+		"resources_created", stats.ResourcesCreated,
+		"resources_skipped", stats.ResourcesSkipped)
+	return &Result{Job: job, Stats: stats}, nil
+}
+
+func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem) {
+	sourceID := row.SourceSite
+	if sourceID == "" {
+		sourceID = "momo"
+	}
+	degraded := row.Warnings
+	items := []domain.ImportItem{}
+	if row.Code == "" {
+		degraded = append(degraded, "no_code_collection")
+	}
+	if len(row.Magnets)+len(row.ED2K) > 1 {
+		degraded = append(degraded, "multi_magnet_row")
+		if row.Code != "" && !codeInAnyDisplay(row.Code, row.Magnets, row.ED2K) {
+			degraded = append(degraded, "code_dn_mismatch")
+		}
+	}
+	var resources []domain.Resource
+	for _, link := range row.ED2K {
+		state := plan.ED2KHash(link.Hash)
+		if state != nil && len(state.Codes) > 1 {
+			degraded = append(degraded, "multi_movie_ed2k")
+		}
+		if !plan.IsCanonicalED2K(link.Hash, row.RowNumber, link.Index) {
+			continue
+		}
+		metadata := map[string]any{
+			"import": map[string]any{
+				"row_id":          row.ID,
+				"row_number":      row.RowNumber,
+				"source_site":     row.SourceSite,
+				"forum_id":        row.ForumID,
+				"forum_type":      row.ForumType,
+				"forum_name":      row.ForumName,
+				"magnet_key":      row.MagnetKey,
+				"link_index":      link.Index,
+				"link_count":      len(row.ED2K),
+				"protocol":        "ed2k",
+				"import_identity": row.ImportID,
+				"in_emby":         row.InEmby,
+				"emby_item_id":    row.EmbyItemID,
+				"is_downloaded":   row.Downloaded,
+				"tags":            row.Tags,
+				"categories":      row.Categories,
+				"subtitled":       row.Subtitles,
+				"cover_url":       row.CoverURL,
+				"screenshots":     row.Screenshots,
+			},
+		}
+		if row.Code != "" {
+			metadata["catalog_code"] = row.Code
+		} else {
+			metadata["kind"] = "collection"
+		}
+		if state != nil && len(state.Codes) > 1 {
+			metadata["alt_codes"] = state.Codes
+		}
+		if len(degraded) > 0 {
+			metadata["degraded"] = uniqueStrings(degraded)
+		}
+		size := link.Size
+		if size == 0 {
+			size = row.SizeBytes
+		}
+		resources = append(resources, domain.Resource{
+			SourceID:    sourceID,
+			AssetType:   "ed2k",
+			URI:         link.URI,
+			ED2KHash:    link.Hash,
+			Name:        link.Name,
+			SizeBytes:   size,
+			Quality:     row.Quality,
+			Subtitles:   subtitleList(row.Subtitles),
+			PublishedAt: row.PublishedAt,
+			Metadata:    metadata,
+		})
+	}
+	for _, magnet := range row.Magnets {
+		state := plan.Hash(magnet.Infohash)
+		if len(state.Codes) > 1 {
+			degraded = append(degraded, "multi_movie_infohash")
+		}
+		if !plan.IsCanonical(magnet.Infohash, row.RowNumber, magnet.Index) {
+			continue
+		}
+		metadata := map[string]any{
+			"import": map[string]any{
+				"row_id":          row.ID,
+				"row_number":      row.RowNumber,
+				"source_site":     row.SourceSite,
+				"forum_id":        row.ForumID,
+				"forum_type":      row.ForumType,
+				"forum_name":      row.ForumName,
+				"magnet_key":      row.MagnetKey,
+				"magnet_index":    magnet.Index,
+				"magnet_count":    len(row.Magnets),
+				"import_identity": row.ImportID,
+				"in_emby":         row.InEmby,
+				"emby_item_id":    row.EmbyItemID,
+				"is_downloaded":   row.Downloaded,
+				"tags":            row.Tags,
+				"categories":      row.Categories,
+				"subtitled":       row.Subtitles,
+				"cover_url":       row.CoverURL,
+				"screenshots":     row.Screenshots,
+			},
+		}
+		if row.Code != "" {
+			metadata["catalog_code"] = row.Code
+		} else {
+			metadata["kind"] = "collection"
+		}
+		if state != nil && len(state.Codes) > 1 {
+			metadata["alt_codes"] = state.Codes
+		}
+		if len(degraded) > 0 {
+			metadata["degraded"] = uniqueStrings(degraded)
+		}
+		name := strings.TrimSpace(magnet.Display)
+		if name == "" {
+			name = row.Code
+		}
+		if name == "" {
+			name = row.Title
+		}
+		resources = append(resources, domain.Resource{
+			SourceID:    sourceID,
+			AssetType:   "magnet",
+			URI:         magnet.URI,
+			Infohash:    magnet.Infohash,
+			Name:        name,
+			SizeBytes:   row.SizeBytes,
+			Quality:     row.Quality,
+			Subtitles:   subtitleList(row.Subtitles),
+			PublishedAt: row.PublishedAt,
+			Metadata:    metadata,
+		})
+	}
+	var movie *domain.Movie
+	if row.Code != "" {
+		movie = &domain.Movie{
+			NormalizedCode: row.Code,
+			Title:          row.Title,
+			Description:    row.Content,
+			ReleaseDate:    releaseDate(row.PublishedAt),
+			Rating:         row.Rating,
+			CoverURL:       row.CoverURL,
+			SourceID:       sourceID,
+			URL:            row.URL,
+			Tags:           uniqueStrings(append(append([]string{}, row.Tags...), row.Categories...)),
+			ParseWarnings:  row.Warnings,
+			Metadata: map[string]any{
+				"import": map[string]any{
+					"row_id":      row.ID,
+					"source_site": row.SourceSite,
+					"forum_id":    row.ForumID,
+					"forum_type":  row.ForumType,
+					"uncensored":  row.Uncensored,
+				},
+				"field_authorship": map[string]string{
+					"title":        "momo",
+					"release_date": "momo",
+					"cover_url":    "momo",
+					"tags":         "momo",
+				},
+			},
+		}
+	}
+	post := domain.ContentPost{
+		SourceID:      sourceID,
+		ExternalID:    "momo:" + row.ID,
+		ForumID:       row.ForumID,
+		Title:         row.Title,
+		URL:           row.URL,
+		Author:        row.Author,
+		PublishedAt:   row.PublishedAt,
+		BodyText:      row.Content,
+		ParseWarnings: uniqueStrings(degraded),
+	}
+	importRow := domain.ImportRow{
+		Post:      post,
+		Movie:     movie,
+		Resources: resources,
+		RowNumber: row.RowNumber,
+		Degraded:  strings.Join(uniqueStrings(degraded), ","),
+	}
+	switch {
+	case len(resources) == 0:
+		reason := "duplicate_global"
+		if importRow.Degraded != "" {
+			reason += ":" + importRow.Degraded
+		}
+		items = append(items, domain.ImportItem{
+			RowNumber: row.RowNumber, Outcome: "skipped", Reason: reason, ExternalID: post.ExternalID,
+		})
+	case importRow.Degraded != "":
+		items = append(items, domain.ImportItem{
+			RowNumber: row.RowNumber, Outcome: "degraded",
+			Reason: importRow.Degraded, ExternalID: post.ExternalID,
+		})
+	}
+	return importRow, items
+}
+
+func subtitleList(value bool) []string {
+	if value {
+		return []string{"imported_flag"}
+	}
+	return nil
+}
+
+func sourceBaseURL(sourceID string) string {
+	if sourceID == "" {
+		return ""
+	}
+	if strings.Contains(sourceID, ".") {
+		if parsed, err := url.Parse("https://" + sourceID); err == nil {
+			return parsed.String()
+		}
+	}
+	return "https://" + sourceID + ".cc"
+}
+
+func cloneStats(stats domain.ImportStats) domain.ImportStats {
+	out := stats
+	out.Skipped = cloneMap(stats.Skipped)
+	out.Degraded = cloneMap(stats.Degraded)
+	return out
+}
+
+func cloneMap(values map[string]int) map[string]int {
+	if values == nil {
+		return map[string]int{}
+	}
+	out := make(map[string]int, len(values))
+	for key, value := range values {
+		out[key] = value
+	}
+	return out
+}
+
+func randomJobID() string {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "import_" + hex.EncodeToString([]byte(time.Now().UTC().Format(time.RFC3339Nano)))[:16]
+	}
+	return "import_" + hex.EncodeToString(buf)
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+// SortedSkippedReasons is useful for deterministic CLI output and tests.
+func SortedSkippedReasons(stats domain.ImportStats) []string {
+	out := make([]string, 0, len(stats.Skipped))
+	for reason := range stats.Skipped {
+		out = append(out, reason)
+	}
+	sort.Strings(out)
+	return out
+}

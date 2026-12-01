@@ -1,0 +1,88 @@
+{
+	admin off
+	persist_config off
+}
+
+# Shared upstream definition for regular JSON API traffic. Uploads use their
+# own variant below with a longer response_header_timeout.
+(proxy_to_mgbd) {
+	reverse_proxy mgbd:8080 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 60s
+			read_timeout 90s
+			write_timeout 90s
+		}
+	}
+}
+
+# Upload routes stream a multi-hundred-megabyte body and the importer may run
+# synchronously for minutes, so the response header must not be cut at 60s.
+(proxy_to_mgbd_upload) {
+	reverse_proxy mgbd:8080 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 10m
+			read_timeout 20m
+			write_timeout 20m
+		}
+	}
+}
+
+http://:80 {
+	encode zstd gzip
+
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+
+	handle /__caddy_health {
+		respond "ok" 200
+	}
+
+	# Large request bodies. Limits use binary MiB and leave room for multipart
+	# boundaries and part headers on top of the application caps:
+	#   imports/upload      -> 512 MiB CSV  (528 MiB here)
+	#   exchange/upload     -> 512 MiB ZIP  (528 MiB here)
+	#   exchange/import     -> 128 MiB JSON (136 MiB here)
+	# mgbd still enforces the authoritative per-endpoint limit and streams to
+	# disk, so these values only prevent oversized bodies reaching the process.
+	handle /api/imports/upload {
+		request_body {
+			max_size 528MiB
+		}
+		import proxy_to_mgbd_upload
+	}
+
+	handle /api/exchange/import/upload {
+		request_body {
+			max_size 528MiB
+		}
+		import proxy_to_mgbd_upload
+	}
+
+	handle /api/exchange/import {
+		request_body {
+			max_size 136MiB
+		}
+		import proxy_to_mgbd_upload
+	}
+
+	# Everything else is regular JSON API traffic; keep the small ceiling so a
+	# malformed or hostile request cannot stream gigabytes into the container.
+	handle {
+		request_body {
+			max_size 2MiB
+		}
+		import proxy_to_mgbd
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

@@ -1,0 +1,14 @@
+services:
+  postgres:
+    volumes:
+      - ${MGB_HOST_PG_DATA_DIR:-./data/postgres}:/var/lib/postgresql/data
+
+  mgbd:
+    volumes:
+      - ${MGB_HOST_DATA_DIR:-./data/app}:/data
+
+  reverse-proxy:
+    volumes:
+      - ${CADDYFILE_PATH:-./deploy/Caddyfile}:/etc/caddy/Caddyfile:ro
+      - ${MGB_HOST_CADDY_DATA_DIR:-./data/caddy-data}:/data
+      - ${MGB_HOST_CADDY_CONFIG_DIR:-./data/caddy-config}:/config

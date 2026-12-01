@@ -1,0 +1,424 @@
+package sehuatang
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"mgb-light/internal/fetch"
+	"mgb-light/internal/torrentmeta"
+)
+
+func fixturePath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join("..", "..", "..", "testdata", "sehuatang", "manifest.json")
+}
+
+func loadTestFixture(t *testing.T) *Fixture {
+	t.Helper()
+	fixture, err := LoadFixture(fixturePath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fixture
+}
+
+func TestParseListDeduplicatesAndFindsPagination(t *testing.T) {
+	fixture := loadTestFixture(t)
+	page, data, err := fixture.Page("list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := ParseList(data, fixture.BaseURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Threads) != 3 {
+		t.Fatalf("threads = %d", len(list.Threads))
+	}
+	if list.Threads[0].ExternalID != "100001" || list.Threads[1].ExternalID != "100003" || list.Threads[2].ExternalID != "100002" {
+		t.Fatalf("unstable thread order: %#v", list.Threads)
+	}
+	if list.Threads[0].Title != "EBWH-361 合成磁力样本" || list.Threads[0].Author != "fixture-author-a" {
+		t.Fatalf("first thread fields = %#v", list.Threads[0])
+	}
+	if !strings.HasSuffix(list.NextURL, "/forum-103-2.html") {
+		t.Fatalf("next URL = %q", list.NextURL)
+	}
+	if page.Role != "list" {
+		t.Fatalf("page role = %q", page.Role)
+	}
+}
+
+func TestMaxPagesStopsPaginationWithoutError(t *testing.T) {
+	fixture := loadTestFixture(t)
+	client := NewFromFixture(fixture).WithMaxPages(1)
+	result, err := client.SyncOnce(context.Background())
+	if err != nil {
+		t.Fatalf("SyncOnce with max pages 1: %v", err)
+	}
+	if len(result.Posts) != 3 {
+		t.Fatalf("posts = %d", len(result.Posts))
+	}
+	if result.Page.NextURL != "" {
+		t.Fatalf("next URL should be cleared at the page limit: %q", result.Page.NextURL)
+	}
+}
+
+func TestParseListDeduplicatesRepeatedThreadRows(t *testing.T) {
+	body := []byte(`<!doctype html><html><body><table>
+	<tbody id="normalthread_100001">
+		<tr><th><a class="s xst" href="thread-100001-1-1.html">first</a></th>
+		<td class="by"><cite><a>fixture-author</a></cite><em><span title="2026-01-02 03:04:05">date</span></em></td></tr>
+	</tbody>
+	<tbody id="normalthread_100001">
+		<tr><th><a class="s xst" href="thread-100001-1-1.html">duplicate</a></th>
+		<td class="by"><cite><a>fixture-author</a></cite><em><span title="2026-01-02 03:04:05">date</span></em></td></tr>
+	</tbody>
+	</table></body></html>`)
+	page, err := ParseList(body, "https://sehuatang.invalid/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Threads) != 1 || page.Threads[0].ExternalID != "100001" {
+		t.Fatalf("deduplicated threads = %#v", page.Threads)
+	}
+}
+
+func TestSyncFollowsPaginationDeduplicatesThreadsAndStopsAtEnd(t *testing.T) {
+	fixture := loadTestFixture(t)
+	fetcher := &countingFetcher{base: fixture.Fetcher()}
+	client := New(fetcher, fixture.BaseURL(), "")
+	listURL, err := fixture.RoleURL("list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.listURL = listURL
+	result, err := client.SyncOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Posts) != 3 || len(result.Page.Threads) != 3 {
+		t.Fatalf("pagination result posts=%d threads=%d", len(result.Posts), len(result.Page.Threads))
+	}
+	if result.Page.NextURL != "" {
+		t.Fatalf("pagination did not stop: next=%q", result.Page.NextURL)
+	}
+	if got := fetcher.Count("https://sehuatang.invalid/forum.php?mod=forumdisplay&fid=103&page=1"); got != 1 {
+		t.Fatalf("first list page requests = %d", got)
+	}
+	if got := fetcher.Count("https://sehuatang.invalid/forum-103-2.html"); got != 1 {
+		t.Fatalf("second list page requests = %d", got)
+	}
+	if got := fetcher.Count("https://sehuatang.invalid/thread-100003-1-1.html"); got != 1 {
+		t.Fatalf("duplicate thread detail requests = %d", got)
+	}
+}
+
+func TestFixtureSyncExtractsAllResourceRolesOffline(t *testing.T) {
+	fixture := loadTestFixture(t)
+	client := NewFromFixture(fixture)
+	result, err := client.SyncOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Posts) != 3 {
+		t.Fatalf("posts = %d", len(result.Posts))
+	}
+	byID := make(map[string]ParsedPost)
+	for _, post := range result.Posts {
+		byID[post.Post.ExternalID] = post
+	}
+
+	magnet := byID["100001"]
+	if magnet.Code != "EBWH-361" || len(magnet.Resources) != 1 {
+		t.Fatalf("magnet post = %#v", magnet)
+	}
+	if magnet.Resources[0].AssetType != "magnet" || magnet.Resources[0].Infohash != strings.Repeat("1", 40) {
+		t.Fatalf("magnet resource = %#v", magnet.Resources[0])
+	}
+
+	ed2k := byID["100002"]
+	if ed2k.Code != "EBWH-363" || len(ed2k.Resources) != 1 {
+		t.Fatalf("ED2K post = %#v", ed2k)
+	}
+	if ed2k.Resources[0].AssetType != "ed2k" || ed2k.Resources[0].ED2KHash != strings.Repeat("2", 32) ||
+		ed2k.Resources[0].Infohash != "" || ed2k.Resources[0].SizeBytes != 1024 {
+		t.Fatalf("ED2K resource = %#v", ed2k.Resources[0])
+	}
+
+	torrent := byID["100003"]
+	if torrent.Code != "EBWH-362" || len(torrent.Resources) != 1 {
+		t.Fatalf("torrent post = %#v", torrent)
+	}
+	resource := torrent.Resources[0]
+	if resource.AssetType != "torrent_file" || resource.Payload == nil {
+		t.Fatalf("torrent resource = %#v", resource)
+	}
+	_, torrentBytes, err := fixture.Page("attachment-torrent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedHash, err := torrentmeta.InfoHash(torrentBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resource.Infohash != expectedHash {
+		t.Fatalf("torrent infohash = %q want %q", resource.Infohash, expectedHash)
+	}
+	if resource.TorrentSHA1 == "" || resource.Payload.FileName != "EBWH-362-fixture.torrent" {
+		t.Fatalf("torrent metadata = %#v", resource)
+	}
+
+	serialized, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"magnet:", "ed2k://", "fixture-only"} {
+		if strings.Contains(string(serialized), forbidden) {
+			t.Fatalf("public parser result leaked %q", forbidden)
+		}
+	}
+}
+
+func TestLoginAndChallengeFailClosed(t *testing.T) {
+	fixture := loadTestFixture(t)
+	loginURL, err := fixture.RoleURL("login-expired")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := New(fixture.Fetcher(), fixture.BaseURL(), "fixture-cookie-value")
+	_, err = client.SyncOnceURL(context.Background(), loginURL)
+	var fetchErr *fetch.Error
+	if !errors.As(err, &fetchErr) || fetchErr.Kind != fetch.Unauthorized {
+		t.Fatalf("login page error = %v", err)
+	}
+	if strings.Contains(err.Error(), "fixture-cookie-value") {
+		t.Fatal("cookie leaked into login error")
+	}
+
+	challengeURL, err := fixture.RoleURL("challenge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.SyncOnceURL(context.Background(), challengeURL)
+	if !errors.As(err, &fetchErr) || fetchErr.Kind != fetch.Challenge {
+		t.Fatalf("challenge page error = %v", err)
+	}
+}
+
+func TestNormalPageWithHeaderLoginFormIsNotLoginExpired(t *testing.T) {
+	body := []byte(`<!doctype html><html><head><title>EBWH-361 fixture thread</title></head><body>
+		<form id="loginform_HEADER"><input type="text" name="username"></form>
+		<div id="postlist"><div id="post_1"></div></div>
+		<div>您需要登录后才可以回帖</div>
+	</body></html>`)
+	response := &fetch.Response{
+		Status: http.StatusOK, Body: body, FinalURL: "https://sehuatang.invalid/thread-1-1-1.html",
+		Header: http.Header{"Content-Type": []string{"text/html"}}, Kind: fetch.OK,
+	}
+	if _, err := validateHTMLResponse(response, nil); err != nil {
+		t.Fatalf("normal page rejected as login: %v", err)
+	}
+}
+
+func TestAttachmentFailureProducesWarningWithoutResource(t *testing.T) {
+	fixture := loadTestFixture(t)
+	fetcher := &overrideFetcher{
+		base: fixture.Fetcher(),
+		url:  "https://sehuatang.invalid/forum.php?mod=attachment&aid=fixtureattachment",
+		response: &fetch.Response{
+			Status: http.StatusOK, Body: []byte("not-bencode"),
+			FinalURL: "https://sehuatang.invalid/forum.php?mod=attachment&aid=fixtureattachment",
+			Header:   http.Header{"Content-Type": []string{"application/x-bittorrent"}}, Kind: fetch.OK,
+		},
+	}
+	client := New(fetcher, "https://sehuatang.invalid/", "")
+	result, err := client.SyncOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var torrent ParsedPost
+	for _, post := range result.Posts {
+		if post.Post.ExternalID == "100003" {
+			torrent = post
+		}
+	}
+	if len(torrent.Resources) != 0 {
+		t.Fatalf("invalid torrent produced resources: %#v", torrent.Resources)
+	}
+	if !containsString(torrent.ParseWarnings, "attachment_invalid_torrent") ||
+		!containsString(torrent.ParseWarnings, "missing_resource") {
+		t.Fatalf("warnings = %#v", torrent.ParseWarnings)
+	}
+}
+
+func TestEmptyListAndRetryableFetchErrors(t *testing.T) {
+	if _, err := ParseList([]byte("<html></html>"), "https://sehuatang.invalid/"); err == nil {
+		t.Fatal("empty list was accepted")
+	}
+	for _, status := range []int{http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusInternalServerError} {
+		fetcher := &scriptedFetcher{responses: map[string]*fetch.Response{
+			"https://sehuatang.invalid/forum.php?mod=forumdisplay&fid=103&page=1": {
+				Status: status, Body: []byte("fixture error"), Kind: kindForStatus(status),
+			},
+		}}
+		client := New(fetcher, "https://sehuatang.invalid/", "")
+		if _, err := client.SyncOnce(context.Background()); err == nil {
+			t.Fatalf("status %d was accepted", status)
+		}
+	}
+}
+
+func TestMagnetBase32AndED2KStrictParsing(t *testing.T) {
+	hash, err := parseMagnetInfohash("magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	if err != nil || hash != strings.Repeat("0", 40) {
+		t.Fatalf("base32 magnet = %q err=%v", hash, err)
+	}
+	if _, _, _, err := parseED2K("ed2k://|file|fixture.bin|1024|not-a-hash|/"); err == nil {
+		t.Fatal("invalid ED2K hash was accepted")
+	}
+	if _, _, _, err := parseED2K("ed2k://|file|fixture.bin|1024|22222222222222222222222222222222|/extra"); err == nil {
+		t.Fatal("ED2K trailing field was accepted")
+	}
+}
+
+func TestPostCodeWarningsForAmbiguousAndMissingCodes(t *testing.T) {
+	cases := []struct {
+		name      string
+		title     string
+		body      string
+		warning   string
+		ambiguous int
+	}{
+		{
+			name: "ambiguous", title: "[EBWH-361] bundle [OTHER-999]",
+			body: "contains EBWH-361 and OTHER-999", warning: "ambiguous_codes", ambiguous: 2,
+		},
+		{
+			name: "missing", title: "fixture release", body: "no production code", warning: "no_code",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			detailURL := "https://sehuatang.invalid/thread-200001-1-1.html"
+			page := []byte(`<!doctype html><html><head><title>fixture thread</title></head><body>
+				<div id="postlist"><div id="post_200001" class="plhin">
+					<h1 id="thread_subject">` + testCase.title + `</h1>
+					<div class="authi"><a class="xw1">fixture-author</a></div>
+					<em id="authorposton"><span title="2026-01-02 03:04:05">date</span></em>
+					<table><tr><td class="t_f" id="postmessage_200001">` + testCase.body + `</td></tr></table>
+				</div></div></body></html>`)
+			fetcher := &scriptedFetcher{responses: map[string]*fetch.Response{
+				detailURL: {
+					Status: http.StatusOK, Body: page, FinalURL: detailURL,
+					Header: http.Header{"Content-Type": []string{"text/html"}}, Kind: fetch.OK,
+				},
+			}}
+			client := New(fetcher, "https://sehuatang.invalid/", "")
+			parsed, err := client.fetchThread(context.Background(), ThreadSummary{
+				ExternalID: "200001", URL: detailURL,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parsed.Code != "" || !containsString(parsed.ParseWarnings, testCase.warning) ||
+				len(parsed.AmbiguousCodes) != testCase.ambiguous {
+				t.Fatalf("parsed code=%q warnings=%#v ambiguous=%#v",
+					parsed.Code, parsed.ParseWarnings, parsed.AmbiguousCodes)
+			}
+		})
+	}
+}
+
+func TestFixturePathTraversalRejected(t *testing.T) {
+	dir := t.TempDir()
+	manifest := `{"base_url":"https://sehuatang.invalid/","pages":[{"role":"list","file":"../escape.html","request_url":"/page","status":200,"content_type":"text/html"}]}`
+	path := filepath.Join(dir, "manifest.json")
+	if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFixture(path); err == nil {
+		t.Fatal("path traversal fixture was accepted")
+	}
+}
+
+type scriptedFetcher struct {
+	responses map[string]*fetch.Response
+}
+
+type countingFetcher struct {
+	base     Fetcher
+	mu       sync.Mutex
+	requests map[string]int
+}
+
+func (f *countingFetcher) Get(ctx context.Context, request fetch.Request) (*fetch.Response, error) {
+	f.mu.Lock()
+	if f.requests == nil {
+		f.requests = make(map[string]int)
+	}
+	f.requests[request.URL]++
+	f.mu.Unlock()
+	return f.base.Get(ctx, request)
+}
+
+func (f *countingFetcher) Count(url string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests[url]
+}
+
+type overrideFetcher struct {
+	base     Fetcher
+	url      string
+	response *fetch.Response
+}
+
+func (f *overrideFetcher) Get(ctx context.Context, request fetch.Request) (*fetch.Response, error) {
+	if request.URL == f.url {
+		return f.response, nil
+	}
+	return f.base.Get(ctx, request)
+}
+
+func (f *scriptedFetcher) Get(_ context.Context, request fetch.Request) (*fetch.Response, error) {
+	if response := f.responses[request.URL]; response != nil {
+		if response.Status < 200 || response.Status >= 300 {
+			return response, &fetch.Error{Kind: kindForStatus(response.Status), Status: response.Status, Message: "fixture error"}
+		}
+		return response, nil
+	}
+	return nil, &fetch.Error{Kind: fetch.NotFound, Status: http.StatusNotFound, Message: "fixture page not found"}
+}
+
+func kindForStatus(status int) fetch.Kind {
+	switch status {
+	case http.StatusUnauthorized:
+		return fetch.Unauthorized
+	case http.StatusForbidden:
+		return fetch.Forbidden
+	case http.StatusTooManyRequests:
+		return fetch.RateLimited
+	default:
+		if status >= 500 {
+			return fetch.NetworkError
+		}
+		return fetch.ParseError
+	}
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}

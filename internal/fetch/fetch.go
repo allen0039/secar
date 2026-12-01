@@ -1,0 +1,678 @@
+package fetch
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"mgb-light/internal/config"
+	"mgb-light/internal/proxy"
+)
+
+type Kind string
+
+const (
+	OK            Kind = "ok"
+	NotFound      Kind = "not_found"
+	Unauthorized  Kind = "unauthorized"
+	Forbidden     Kind = "forbidden"
+	RateLimited   Kind = "rate_limited"
+	Challenge     Kind = "challenge"
+	LoginRequired Kind = "login_required"
+	ParseError    Kind = "parse_error"
+	NetworkError  Kind = "network_error"
+)
+
+type Request struct {
+	SourceID string
+	Method   string
+	URL      string
+	Headers  map[string]string
+	Body     []byte
+	Purpose  string
+	// NoCache keeps a response out of the conditional-GET cache. Credentials
+	// and polling endpoints must set it so tokens never become cache keys and
+	// unbounded offsets do not accumulate.
+	NoCache bool
+}
+
+type Response struct {
+	Status    int
+	Header    http.Header
+	Body      []byte
+	FinalURL  string
+	FromCache bool
+	Kind      Kind
+}
+
+type Error struct {
+	Kind       Kind
+	Status     int
+	Message    string
+	Err        error
+	RetryAfter time.Duration
+	ProxyMode  string
+}
+
+func (e *Error) Error() string {
+	message := proxy.RedactText(e.Message)
+	if e.Status > 0 {
+		return fmt.Sprintf("%s (status %d)", message, e.Status)
+	}
+	return message
+}
+
+func (e *Error) Unwrap() error { return e.Err }
+
+type TransportProvider interface {
+	TransportFor(sourceID string) (*http.Transport, string, error)
+}
+
+type SourceOptions struct {
+	MinInterval  time.Duration
+	Timeout      time.Duration
+	MaxRetries   int
+	MaxBodyBytes int64
+}
+
+type cacheEntry struct {
+	Body         []byte
+	ETag         string
+	LastModified string
+	ContentHash  string
+	Header       http.Header
+	FinalURL     string
+	StoredAt     time.Time
+	LastUsed     time.Time
+}
+
+type sourceState struct {
+	options      SourceOptions
+	limiter      chan struct{}
+	mu           sync.Mutex
+	lastCall     time.Time
+	blockedUntil time.Time
+}
+
+type transportLease struct {
+	transport *http.Transport
+	mode      string
+	timeout   time.Duration
+}
+
+type Fetcher struct {
+	provider          TransportProvider
+	states            map[string]*sourceState
+	mu                sync.RWMutex
+	cache             map[string]cacheEntry
+	cacheBytes        int64
+	logger            *slog.Logger
+	backoff           time.Duration
+	challengeCooldown time.Duration
+	cacheMaxEntries   int
+	cacheMaxBytes     int64
+	cacheTTL          time.Duration
+}
+
+// Cache bounds. The cache exists to make conditional GETs cheap, not to keep
+// every response forever: an unbounded map grew with every unique URL,
+// including Telegram's monotonically increasing getUpdates offsets.
+const (
+	defaultCacheMaxEntries = 512
+	defaultCacheMaxBytes   = 64 << 20
+	defaultCacheTTL        = 15 * time.Minute
+)
+
+func New(provider TransportProvider, cfg config.Config, logger *slog.Logger) *Fetcher {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	states := make(map[string]*sourceState)
+	for name, source := range cfg.Sources {
+		states[name] = newState(SourceOptions{
+			MinInterval:  source.MinInterval.Duration(),
+			Timeout:      source.Timeout.Duration(),
+			MaxRetries:   source.MaxRetries,
+			MaxBodyBytes: source.MaxBodyBytes,
+		})
+	}
+	for name, source := range cfg.Delivery {
+		states[name] = newState(SourceOptions{
+			MinInterval:  source.MinInterval.Duration(),
+			Timeout:      source.Timeout.Duration(),
+			MaxRetries:   source.MaxRetries,
+			MaxBodyBytes: source.MaxBodyBytes,
+		})
+	}
+	return &Fetcher{
+		provider:          provider,
+		states:            states,
+		cache:             make(map[string]cacheEntry),
+		logger:            logger,
+		backoff:           100 * time.Millisecond,
+		challengeCooldown: 15 * time.Minute,
+		cacheMaxEntries:   defaultCacheMaxEntries,
+		cacheMaxBytes:     defaultCacheMaxBytes,
+		cacheTTL:          defaultCacheTTL,
+	}
+}
+
+func newState(options SourceOptions) *sourceState {
+	if options.Timeout <= 0 {
+		options.Timeout = 30 * time.Second
+	}
+	if options.MaxBodyBytes <= 0 {
+		options.MaxBodyBytes = 8 << 20
+	}
+	if options.MaxRetries < 0 {
+		options.MaxRetries = 0
+	}
+	return &sourceState{options: options, limiter: make(chan struct{}, 1)}
+}
+
+func (f *Fetcher) Get(ctx context.Context, req Request) (*Response, error) {
+	req.Method = http.MethodGet
+	return f.Do(ctx, req)
+}
+
+func (f *Fetcher) Do(ctx context.Context, req Request) (*Response, error) {
+	if strings.TrimSpace(req.SourceID) == "" {
+		return nil, &Error{Kind: NetworkError, Message: "source is required"}
+	}
+	if strings.TrimSpace(req.URL) == "" {
+		return nil, &Error{Kind: NetworkError, Message: "request URL is required"}
+	}
+	state := f.state(req.SourceID)
+	if state == nil {
+		return nil, &Error{Kind: NetworkError, Message: "source is not configured"}
+	}
+	if err := state.challengeBlockError(time.Now()); err != nil {
+		f.logger.Warn("source paused after challenge page",
+			"source", req.SourceID,
+			"purpose", req.Purpose,
+			"kind", err.Kind,
+		)
+		return nil, err
+	}
+	select {
+	case state.limiter <- struct{}{}:
+		defer func() { <-state.limiter }()
+	case <-ctx.Done():
+		return nil, &Error{Kind: NetworkError, Message: "request canceled while waiting for source rate limit", Err: ctx.Err()}
+	}
+	lease, err := f.transportLease(req.SourceID, state)
+	if err != nil {
+		return nil, err
+	}
+
+	// Only plain GETs are cacheable. POST bodies and requests marked NoCache
+	// (login, Telegram polling, Emby sync) never enter the cache, so
+	// credentials in URLs cannot become persistent cache keys.
+	cacheable := req.Method == http.MethodGet && !req.NoCache && len(req.Body) == 0
+	cacheKey := ""
+	var cached cacheEntry
+	hasCache := false
+	if cacheable {
+		cookieHash := sha256.Sum256([]byte(req.Headers["Cookie"]))
+		cacheKey = req.SourceID + "\x00" + req.Method + "\x00" + req.URL + "\x00" + hex.EncodeToString(cookieHash[:])
+		cached, hasCache = f.getCache(cacheKey)
+	}
+	var lastErr *Error
+	var lastResponse *Response
+	for attempt := 0; attempt <= state.options.MaxRetries; attempt++ {
+		if err := waitForInterval(ctx, state, f.logger, req.SourceID); err != nil {
+			return nil, err
+		}
+		response, err := f.execute(ctx, req, state, lease, cached, hasCache)
+		if err == nil {
+			if response.Status == http.StatusNotModified && hasCache {
+				response.Body = append([]byte(nil), cached.Body...)
+				response.Header = cached.Header.Clone()
+				response.FinalURL = cached.FinalURL
+				response.FromCache = true
+				response.Kind = OK
+			} else if response.Kind == OK && cacheable {
+				f.storeCache(cacheKey, response)
+			}
+			return response, nil
+		}
+		lastResponse = response
+		lastErr = err
+		if err.Kind == Challenge {
+			state.pauseForChallenge(f.challengeCooldown)
+		}
+		if !retryable(err) || attempt == state.options.MaxRetries {
+			break
+		}
+		delay := f.backoff << attempt
+		if delay > 2*time.Second {
+			delay = 2 * time.Second
+		}
+		if err.Status == http.StatusTooManyRequests {
+			delay = maxDuration(delay, err.RetryAfter)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, &Error{Kind: NetworkError, Message: "request canceled during retry", Err: ctx.Err()}
+		}
+	}
+	host := ""
+	if parsed, err := url.Parse(req.URL); err == nil {
+		host = parsed.Host
+	}
+	f.logger.Warn("fetch failed",
+		"source", req.SourceID,
+		"purpose", req.Purpose,
+		"proxy_mode", lastErr.ProxyMode,
+		"kind", lastErr.Kind,
+		"status", lastErr.Status,
+		"host", host,
+	)
+	return lastResponse, lastErr
+}
+
+func (f *Fetcher) transportLease(sourceID string, state *sourceState) (*transportLease, *Error) {
+	transport, mode, err := f.provider.TransportFor(sourceID)
+	if err != nil {
+		return nil, &Error{Kind: NetworkError, Message: "transport unavailable", Err: err}
+	}
+	timeout := state.options.Timeout
+	if provider, ok := f.provider.(interface{ RequestTimeout() time.Duration }); ok {
+		if runtimeTimeout := provider.RequestTimeout(); runtimeTimeout > 0 && (timeout <= 0 || runtimeTimeout < timeout) {
+			timeout = runtimeTimeout
+		}
+	}
+	return &transportLease{transport: transport, mode: mode, timeout: timeout}, nil
+}
+
+func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, lease *transportLease, cached cacheEntry, hasCache bool) (*Response, *Error) {
+	transport, mode := lease.transport, lease.mode
+	result := func(response *Response, fetchErr *Error) (*Response, *Error) {
+		if fetchErr != nil && fetchErr.ProxyMode == "" {
+			fetchErr.ProxyMode = mode
+		}
+		return response, fetchErr
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, lease.timeout)
+	defer cancel()
+	method := req.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	httpReq, err := http.NewRequestWithContext(requestCtx, method, req.URL, bytes.NewReader(req.Body))
+	if err != nil {
+		return result(nil, &Error{Kind: NetworkError, Message: "request construction failed"})
+	}
+	for key, value := range req.Headers {
+		httpReq.Header.Set(key, value)
+	}
+	if httpReq.Header.Get("User-Agent") == "" {
+		httpReq.Header.Set("User-Agent", "mgbd/0.1 (+local M0)")
+	}
+	if hasCache {
+		if cached.ETag != "" {
+			httpReq.Header.Set("If-None-Match", cached.ETag)
+		}
+		if cached.LastModified != "" {
+			httpReq.Header.Set("If-Modified-Since", cached.LastModified)
+		}
+	}
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			return nil
+		},
+	}
+	httpResp, err := client.Do(httpReq)
+	if err != nil {
+		message := "network error via " + mode + " transport"
+		if mode == "direct" {
+			message = "network error via direct transport"
+		}
+		return result(nil, &Error{Kind: NetworkError, Message: message, Err: fmt.Errorf("redacted transport failure")})
+	}
+	defer httpResp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(httpResp.Body, state.options.MaxBodyBytes+1))
+	if err != nil {
+		return result(nil, &Error{Kind: NetworkError, Status: httpResp.StatusCode, Message: "response body read failed", Err: err})
+	}
+	if int64(len(body)) > state.options.MaxBodyBytes {
+		return result(nil, &Error{Kind: NetworkError, Status: httpResp.StatusCode, Message: "response body exceeds configured limit"})
+	}
+	response := &Response{
+		Status:   httpResp.StatusCode,
+		Header:   httpResp.Header.Clone(),
+		Body:     body,
+		FinalURL: httpResp.Request.URL.String(),
+	}
+	if httpResp.StatusCode == http.StatusNotModified {
+		if !hasCache {
+			response.Kind = NetworkError
+			return result(response, &Error{
+				Kind: NetworkError, Status: httpResp.StatusCode,
+				Message: "unexpected not-modified response without cache",
+			})
+		}
+		response.Kind = OK
+		return response, nil
+	}
+	challenge := DetectChallenge(httpResp.Request.URL, httpResp.Header, body)
+	switch httpResp.StatusCode {
+	case http.StatusOK:
+		if challenge != "" {
+			kind := challengeKind(challenge)
+			response.Kind = kind
+			return result(response, &Error{Kind: kind, Status: httpResp.StatusCode, Message: challenge})
+		}
+		response.Kind = OK
+		return response, nil
+	case http.StatusNotFound:
+		response.Kind = NotFound
+		return result(response, &Error{Kind: NotFound, Status: httpResp.StatusCode, Message: "resource not found"})
+	case http.StatusUnauthorized:
+		response.Kind = Unauthorized
+		return result(response, &Error{Kind: Unauthorized, Status: httpResp.StatusCode, Message: "authentication required"})
+	case http.StatusForbidden:
+		if challenge != "" {
+			kind := challengeKind(challenge)
+			response.Kind = kind
+			return result(response, &Error{Kind: kind, Status: httpResp.StatusCode, Message: challenge})
+		}
+		response.Kind = Forbidden
+		return result(response, &Error{Kind: Forbidden, Status: httpResp.StatusCode, Message: "access forbidden"})
+	case http.StatusTooManyRequests:
+		response.Kind = RateLimited
+		return result(response, &Error{
+			Kind: RateLimited, Status: httpResp.StatusCode, Message: "rate limited",
+			RetryAfter: retryAfterDelay(httpResp.Header),
+		})
+	default:
+		if httpResp.StatusCode >= 500 {
+			response.Kind = NetworkError
+			return result(response, &Error{Kind: NetworkError, Status: httpResp.StatusCode, Message: "upstream server error"})
+		}
+		response.Kind = NetworkError
+		return result(response, &Error{Kind: NetworkError, Status: httpResp.StatusCode, Message: "unexpected upstream status"})
+	}
+}
+
+func challengeKind(reason string) Kind {
+	if reason == "login page" {
+		return LoginRequired
+	}
+	return Challenge
+}
+
+func retryable(err *Error) bool {
+	if err.Kind == NetworkError || err.Kind == RateLimited {
+		return err.Status == 0 || err.Status >= 500 || err.Status == http.StatusTooManyRequests
+	}
+	return false
+}
+
+func retryAfterDelay(header http.Header) time.Duration {
+	value := strings.TrimSpace(header.Get("Retry-After"))
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil {
+		delay := time.Duration(seconds) * time.Second
+		if delay > 5*time.Second {
+			return 5 * time.Second
+		}
+		return delay
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		delay := time.Until(when)
+		if delay > 0 && delay <= 5*time.Second {
+			return delay
+		}
+	}
+	return 0
+}
+
+func waitForInterval(ctx context.Context, state *sourceState, logger *slog.Logger, sourceID string) *Error {
+	if state.options.MinInterval <= 0 {
+		state.mu.Lock()
+		state.lastCall = time.Now()
+		state.mu.Unlock()
+		return nil
+	}
+	state.mu.Lock()
+	wait := time.Until(state.lastCall.Add(state.options.MinInterval))
+	if wait < 0 {
+		wait = 0
+	}
+	state.lastCall = time.Now().Add(wait)
+	state.mu.Unlock()
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			logger.Debug("rate limit canceled", "source", sourceID)
+			return &Error{Kind: NetworkError, Message: "request canceled while rate limited", Err: ctx.Err()}
+		}
+	}
+	return nil
+}
+
+func (s *sourceState) pauseForChallenge(cooldown time.Duration) {
+	if cooldown <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.blockedUntil = time.Now().Add(cooldown)
+}
+
+func (s *sourceState) challengeBlockError(now time.Time) *Error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.blockedUntil.IsZero() || !now.Before(s.blockedUntil) {
+		return nil
+	}
+	return &Error{
+		Kind:    Challenge,
+		Message: "source paused after challenge page",
+	}
+}
+
+func (f *Fetcher) state(sourceID string) *sourceState {
+	f.mu.RLock()
+	state := f.states[sourceID]
+	f.mu.RUnlock()
+	if state != nil {
+		return state
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if state = f.states[sourceID]; state != nil {
+		return state
+	}
+	state = newState(SourceOptions{Timeout: 30 * time.Second, MaxBodyBytes: 8 << 20})
+	f.states[sourceID] = state
+	return state
+}
+
+func (f *Fetcher) getCache(key string) (cacheEntry, bool) {
+	now := time.Now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	entry, ok := f.cache[key]
+	if !ok {
+		return cacheEntry{}, false
+	}
+	if f.cacheTTL > 0 && now.Sub(entry.StoredAt) > f.cacheTTL {
+		f.cacheBytes -= int64(len(entry.Body))
+		delete(f.cache, key)
+		return cacheEntry{}, false
+	}
+	entry.LastUsed = now
+	f.cache[key] = entry
+	return entry, true
+}
+
+func (f *Fetcher) storeCache(key string, response *Response) {
+	if response.Status != http.StatusOK || len(response.Body) == 0 {
+		return
+	}
+	if f.cacheMaxBytes > 0 && int64(len(response.Body)) > f.cacheMaxBytes {
+		return
+	}
+	now := time.Now()
+	entry := cacheEntry{
+		Body:         append([]byte(nil), response.Body...),
+		ETag:         response.Header.Get("ETag"),
+		LastModified: response.Header.Get("Last-Modified"),
+		Header:       response.Header.Clone(),
+		FinalURL:     response.FinalURL,
+		StoredAt:     now,
+		LastUsed:     now,
+	}
+	sum := sha256.Sum256(response.Body)
+	entry.ContentHash = hex.EncodeToString(sum[:])
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if previous, ok := f.cache[key]; ok {
+		f.cacheBytes -= int64(len(previous.Body))
+	}
+	f.cache[key] = entry
+	f.cacheBytes += int64(len(entry.Body))
+	f.pruneCacheLocked(now)
+}
+
+// pruneCacheLocked enforces the TTL, entry-count, and total-byte limits. It
+// evicts least-recently-used entries first. Callers must hold f.mu.
+func (f *Fetcher) pruneCacheLocked(now time.Time) {
+	if f.cacheTTL > 0 {
+		for key, entry := range f.cache {
+			if now.Sub(entry.StoredAt) > f.cacheTTL {
+				f.cacheBytes -= int64(len(entry.Body))
+				delete(f.cache, key)
+			}
+		}
+	}
+	maxEntries := f.cacheMaxEntries
+	if maxEntries <= 0 {
+		maxEntries = defaultCacheMaxEntries
+	}
+	maxBytes := f.cacheMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultCacheMaxBytes
+	}
+	for len(f.cache) > maxEntries || f.cacheBytes > maxBytes {
+		oldestKey := ""
+		var oldest time.Time
+		for key, entry := range f.cache {
+			if oldestKey == "" || entry.LastUsed.Before(oldest) {
+				oldestKey, oldest = key, entry.LastUsed
+			}
+		}
+		if oldestKey == "" {
+			return
+		}
+		f.cacheBytes -= int64(len(f.cache[oldestKey].Body))
+		delete(f.cache, oldestKey)
+	}
+}
+
+// CacheStats exposes the current cache size for tests and diagnostics.
+func (f *Fetcher) CacheStats() (entries int, bytes int64) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return len(f.cache), f.cacheBytes
+}
+
+// DetectChallenge returns a non-sensitive reason when the page is a login,
+// captcha, or anti-bot interstitial rather than content. Normal pages that
+// merely contain a sign-in link are not treated as challenges.
+func DetectChallenge(finalURL *url.URL, header http.Header, body []byte) string {
+	lowerHeader := strings.ToLower(header.Get("Content-Type"))
+	if lowerHeader != "" && !strings.Contains(lowerHeader, "text/html") && !strings.Contains(lowerHeader, "text/plain") {
+		return ""
+	}
+	prefix := body
+	if len(prefix) > 512<<10 {
+		prefix = prefix[:512<<10]
+	}
+	lower := strings.ToLower(string(prefix))
+	cloudflareMarkers := []string{
+		"just a moment...",
+		"attention required! | cloudflare",
+		"enable javascript and cookies to continue",
+		"cf-chl-widget",
+		"cf_chl_opt",
+	}
+	for _, marker := range cloudflareMarkers {
+		if strings.Contains(lower, marker) {
+			return "cloudflare challenge page"
+		}
+	}
+	turnstileMarkers := []string{
+		"challenges.cloudflare.com/turnstile",
+		"cf-turnstile",
+		"<title>security verification</title>",
+	}
+	for _, marker := range turnstileMarkers {
+		if strings.Contains(lower, marker) {
+			return "cloudflare turnstile challenge page"
+		}
+	}
+	antiBotMarkers := []string{
+		"var safeid=",
+		"static/safe/js/",
+	}
+	for _, marker := range antiBotMarkers {
+		if strings.Contains(lower, marker) {
+			return "site anti-bot challenge page"
+		}
+	}
+	captchaMarkers := []string{
+		"verify you are human",
+		"complete the captcha",
+		"captcha challenge",
+		"g-recaptcha",
+		"h-captcha",
+	}
+	for _, marker := range captchaMarkers {
+		if strings.Contains(lower, marker) {
+			return "captcha verification page"
+		}
+	}
+	if finalURL != nil {
+		path := strings.ToLower(finalURL.Path)
+		if strings.Contains(path, "sign_in") || strings.Contains(path, "login") {
+			hasPass := strings.Contains(lower, `type="pass`) || strings.Contains(lower, `type='pass`)
+			if hasPass {
+				return "login page"
+			}
+		}
+	}
+	return ""
+}
+
+func maxDuration(a, b time.Duration) time.Duration {
+	if a > b {
+		return a
+	}
+	return b
+}

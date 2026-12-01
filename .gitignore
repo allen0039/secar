@@ -1,0 +1,23 @@
+# Runtime state
+/data/
+/backups/
+/admin-credentials.txt
+/mgbd
+*.db
+*.db-shm
+*.db-wal
+master.key
+.env
+
+# Local analysis inputs and extracted third-party sources
+/analysis-artifacts/
+/avfan-primary-design.md
+/deepseek-*
+/momo-*.md
+/compose.hardened.example.yml
+
+# Tool outputs
+/coverage.out
+/coverage.html
+/artifacts/
+.DS_Store

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f0eadf">
+  <title>登录 · SECAR</title>
+  <style>
+    :root {
+      --ink: #29251f;
+      --muted: #716858;
+      --line: #d9d1c2;
+      --paper: #f8f4eb;
+      --paper-strong: #fffdf8;
+      --green: #1e6b55;
+      --green-deep: #14503f;
+      --red: #9a3d32;
+    }
+    * { box-sizing: border-box; }
+    body {
+      min-height: 100vh;
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: 1.25rem;
+      overflow-x: hidden;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 12% 8%, rgb(178 205 190 / 48%), transparent 28rem),
+        radial-gradient(circle at 88% 92%, rgb(224 190 147 / 42%), transparent 30rem),
+        var(--paper);
+      font-family: "Avenir Next", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    }
+    .login-shell {
+      width: min(28rem, 100%);
+    }
+    .login-card {
+      padding: clamp(1.5rem, 5vw, 2.6rem);
+      border: 1px solid var(--line);
+      border-radius: 30px;
+      background: rgb(255 253 248 / 88%);
+      box-shadow: 0 24px 70px rgb(69 56 35 / 14%);
+      backdrop-filter: blur(18px);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: .8rem;
+      margin-bottom: 2.2rem;
+      text-decoration: none;
+      color: inherit;
+    }
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 2.65rem;
+      height: 2.65rem;
+      border-radius: .85rem;
+      color: #f9f5eb;
+      background: var(--green-deep);
+      font-family: Georgia, "Songti SC", serif;
+      font-size: 1.45rem;
+      box-shadow: 0 8px 20px rgb(20 80 63 / 22%);
+    }
+    .brand strong {
+      display: block;
+      letter-spacing: .18em;
+      font-size: .92rem;
+    }
+    .brand small {
+      display: block;
+      margin-top: .18rem;
+      color: var(--muted);
+      font-size: .75rem;
+      letter-spacing: .06em;
+    }
+    .eyebrow {
+      margin: 0 0 .55rem;
+      color: var(--green);
+      font-size: .68rem;
+      font-weight: 800;
+      letter-spacing: .19em;
+      text-transform: uppercase;
+    }
+    h1 {
+      margin: 0 0 .75rem;
+      font-family: Georgia, "Songti SC", "STSong", serif;
+      font-size: clamp(2.1rem, 9vw, 3rem);
+      font-weight: 600;
+      letter-spacing: -.04em;
+      line-height: 1;
+    }
+    .lede {
+      margin: 0 0 1.6rem;
+      color: var(--muted);
+      font-size: .86rem;
+      line-height: 1.75;
+    }
+    .error {
+      margin-bottom: 1rem;
+      padding: .75rem .9rem;
+      border: 1px solid rgb(154 61 50 / 28%);
+      border-radius: 14px;
+      color: var(--red);
+      background: rgb(154 61 50 / 7%);
+      font-size: .8rem;
+      font-weight: 700;
+    }
+    form { display: grid; gap: 1rem; }
+    label {
+      display: grid;
+      gap: .42rem;
+      color: var(--muted);
+      font-size: .75rem;
+      font-weight: 750;
+      letter-spacing: .04em;
+    }
+    input {
+      width: 100%;
+      min-height: 3rem;
+      padding: .7rem .9rem;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      color: var(--ink);
+      background: var(--paper-strong);
+      font: inherit;
+      font-size: .92rem;
+      letter-spacing: normal;
+    }
+    input:focus-visible,
+    button:focus-visible {
+      outline: 3px solid rgb(30 107 85 / 24%);
+      outline-offset: 2px;
+    }
+    button {
+      min-height: 3rem;
+      margin-top: .35rem;
+      border: 1px solid var(--green-deep);
+      border-radius: 999px;
+      color: #fffdf8;
+      background: var(--green-deep);
+      box-shadow: 0 12px 26px rgb(20 80 63 / 20%);
+      font: inherit;
+      font-size: .88rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    button:hover { background: #0f4334; }
+    .note {
+      margin: 1.4rem 0 0;
+      color: var(--muted);
+      font-size: .7rem;
+      line-height: 1.65;
+    }
+    @media (max-width: 480px) {
+      body { align-items: start; padding-top: 1rem; }
+      .login-card { border-radius: 24px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="login-shell">
+    <section class="login-card" aria-labelledby="login-title">
+      <a class="brand" href="/login" aria-label="SECAR 登录">
+        <span class="brand-mark">S</span>
+        <span>
+          <strong>SECAR</strong>
+          <small>影片与投递管理台</small>
+        </span>
+      </a>
+      <p class="eyebrow">SECURE ACCESS</p>
+      <h1 id="login-title">登录管理台</h1>
+      <p class="lede">登录一次后，浏览器会记住 30 天。保存设置、验证 Cookie 或刷新页面都不再重复要求授权。</p>
+      {{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
+      <form method="post" action="/login">
+        <input type="hidden" name="next" value="{{.Next}}">
+        <label>用户名
+          <input name="username" type="text" value="{{.Username}}" autocomplete="username" autofocus required>
+        </label>
+        <label>密码
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit">登录</button>
+      </form>
+      <p class="note">账号来自服务端的 MGB_AUTH_USER 与 MGB_AUTH_PASSWORD。脚本仍可使用 HTTP Basic Auth 调用 API。</p>
+    </section>
+  </main>
+</body>
+</html>

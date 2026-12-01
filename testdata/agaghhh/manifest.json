@@ -1,0 +1,47 @@
+{
+  "base_url": "https://agaghhh.invalid/",
+  "pages": [
+    {
+      "role": "bt-list",
+      "file": "bt-list.html",
+      "request_url": "/boards/7RHPO2w4jFUYiDhDsxz0wE",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "bt-detail",
+      "file": "bt-detail.html",
+      "request_url": "/resources/0SYWjxTDWgvFrT5MpPIRkQ?page=1&order=asc",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "subtitle-list",
+      "file": "subtitle-list.html",
+      "request_url": "/boards/0YB5HUwgTlLJnll5PR3Sxz",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "subtitle-detail",
+      "file": "subtitle-detail.html",
+      "request_url": "/resources/6VmCexnTS8A8Bql2hnq1SM?page=1&order=asc",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "login-expired",
+      "file": "login-expired.html",
+      "request_url": "/profile",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "role": "challenge",
+      "file": "challenge.html",
+      "request_url": "/",
+      "status": 403,
+      "content_type": "text/html; charset=UTF-8"
+    }
+  ]
+}

@@ -1,0 +1,1049 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"mgb-light/internal/config"
+	"mgb-light/internal/delivery/cd2"
+	qbittorrent "mgb-light/internal/delivery/qbittorrent"
+	"mgb-light/internal/discovery"
+	"mgb-light/internal/discovery/avfan"
+	"mgb-light/internal/discovery/javdb"
+	"mgb-light/internal/discovery/javdbapi"
+	"mgb-light/internal/discovery/sehuatang"
+	"mgb-light/internal/domain"
+	"mgb-light/internal/fetch"
+	"mgb-light/internal/importer/momo"
+	"mgb-light/internal/integrations"
+	"mgb-light/internal/match"
+	"mgb-light/internal/metadata"
+	"mgb-light/internal/proxy"
+	"mgb-light/internal/secret"
+	"mgb-light/internal/store"
+	"mgb-light/internal/tasks"
+)
+
+const ProbeURL = "https://avfan.com/en"
+
+var ErrAVFanSessionInvalid = errors.New("AVFan login session is invalid or expired")
+
+var avfanRankingKinds = []string{"hot_24h", "hot_7d", "hot_30d", "fanza_ranking"}
+
+type App struct {
+	Config       config.Config
+	Logger       *slog.Logger
+	Store        *store.Store
+	Secret       *secret.Box
+	ProxyManager *proxy.Manager
+	Fetcher      *fetch.Fetcher
+	Integrations *integrations.Manager
+	Tasks        *tasks.Manager
+
+	javdbAPIMu     sync.Mutex
+	javdbAPIClient *javdbapi.Client
+}
+
+func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if err := os.MkdirAll(cfg.App.DataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create data directory: %w", err)
+	}
+	box, keyErr := secret.NewFromEnvironment(cfg.App.DataDir)
+	if keyErr != nil {
+		logger.Warn("encryption key unavailable; encrypted settings writes are disabled", "error", keyErr.Error())
+	}
+	dsn, err := cfg.DatabaseURL()
+	if err != nil {
+		return nil, err
+	}
+	st, err := store.Open(ctx, dsn, box)
+	if err != nil {
+		return nil, err
+	}
+	manager, err := proxy.NewManager(ctx, st, cfg)
+	if err != nil {
+		st.Close()
+		return nil, fmt.Errorf("initialize proxy registry: %w", err)
+	}
+	fetcher := fetch.New(manager.Registry(), cfg, logger)
+	app := &App{
+		Config:       cfg,
+		Logger:       logger,
+		Store:        st,
+		Secret:       box,
+		ProxyManager: manager,
+		Fetcher:      fetcher,
+		Integrations: integrations.NewManager(ctx, st, cfg),
+		Tasks:        tasks.NewManagerWithContext(ctx),
+	}
+	return app, nil
+}
+
+func (a *App) Close() error {
+	if a == nil || a.Store == nil {
+		return nil
+	}
+	// Cancel background tasks before dropping the database handle they use.
+	if a.Tasks != nil {
+		a.Tasks.CancelAll()
+	}
+	return a.Store.Close()
+}
+
+func (a *App) Migrate(ctx context.Context) error {
+	if err := a.Store.Migrate(ctx); err != nil {
+		return err
+	}
+	if err := a.Store.SeedSources(ctx); err != nil {
+		return err
+	}
+	if err := a.Store.InsertDeliveryTarget(ctx, "qbittorrent", "qbittorrent", "qBittorrent", true); err != nil {
+		return err
+	}
+	if err := a.Store.InsertDeliveryTarget(ctx, "clouddrive2", "clouddrive2", "CloudDrive2", true); err != nil {
+		return err
+	}
+	return nil
+}
+
+type SehuatangSyncSummary struct {
+	Source         string `json:"source"`
+	Fixture        bool   `json:"fixture"`
+	Posts          int    `json:"posts"`
+	Resources      int    `json:"resources"`
+	MatchedMovies  int    `json:"matched_movies"`
+	AutomaticMatch int    `json:"automatic_matches"`
+	CreatedMovies  int    `json:"created_movies"`
+}
+
+func (a *App) SyncSehuatang(ctx context.Context, fixtureManifest string) (*SehuatangSyncSummary, error) {
+	return a.SyncSehuatangPages(ctx, fixtureManifest, 20)
+}
+
+func (a *App) SyncSehuatangPages(ctx context.Context, fixtureManifest string, maxPages int) (*SehuatangSyncSummary, error) {
+	outcome, err := a.syncSehuatangPages(ctx, fixtureManifest, maxPages)
+	if err != nil {
+		return nil, err
+	}
+	return outcome.Summary, nil
+}
+
+type sehuatangSyncOutcome struct {
+	Summary *SehuatangSyncSummary
+	Movies  []domain.Movie
+}
+
+func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, maxPages int) (*sehuatangSyncOutcome, error) {
+	settings := a.Integrations.Settings()
+	client := sehuatang.New(a.Fetcher, settings.SehuatangBaseURL, settings.SehuatangCookie).WithMaxPages(maxPages)
+	fixtureMode := strings.TrimSpace(fixtureManifest) != ""
+	if fixtureMode {
+		fixture, err := sehuatang.LoadFixture(fixtureManifest)
+		if err != nil {
+			return nil, err
+		}
+		client = sehuatang.NewFromFixture(fixture)
+	}
+	result, err := client.SyncOnce(ctx)
+	if err != nil {
+		return nil, err
+	}
+	summary := &SehuatangSyncSummary{Source: sehuatang.SourceID, Fixture: fixtureMode}
+	outcome := &sehuatangSyncOutcome{Summary: summary, Movies: []domain.Movie{}}
+	seenMovies := map[string]bool{}
+	for index := range result.Posts {
+		parsed := &result.Posts[index]
+		var movie *domain.Movie
+		if parsed.Code != "" {
+			found, lookupErr := a.Store.MovieByCode(ctx, parsed.Code)
+			if lookupErr == nil {
+				movie = found
+				for resourceIndex := range parsed.Resources {
+					parsed.Resources[resourceIndex].MovieID = movie.ID
+				}
+			} else if errors.Is(lookupErr, store.ErrNotFound) {
+				title := strings.TrimSpace(parsed.Post.Title)
+				if title == "" {
+					title = parsed.Code
+				}
+				movie = &domain.Movie{
+					NormalizedCode: parsed.Code,
+					Title:          title,
+					SourceID:       sehuatang.SourceID,
+					ExternalID:     parsed.Post.ExternalID,
+					URL:            parsed.Post.URL,
+				}
+				if err := a.Store.UpsertMovie(ctx, movie); err != nil {
+					return nil, err
+				}
+				for resourceIndex := range parsed.Resources {
+					parsed.Resources[resourceIndex].MovieID = movie.ID
+				}
+				summary.CreatedMovies++
+			} else {
+				return nil, lookupErr
+			}
+		}
+		if err := a.Store.SaveContentBundle(ctx, &parsed.Post, parsed.Resources); err != nil {
+			return nil, err
+		}
+		if movie != nil && !seenMovies[movie.ID] {
+			if refreshed, refreshErr := a.Store.MovieByID(ctx, movie.ID); refreshErr == nil {
+				movie = refreshed
+			}
+			seenMovies[movie.ID] = true
+			outcome.Movies = append(outcome.Movies, *movie)
+		}
+		summary.Posts++
+		summary.Resources += len(parsed.Resources)
+		if movie != nil {
+			summary.MatchedMovies++
+			for resourceIndex := range parsed.Resources {
+				candidate := match.ScoreCandidate(*movie, parsed.Resources[resourceIndex], match.DefaultScoreOptions())
+				if candidate.Score == 0 && candidate.Reason == "no_match" {
+					continue
+				}
+				if err := a.Store.UpsertResourceMatch(ctx, movie.ID, candidate); err != nil {
+					return nil, err
+				}
+				if candidate.Status == domain.MatchAutomatic {
+					summary.AutomaticMatch++
+				}
+			}
+		}
+	}
+	return outcome, nil
+}
+
+func (a *App) QBittorrentService() (*qbittorrent.Service, error) {
+	settings := a.Integrations.Settings()
+	if strings.TrimSpace(settings.QBittorrentURL) == "" ||
+		strings.TrimSpace(settings.QBittorrentUser) == "" ||
+		strings.TrimSpace(settings.QBittorrentPass) == "" {
+		return nil, errors.New("qBittorrent URL and credentials are not configured")
+	}
+	return qbittorrent.NewService(qbittorrent.Config{
+		BaseURL:  settings.QBittorrentURL,
+		Username: settings.QBittorrentUser,
+		Password: settings.QBittorrentPass,
+		SaveRoot: settings.QBittorrentSaveDir,
+		Timeout:  a.Config.Delivery["qbittorrent"].Timeout.Duration(),
+		Registry: a.ProxyManager.Registry(),
+		Store:    a.Store,
+	})
+}
+
+func (a *App) CD2Service(ctx context.Context) (*cd2.Service, error) {
+	settings := a.Integrations.Settings()
+	if strings.TrimSpace(settings.CD2URL) == "" {
+		return nil, errors.New("CloudDrive2 endpoint is not configured")
+	}
+	return cd2.NewService(ctx, cd2.Config{
+		Endpoint: settings.CD2URL,
+		AuthMode: integrations.ResolveCD2AuthMode(settings),
+		Token:    settings.CD2Token,
+		Username: settings.CD2Username,
+		Password: settings.CD2Password,
+		SaveRoot: settings.CD2SaveDir,
+		Timeout:  a.Config.Delivery[cd2.TargetID].Timeout.Duration(),
+		Store:    a.Store,
+	})
+}
+
+func (a *App) SyncAVFan(ctx context.Context, kind string, page int) (*domain.Ranking, error) {
+	settings := a.Integrations.Settings()
+	ranking, err := avfan.New(a.Fetcher, settings.AVFanBaseURL).WithCookie(settings.AVFanCookie).Ranking(ctx, kind, page)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.Store.SaveRanking(ctx, ranking); err != nil {
+		return nil, err
+	}
+	return ranking, nil
+}
+
+type RankingSyncSummary struct {
+	Kind       string   `json:"kind"`
+	Page       int      `json:"page"`
+	Entries    int      `json:"entries"`
+	Enriched   int      `json:"enriched"`
+	Warnings   []string `json:"warnings,omitempty"`
+	CapturedAt string   `json:"captured_at"`
+}
+
+func (a *App) SyncAVFanDetailed(ctx context.Context, kind string, page int, enrich bool, progress func(int, string)) (*RankingSyncSummary, error) {
+	return a.SyncAVFanPage(ctx, kind, page, time.Time{}, enrich, progress)
+}
+
+// SyncAVFanPage stores one ranking page. A non-zero batch timestamp is shared by
+// every page of the same sync run so the pages can be read back together.
+func (a *App) SyncAVFanPage(ctx context.Context, kind string, page int, batchAt time.Time, enrich bool, progress func(int, string)) (*RankingSyncSummary, error) {
+	settings := a.Integrations.Settings()
+	client := avfan.New(a.Fetcher, settings.AVFanBaseURL).WithCookie(settings.AVFanCookie)
+	ranking, err := client.Ranking(ctx, kind, page)
+	if err != nil {
+		return nil, err
+	}
+	if !batchAt.IsZero() {
+		ranking.CapturedAt = batchAt
+	}
+	summary := &RankingSyncSummary{
+		Kind: ranking.Kind, Page: ranking.Page, Entries: len(ranking.Entries),
+		CapturedAt: ranking.CapturedAt.Format(time.RFC3339),
+	}
+	if enrich {
+		for index := range ranking.Entries {
+			entry := &ranking.Entries[index]
+			if entry.Movie.ExternalID == "" {
+				continue
+			}
+			if progress != nil {
+				progress((index*90)/max(1, len(ranking.Entries)), fmt.Sprintf("enriching %s (%d/%d)", entry.Movie.NormalizedCode, index+1, len(ranking.Entries)))
+			}
+			detail, detailErr := client.Detail(ctx, entry.Movie.ExternalID)
+			if detailErr != nil {
+				summary.Warnings = append(summary.Warnings, fmt.Sprintf("%s: %s", entry.Movie.ExternalID, proxy.RedactText(detailErr.Error())))
+				if isAVFanChallenge(detailErr) {
+					break
+				}
+				continue
+			}
+			mergeMovie(&entry.Movie, detail)
+			summary.Enriched++
+		}
+	}
+	if progress != nil {
+		progress(95, "saving ranking")
+	}
+	if err := a.Store.SaveRanking(ctx, ranking); err != nil {
+		return nil, err
+	}
+	return summary, nil
+}
+
+func (a *App) SearchAVFan(ctx context.Context, query string, enrich bool, limit int, progress func(int, string)) ([]domain.Movie, []string, error) {
+	settings := a.Integrations.Settings()
+	client := avfan.New(a.Fetcher, settings.AVFanBaseURL).WithCookie(settings.AVFanCookie)
+	movies, err := client.Search(ctx, query)
+	if err != nil {
+		return nil, nil, err
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	if len(movies) > limit {
+		movies = movies[:limit]
+	}
+	var warnings []string
+	for index := range movies {
+		if enrich && movies[index].ExternalID != "" {
+			if progress != nil {
+				progress((index*90)/max(1, len(movies)), fmt.Sprintf("loading details (%d/%d)", index+1, len(movies)))
+			}
+			detail, detailErr := client.Detail(ctx, movies[index].ExternalID)
+			if detailErr != nil {
+				warnings = append(warnings, proxy.RedactText(detailErr.Error()))
+				if isAVFanChallenge(detailErr) {
+					break
+				}
+			} else {
+				mergeMovie(&movies[index], detail)
+			}
+		}
+		if err := a.Store.UpsertMovie(ctx, &movies[index]); err != nil {
+			return nil, warnings, err
+		}
+		if movies[index].ExternalID != "" {
+			_ = a.Store.UpsertExternalRef(ctx, "avfan", "movie", movies[index].ExternalID, movies[index].URL, movies[index].ID)
+		}
+	}
+	return movies, warnings, nil
+}
+
+func (a *App) LoginAVFan(ctx context.Context, cookie string) (integrations.View, error) {
+	cookie = avfan.NormalizeCookie(cookie)
+	if cookie == "" {
+		return integrations.View{}, errors.New("AVFan session cookie is required")
+	}
+	settings := a.Integrations.Settings()
+	client := avfan.New(a.Fetcher, settings.AVFanBaseURL).WithCookie(cookie)
+	valid, err := client.CheckSession(ctx)
+	if err != nil {
+		return integrations.View{}, err
+	}
+	if !valid {
+		return integrations.View{}, ErrAVFanSessionInvalid
+	}
+	return a.Integrations.SetAVFanCookie(ctx, cookie)
+}
+
+func (a *App) SearchMovies(ctx context.Context, query string, limit int) ([]domain.Movie, error) {
+	return a.Store.SearchMovies(ctx, query, limit)
+}
+
+func (a *App) Providers() []discovery.Provider {
+	return discovery.Registry(a.Config)
+}
+
+func (a *App) javdbClient() (*javdb.Client, error) {
+	if !a.Config.JavDB.Enabled {
+		return nil, errors.New("JavDB is disabled")
+	}
+	return javdb.New(a.Fetcher, a.Config.JavDB.BaseURL).WithCookie(a.Config.JavDB.Cookie), nil
+}
+
+// JavDBAPIClient returns a process-wide App API client. Reusing one instance
+// preserves its bearer token and expiry, so back-to-back searches do not log
+// in for every request.
+func (a *App) JavDBAPIClient() *javdbapi.Client {
+	a.javdbAPIMu.Lock()
+	defer a.javdbAPIMu.Unlock()
+	if a.javdbAPIClient != nil {
+		return a.javdbAPIClient
+	}
+	a.javdbAPIClient = javdbapi.New(a.Fetcher, javdbapi.Options{
+		BaseURL:  a.Config.JavDB.AppBaseURL,
+		Key:      a.Config.JavDB.AppKey,
+		Username: a.Config.JavDB.AppUsername,
+		Password: a.Config.JavDB.AppPassword,
+	})
+	return a.javdbAPIClient
+}
+
+// JavDBAPIEnabled reports whether the App API path may be used at all.
+func (a *App) JavDBAPIEnabled() bool {
+	return a.Config.JavDB.Enabled && a.Config.JavDB.AppEnabled && a.Config.JavDB.AppKey != ""
+}
+
+// SearchJavDBAPI queries the mobile App API. Results are cached in the local
+// catalog exactly like the HTML provider so later merges are fill-only.
+func (a *App) SearchJavDBAPI(ctx context.Context, query string, limit int) ([]domain.Movie, error) {
+	if !a.JavDBAPIEnabled() {
+		return nil, javdbapi.ErrAPIKeyRequired
+	}
+	if !a.Config.JavDB.Discovery {
+		return nil, errors.New("JavDB discovery is disabled")
+	}
+	client := a.JavDBAPIClient()
+	movies, err := client.Search(ctx, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	for index := range movies {
+		if err := a.Store.UpsertMovie(ctx, &movies[index]); err != nil {
+			return nil, err
+		}
+		if movies[index].ExternalID != "" {
+			_ = a.Store.UpsertExternalRef(ctx, javdbapi.SourceID, "movie",
+				movies[index].ExternalID, movies[index].URL, movies[index].ID)
+		}
+	}
+	return movies, nil
+}
+
+// JavDBAPIMagnets returns magnet links for one App API movie id.
+func (a *App) JavDBAPIMagnets(ctx context.Context, id string) ([]string, error) {
+	if !a.JavDBAPIEnabled() {
+		return nil, javdbapi.ErrAPIKeyRequired
+	}
+	return a.JavDBAPIClient().Magnets(ctx, id)
+}
+
+func (a *App) SearchJavDB(ctx context.Context, query string, limit int) ([]domain.Movie, error) {
+	if !a.Config.JavDB.Discovery {
+		return nil, errors.New("JavDB discovery is disabled")
+	}
+	client, err := a.javdbClient()
+	if err != nil {
+		return nil, err
+	}
+	movies, err := client.Search(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	if len(movies) > limit {
+		movies = movies[:limit]
+	}
+	for index := range movies {
+		if err := a.Store.UpsertMovie(ctx, &movies[index]); err != nil {
+			return nil, err
+		}
+		if movies[index].ExternalID != "" {
+			_ = a.Store.UpsertExternalRef(ctx, "javdb", "movie", movies[index].ExternalID, movies[index].URL, movies[index].ID)
+		}
+	}
+	return movies, nil
+}
+
+type EnrichmentResult struct {
+	Movie           domain.Movie `json:"movie"`
+	Provider        string       `json:"provider"`
+	FilledFields    []string     `json:"filled_fields"`
+	PrimaryProvider string       `json:"primary_provider"`
+}
+
+// EnrichMovieFromJavDB applies JavDB as a fill-only secondary source. It logs
+// warnings in metadata but never replaces a non-empty primary field.
+func (a *App) EnrichMovieFromJavDB(ctx context.Context, identifier string) (*EnrichmentResult, error) {
+	if !a.Config.JavDB.Enabled || !a.Config.JavDB.Metadata {
+		return nil, errors.New("JavDB metadata enrichment is disabled")
+	}
+	identifier = strings.TrimSpace(identifier)
+	if identifier == "" {
+		return nil, errors.New("movie identifier is required")
+	}
+	local, err := a.Store.MovieByID(ctx, identifier)
+	if errors.Is(err, store.ErrNotFound) {
+		local, err = a.Store.MovieByCode(ctx, match.NormalizeCode(identifier))
+	}
+	if err != nil {
+		return nil, err
+	}
+	candidate, provider, err := a.javdbCandidate(ctx, local, identifier)
+	if err != nil {
+		return nil, err
+	}
+	primaryProvider := strings.TrimSpace(local.SourceID)
+	if primaryProvider == "" {
+		primaryProvider = "avbase"
+	}
+	merged, filled := metadata.Merge(*local, primaryProvider, *candidate, provider)
+	if err := a.Store.UpsertMovie(ctx, &merged); err != nil {
+		return nil, err
+	}
+	if candidate.ExternalID != "" {
+		_ = a.Store.UpsertExternalRef(ctx, provider, "movie", candidate.ExternalID, candidate.URL, merged.ID)
+	}
+	return &EnrichmentResult{
+		Movie: merged, Provider: provider, FilledFields: filled, PrimaryProvider: primaryProvider,
+	}, nil
+}
+
+// javdbCandidate resolves one secondary candidate, preferring the App API when
+// it is enabled because its JSON payload carries more fields than the HTML
+// page. The HTML provider remains the fallback so a missing signing key or an
+// App API outage does not disable enrichment entirely.
+func (a *App) javdbCandidate(ctx context.Context, local *domain.Movie, identifier string) (*domain.Movie, string, error) {
+	type source struct {
+		name string
+		get  func(context.Context, string) ([]domain.Movie, error)
+		one  func(context.Context, string) (*domain.Movie, error)
+	}
+	sources := []source{}
+	if a.JavDBAPIEnabled() {
+		client := a.JavDBAPIClient()
+		sources = append(sources, source{
+			name: javdbapi.SourceID,
+			get: func(callCtx context.Context, query string) ([]domain.Movie, error) {
+				return client.Search(callCtx, query, 10)
+			},
+			one: func(callCtx context.Context, id string) (*domain.Movie, error) {
+				return client.Detail(callCtx, id)
+			},
+		})
+	}
+	htmlClient, err := a.javdbClient()
+	if err == nil {
+		sources = append(sources, source{
+			name: "javdb",
+			get: func(callCtx context.Context, query string) ([]domain.Movie, error) {
+				return htmlClient.Search(callCtx, query)
+			},
+			one: func(callCtx context.Context, id string) (*domain.Movie, error) {
+				return htmlClient.Detail(callCtx, id)
+			},
+		})
+	}
+	if len(sources) == 0 {
+		return nil, "", errors.New("JavDB is disabled")
+	}
+	var lastErr error
+	for _, candidateSource := range sources {
+		var found *domain.Movie
+		if local.NormalizedCode != "" {
+			results, searchErr := candidateSource.get(ctx, local.NormalizedCode)
+			if searchErr == nil {
+				for index := range results {
+					if strings.EqualFold(results[index].NormalizedCode, local.NormalizedCode) {
+						found = &results[index]
+						break
+					}
+				}
+				if found == nil && len(results) > 0 {
+					found = &results[0]
+				}
+			} else {
+				lastErr = searchErr
+			}
+		}
+		if found == nil {
+			detail, detailErr := candidateSource.one(ctx, identifier)
+			if detailErr != nil {
+				lastErr = detailErr
+				continue
+			}
+			found = detail
+		}
+		if found != nil {
+			return found, candidateSource.name, nil
+		}
+	}
+	if lastErr != nil {
+		return nil, "", lastErr
+	}
+	return nil, "", errors.New("JavDB returned no candidate for " + identifier)
+}
+
+// StartMomoImport runs a CSV import as a background task. The CSV is opened
+// twice (analyze then apply), so callers must provide a stable local path.
+func (a *App) StartMomoImport(path string, dryRun bool, batchSize int) (*tasks.Operation, error) {
+	return a.StartMomoImportWithCleanup(path, dryRun, batchSize, nil)
+}
+
+// StartMomoImportWithCleanup is StartMomoImport for a temporary file that the
+// task owns. cleanup runs exactly once when the task reaches a terminal state
+// (success, failure, or cancellation). Callers must never pass the path of a
+// file that was not created for this upload.
+func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int, cleanup func(string)) (*tasks.Operation, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, errors.New("MOMO CSV path is required")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("read MOMO CSV: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("MOMO CSV path must be a regular file")
+	}
+	if dryRun {
+		batchSize = 0
+	}
+	options := tasks.StartOptions{}
+	if cleanup != nil {
+		options.Done = func() { cleanup(path) }
+	}
+	return a.Tasks.StartWithOptions("momo:import", "momo_import", "Import MOMO CSV", 6*time.Hour,
+		func(ctx context.Context, progress func(int, string)) (any, error) {
+			progress(1, "analyzing CSV")
+			autoPushed := 0
+			autoFailed := 0
+			seenMovies := map[string]bool{}
+			result, err := momo.Import(ctx, a.Store, func() (io.ReadCloser, error) {
+				return os.Open(path)
+			}, momo.Options{
+				FileName: path, DryRun: dryRun, BatchSize: batchSize, Logger: a.Logger,
+				OnBatch: func(_ []domain.ImportRow, results []domain.ImportRowResult) {
+					if !a.Config.Automation.PushAutoOnImport || ctx.Err() != nil {
+						return
+					}
+					for _, rowResult := range results {
+						if rowResult.ResourcesCreated == 0 || rowResult.MovieID == "" ||
+							seenMovies[rowResult.MovieID] {
+							continue
+						}
+						if a.Config.Automation.PushAutoImportLimit > 0 &&
+							autoPushed+autoFailed >= a.Config.Automation.PushAutoImportLimit {
+							return
+						}
+						seenMovies[rowResult.MovieID] = true
+						plan, pushErr := a.ApplyAutoPush(ctx, rowResult.MovieID)
+						if pushErr != nil {
+							autoFailed++
+							continue
+						}
+						autoPushed += plan.Applied
+					}
+				},
+				Progress: func(stats domain.ImportStats) {
+					pct := 5
+					if stats.RowsAnalyzed > 0 {
+						pct = 5 + (stats.RowsTotal*90)/stats.RowsAnalyzed
+					}
+					if pct > 95 {
+						pct = 95
+					}
+					progress(pct, fmt.Sprintf("imported %d/%d rows, %d resources",
+						stats.RowsTotal, stats.RowsAnalyzed, stats.ResourcesCreated))
+				},
+			})
+			if err != nil {
+				return nil, err
+			}
+			if result != nil {
+				message := formatImportNotification(&result.Stats)
+				if a.Config.Automation.PushAutoOnImport {
+					message += fmt.Sprintf("\n自动推送成功 %d，失败 %d。", autoPushed, autoFailed)
+					a.Logger.Info("post-import automatic push completed",
+						"applied", autoPushed, "failed", autoFailed)
+				}
+				a.Notify(ctx, message)
+			}
+			progress(98, "finalizing import report")
+			return result, nil
+		}, options)
+}
+
+// RunTaskSerialized runs fn behind the task manager's per-key mutex so a
+// scheduled job cannot overlap the same manual API action. It returns
+// tasks.ErrAlreadyRunning instead of queueing, matching the API's 409.
+func (a *App) RunTaskSerialized(ctx context.Context, key, kind, label string, timeout time.Duration, fn func(context.Context) (any, error)) (any, error) {
+	done := make(chan struct{})
+	operation, err := a.Tasks.StartWithOptions(key, kind, label, timeout,
+		func(ctx context.Context, _ func(int, string)) (any, error) {
+			return fn(ctx)
+		}, tasks.StartOptions{Done: func() { close(done) }})
+	if err != nil {
+		return nil, err
+	}
+	cancelWatcher := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			a.Tasks.Cancel(operation.ID)
+		case <-cancelWatcher:
+		}
+	}()
+	defer close(cancelWatcher)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		a.Tasks.Cancel(operation.ID)
+		<-done
+	}
+	result, ok := a.Tasks.Get(operation.ID)
+	if !ok || result == nil {
+		return nil, errors.New("scheduled task result is unavailable")
+	}
+	if result.State == tasks.StateSucceeded {
+		return result.Result, nil
+	}
+	if result.Error != "" {
+		return nil, errors.New(result.Error)
+	}
+	if result.State == tasks.StateCanceled {
+		return nil, context.Canceled
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, errors.New("scheduled task did not complete")
+}
+
+func (a *App) StartAVFanSync(kind string, pages int, enrich bool) (*tasks.Operation, error) {
+	if strings.EqualFold(strings.TrimSpace(kind), "all") {
+		return a.StartAVFanAutoSync()
+	}
+	if !avfan.SupportedKind(kind) {
+		return nil, errors.New("unsupported AVFan ranking kind")
+	}
+	if pages <= 0 {
+		pages = 1
+	}
+	if pages > 10 {
+		pages = 10
+	}
+	canonical := avfan.CanonicalKind(kind)
+	return a.Tasks.Start("avfan:"+canonical, "avfan_ranking", "Sync AVFan "+canonical, 30*time.Minute,
+		func(ctx context.Context, progress func(int, string)) (any, error) {
+			summaries := make([]RankingSyncSummary, 0, pages)
+			batchAt := time.Now().UTC()
+			for page := 1; page <= pages; page++ {
+				progress(((page-1)*100)/pages, fmt.Sprintf("fetching %s page %d/%d", canonical, page, pages))
+				summary, err := a.SyncAVFanPage(ctx, canonical, page, batchAt, enrich, func(_ int, message string) {
+					progress(((page-1)*100+50)/pages, message)
+				})
+				if err != nil {
+					return summaries, err
+				}
+				summaries = append(summaries, *summary)
+			}
+			return map[string]any{"rankings": summaries}, nil
+		})
+}
+
+func (a *App) StartAVFanSearch(query string, enrich bool, limit int) (*tasks.Operation, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, errors.New("search query is required")
+	}
+	maxLimit := 30
+	if enrich {
+		maxLimit = 12
+	}
+	if limit <= 0 || limit > maxLimit {
+		limit = maxLimit
+	}
+	return a.Tasks.Start("avfan:search", "avfan_search", "Search AVFan: "+query, 15*time.Minute,
+		func(ctx context.Context, progress func(int, string)) (any, error) {
+			progress(5, "querying AVFan")
+			movies, warnings, err := a.SearchAVFan(ctx, query, enrich, limit, progress)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"query": query, "movies": movies, "warnings": warnings, "enriched": enrich,
+			}, nil
+		})
+}
+
+func (a *App) StartSehuatangSync(maxPages int) (*tasks.Operation, error) {
+	settings := a.Integrations.Settings()
+	if strings.TrimSpace(settings.SehuatangBaseURL) == "" || strings.TrimSpace(settings.SehuatangCookie) == "" {
+		return nil, errors.New("SeHuaTang base URL and cookie must be configured first")
+	}
+	if maxPages <= 0 {
+		maxPages = 1
+	}
+	if maxPages > 20 {
+		maxPages = 20
+	}
+	return a.Tasks.Start("sehuatang", "sehuatang_sync", "Sync SeHuaTang", 30*time.Minute,
+		func(ctx context.Context, progress func(int, string)) (any, error) {
+			progress(5, fmt.Sprintf("crawling up to %d page(s)", maxPages))
+			summary, err := a.SyncSehuatangPages(ctx, "", maxPages)
+			if err != nil {
+				return nil, err
+			}
+			progress(95, "saving matches")
+			return summary, nil
+		})
+}
+
+func (a *App) StartAVFanAutoSync() (*tasks.Operation, error) {
+	return a.Tasks.Start("avfan:auto", "avfan_auto_sync", "Automatic AVFan ranking update", 45*time.Minute,
+		func(ctx context.Context, progress func(int, string)) (any, error) {
+			summaries := make([]RankingSyncSummary, 0, len(avfanRankingKinds))
+			failures := []string{}
+			rankings := make([]*domain.Ranking, 0, len(avfanRankingKinds))
+			settings := a.Integrations.Settings()
+			client := avfan.New(a.Fetcher, settings.AVFanBaseURL).WithCookie(settings.AVFanCookie)
+			for index, kind := range avfanRankingKinds {
+				if err := ctx.Err(); err != nil {
+					return summaries, err
+				}
+				progress((index*45)/len(avfanRankingKinds), "fetching "+kind)
+				ranking, err := client.Ranking(ctx, kind, 1)
+				if err != nil {
+					a.Logger.Warn("automatic AVFan ranking update failed", "kind", kind, "error", proxy.RedactText(err.Error()))
+					failures = append(failures, kind+": "+proxy.RedactText(err.Error()))
+					if isAVFanChallenge(err) {
+						break
+					}
+					continue
+				}
+				if err := a.Store.SaveRanking(ctx, ranking); err != nil {
+					return summaries, err
+				}
+				rankings = append(rankings, ranking)
+				summaries = append(summaries, RankingSyncSummary{
+					Kind: ranking.Kind, Page: ranking.Page, Entries: len(ranking.Entries),
+					CapturedAt: ranking.CapturedAt.Format(time.RFC3339),
+				})
+			}
+			if len(summaries) == 0 && len(failures) > 0 {
+				return summaries, errors.New("all AVFan ranking updates failed: " + strings.Join(failures, "; "))
+			}
+			enriched := map[string]int{}
+			warnings := []string{}
+			detailChallenge := false
+			for index, ranking := range rankings {
+				if detailChallenge || ctx.Err() != nil {
+					break
+				}
+				progress(45+(index*50)/len(rankings), "enriching "+ranking.Kind)
+				for entryIndex := range ranking.Entries {
+					entry := &ranking.Entries[entryIndex]
+					if entry.Movie.ExternalID == "" {
+						continue
+					}
+					detail, detailErr := client.Detail(ctx, entry.Movie.ExternalID)
+					if detailErr != nil {
+						warnings = append(warnings, fmt.Sprintf("%s: %s", entry.Movie.ExternalID, proxy.RedactText(detailErr.Error())))
+						if isAVFanChallenge(detailErr) {
+							detailChallenge = true
+							break
+						}
+						continue
+					}
+					mergeMovie(&entry.Movie, detail)
+					if err := a.Store.UpsertMovie(ctx, &entry.Movie); err != nil {
+						return summaries, err
+					}
+					enriched[ranking.Kind]++
+				}
+			}
+			progress(98, "ranking update complete")
+			return map[string]any{
+				"rankings": summaries, "enriched": enriched, "warnings": warnings,
+			}, nil
+		})
+}
+
+func isAVFanChallenge(err error) bool {
+	var fetchErr *fetch.Error
+	return errors.As(err, &fetchErr) && fetchErr.Kind == fetch.Challenge
+}
+
+func (a *App) StartAVFanUpdater(ctx context.Context) {
+	go func() {
+		next := a.initialAVFanSyncAt(time.Now())
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				settings := a.Integrations.Settings()
+				if !settings.AutoSync || now.Before(next) {
+					continue
+				}
+				if _, err := a.StartAVFanAutoSync(); err != nil && !errors.Is(err, tasks.ErrAlreadyRunning) {
+					a.Logger.Warn("start automatic AVFan sync", "error", proxy.RedactText(err.Error()))
+				}
+				next = now.Add(a.Integrations.Interval())
+			}
+		}
+	}()
+}
+
+func (a *App) initialAVFanSyncAt(now time.Time) time.Time {
+	earliest := now.Add(15 * time.Second)
+	var latest time.Time
+	for _, kind := range avfanRankingKinds {
+		ranking, err := a.Store.LatestRanking(context.Background(), "avfan", kind)
+		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				a.Logger.Warn("read latest AVFan ranking", "kind", kind, "error", proxy.RedactText(err.Error()))
+			}
+			return earliest
+		}
+		if ranking.CapturedAt.After(latest) {
+			latest = ranking.CapturedAt
+		}
+	}
+	due := latest.Add(a.Integrations.Interval())
+	if due.Before(earliest) {
+		return earliest
+	}
+	return due
+}
+
+func mergeMovie(destination *domain.Movie, source *domain.Movie) {
+	if source == nil {
+		return
+	}
+	if source.Title != "" {
+		destination.Title = source.Title
+	}
+	if source.Description != "" {
+		destination.Description = source.Description
+	}
+	if source.ReleaseDate != "" {
+		destination.ReleaseDate = source.ReleaseDate
+	}
+	if source.DurationMinutes > 0 {
+		destination.DurationMinutes = source.DurationMinutes
+	}
+	if source.Rating > 0 {
+		destination.Rating = source.Rating
+	}
+	if source.RatingCount > 0 {
+		destination.RatingCount = source.RatingCount
+	}
+	if source.CoverURL != "" {
+		destination.CoverURL = source.CoverURL
+	}
+	if source.Maker != "" {
+		destination.Maker = source.Maker
+	}
+	if source.Publisher != "" {
+		destination.Publisher = source.Publisher
+	}
+	if source.Series != "" {
+		destination.Series = source.Series
+	}
+	if len(source.Directors) > 0 {
+		destination.Directors = source.Directors
+	}
+	if len(source.Performers) > 0 {
+		destination.Performers = source.Performers
+	}
+	if len(source.Tags) > 0 {
+		destination.Tags = source.Tags
+	}
+	if len(source.ParseWarnings) > 0 {
+		destination.ParseWarnings = source.ParseWarnings
+	}
+}
+
+// ProbeSettings tests a candidate proxy snapshot against a fixed, non-secret
+// target. The target cannot be provided by an API caller.
+func (a *App) ProbeSettings(ctx context.Context, settings proxy.Settings) error {
+	snapshot, err := a.ProxyManager.Registry().Build(settings, "probe")
+	if err != nil {
+		return err
+	}
+	transport, _, err := snapshot.TransportFor("avfan")
+	if err != nil {
+		return err
+	}
+	defer transport.CloseIdleConnections()
+	timeout := settings.RequestTimeout
+	if timeout <= 0 || timeout > 10*time.Second {
+		timeout = 10 * time.Second
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, ProbeURL, nil)
+	if err != nil {
+		return errors.New("proxy probe request failed")
+	}
+	req.Header.Set("User-Agent", "mgbd/0.1 proxy-probe")
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("too many probe redirects")
+			}
+			return nil
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return &fetch.Error{Kind: fetch.NetworkError, Message: "proxy probe failed: network_error"}
+	}
+	defer resp.Body.Close()
+	return nil
+}
+
+func (a *App) CheckKeyPermissions() error {
+	path := filepath.Join(a.Config.App.DataDir, "master.key")
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("master.key permissions are %04o; expected 0600", info.Mode().Perm())
+	}
+	return nil
+}

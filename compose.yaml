@@ -1,0 +1,186 @@
+name: ${MGB_COMPOSE_PROJECT:-mgb-light}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    shm_size: 128mb
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mgb}
+      POSTGRES_USER: ${POSTGRES_USER:-mgb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 10
+    networks:
+      - backend
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /var/run/postgresql:rw,noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  mgbd:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MGB_VERSION: ${MGB_VERSION:-0.1.0}
+    image: ${MGB_IMAGE:-ghcr.io/allen0039/secar:0.1.0}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      MGB_LISTEN: 0.0.0.0:8080
+      MGB_DATA_DIR: /data
+      # Uploads and extraction staging live on the writable data volume, never
+      # in the small read-only-root /tmp tmpfs.
+      TMPDIR: /data/tmp
+      MGB_LOG_LEVEL: ${MGB_LOG_LEVEL:-info}
+      MGB_DATABASE_URL: ${MGB_DATABASE_URL:-}
+      MGB_DB_HOST: ${MGB_DB_HOST:-postgres}
+      MGB_DB_PORT: ${MGB_DB_PORT:-5432}
+      MGB_DB_NAME: ${POSTGRES_DB:-mgb}
+      MGB_DB_USER: ${POSTGRES_USER:-mgb}
+      MGB_DB_PASSWORD: ${POSTGRES_PASSWORD:?}
+      MGB_DB_SSLMODE: ${MGB_DB_SSLMODE:-disable}
+      MGB_AUTH_USER: ${MGB_AUTH_USER:?set MGB_AUTH_USER in .env}
+      MGB_AUTH_PASSWORD: ${MGB_AUTH_PASSWORD:?set MGB_AUTH_PASSWORD in .env}
+      MGB_MASTER_KEY: ${MGB_MASTER_KEY:-}
+      MGB_PROXY_URL: ${MGB_PROXY_URL:-}
+      MGB_NO_PROXY: ${MGB_NO_PROXY:-localhost,127.0.0.1,::1,mgbd,postgres,reverse-proxy,host.docker.internal}
+      MGB_PROXY_CONNECT_TIMEOUT: ${MGB_PROXY_CONNECT_TIMEOUT:-10s}
+      MGB_PROXY_REQUEST_TIMEOUT: ${MGB_PROXY_REQUEST_TIMEOUT:-30s}
+      MGB_PROXY_LOCK: ${MGB_PROXY_LOCK:-0}
+      MGB_SEHUATANG_BASE_URL: ${MGB_SEHUATANG_BASE_URL:-}
+      MGB_SEHUATANG_COOKIE: ${MGB_SEHUATANG_COOKIE:-}
+      MGB_QB_URL: ${MGB_QB_URL:-}
+      MGB_QB_USERNAME: ${MGB_QB_USERNAME:-}
+      MGB_QB_PASSWORD: ${MGB_QB_PASSWORD:-}
+      MGB_QB_SAVE_ROOT: ${MGB_QB_SAVE_ROOT:-/downloads}
+      MGB_CD2_URL: ${MGB_CD2_URL:-}
+      MGB_CD2_AUTH_MODE: ${MGB_CD2_AUTH_MODE:-}
+      MGB_CD2_TOKEN: ${MGB_CD2_TOKEN:-}
+      MGB_CD2_USERNAME: ${MGB_CD2_USERNAME:-}
+      MGB_CD2_PASSWORD: ${MGB_CD2_PASSWORD:-}
+      MGB_CD2_SAVE_DIR: ${MGB_CD2_SAVE_DIR:-}
+      MGB_AVFAN_COOKIE: ${MGB_AVFAN_COOKIE:-}
+      MGB_AVFAN_AUTO_SYNC: ${MGB_AVFAN_AUTO_SYNC:-true}
+      MGB_AVFAN_SYNC_INTERVAL_MINUTES: ${MGB_AVFAN_SYNC_INTERVAL_MINUTES:-30}
+      MGB_JAVDB_ENABLED: ${MGB_JAVDB_ENABLED:-false}
+      MGB_JAVDB_DISCOVERY: ${MGB_JAVDB_DISCOVERY:-false}
+      MGB_JAVDB_METADATA: ${MGB_JAVDB_METADATA:-false}
+      MGB_JAVDB_BASE_URL: ${MGB_JAVDB_BASE_URL:-https://javdb.com}
+      MGB_JAVDB_COOKIE: ${MGB_JAVDB_COOKIE:-}
+      MGB_JAVDB_APP_ENABLED: ${MGB_JAVDB_APP_ENABLED:-false}
+      MGB_JAVDB_APP_BASE_URL: ${MGB_JAVDB_APP_BASE_URL:-https://jdforrepam.com/api}
+      MGB_JAVDB_API_KEY: ${MGB_JAVDB_API_KEY:-}
+      MGB_JAVDB_API_USERNAME: ${MGB_JAVDB_API_USERNAME:-}
+      MGB_JAVDB_API_PASSWORD: ${MGB_JAVDB_API_PASSWORD:-}
+      MGB_EMBY_ENABLED: ${MGB_EMBY_ENABLED:-false}
+      MGB_EMBY_URL: ${MGB_EMBY_URL:-}
+      MGB_EMBY_API_KEY: ${MGB_EMBY_API_KEY:-}
+      MGB_EMBY_USER_ID: ${MGB_EMBY_USER_ID:-}
+      MGB_EMBY_WEBHOOK_TOKEN: ${MGB_EMBY_WEBHOOK_TOKEN:-}
+      MGB_EMBY_AUTO_SYNC: ${MGB_EMBY_AUTO_SYNC:-false}
+      MGB_EMBY_SYNC_INTERVAL_MINUTES: ${MGB_EMBY_SYNC_INTERVAL_MINUTES:-60}
+      MGB_TELEGRAM_ENABLED: ${MGB_TELEGRAM_ENABLED:-false}
+      MGB_TELEGRAM_BOT_TOKEN: ${MGB_TELEGRAM_BOT_TOKEN:-}
+      MGB_TELEGRAM_CHAT_ID: ${MGB_TELEGRAM_CHAT_ID:-}
+      MGB_TELEGRAM_ALLOWED_USER_IDS: ${MGB_TELEGRAM_ALLOWED_USER_IDS:-}
+      MGB_TELEGRAM_BASE_URL: ${MGB_TELEGRAM_BASE_URL:-https://api.telegram.org}
+      MGB_COVER_AUTO_REPAIR: ${MGB_COVER_AUTO_REPAIR:-false}
+      MGB_COVER_REPAIR_INTERVAL_MINUTES: ${MGB_COVER_REPAIR_INTERVAL_MINUTES:-360}
+      MGB_COVER_REPAIR_LIMIT: ${MGB_COVER_REPAIR_LIMIT:-100}
+      MGB_PUSH_AUTO_ON_IMPORT: ${MGB_PUSH_AUTO_ON_IMPORT:-false}
+      MGB_PUSH_AUTO_IMPORT_LIMIT: ${MGB_PUSH_AUTO_IMPORT_LIMIT:-500}
+      MGB_PUSH_AUTO_ON_EMBY: ${MGB_PUSH_AUTO_ON_EMBY:-false}
+      MGB_ARCHIVE_AUTO_EXTRACT: ${MGB_ARCHIVE_AUTO_EXTRACT:-false}
+      MGB_ARCHIVE_EXTRACT_INTERVAL_MINUTES: ${MGB_ARCHIVE_EXTRACT_INTERVAL_MINUTES:-5}
+      MGB_ARCHIVE_EXTRACT_MIN_AGE_SECONDS: ${MGB_ARCHIVE_EXTRACT_MIN_AGE_SECONDS:-120}
+      MGB_ARCHIVE_EXTRACT_MAX_TOTAL_BYTES: ${MGB_ARCHIVE_EXTRACT_MAX_TOTAL_BYTES:-34359738368}
+      MGB_ARCHIVE_EXTRACT_PASSWORDS: ${MGB_ARCHIVE_EXTRACT_PASSWORDS:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    expose:
+      - "8080"
+    volumes:
+      - mgb_data:/data
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/mgb-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    networks:
+      - backend
+      - egress
+    logging: *default-logging
+
+  reverse-proxy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    depends_on:
+      mgbd:
+        condition: service_healthy
+    ports:
+      - "${MGB_BIND_ADDR:-127.0.0.1}:${MGB_PUBLIC_PORT:-18088}:80"
+      - "${MGB_BIND_ADDR:-127.0.0.1}:${MGB_HTTPS_PORT:-18443}:443"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      MGB_SITE_ADDRESS: ${MGB_SITE_ADDRESS:-mgb.example.com}
+    volumes:
+      - ${CADDYFILE_PATH:-./deploy/Caddyfile}:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/__caddy_health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+    networks:
+      - edge
+      - backend
+    logging: *default-logging
+
+volumes:
+  mgb_data:
+    name: ${MGB_DATA_VOLUME:-mgb-light-data}
+  pg_data:
+    name: ${MGB_PG_DATA_VOLUME:-mgb-light-pg-data}
+  caddy_data:
+    name: ${MGB_CADDY_DATA_VOLUME:-mgb-light-caddy-data}
+  caddy_config:
+    name: ${MGB_CADDY_CONFIG_VOLUME:-mgb-light-caddy-config}
+
+networks:
+  edge:
+  backend:
+    internal: true
+  egress:

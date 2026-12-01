@@ -1,0 +1,184 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"mgb-light/internal/domain"
+	"mgb-light/internal/store"
+	"mgb-light/internal/telegram"
+)
+
+func (a *App) TelegramClient() *telegram.Client {
+	return telegram.New(a.Fetcher, telegram.Config{
+		Enabled:        a.Config.Telegram.Enabled,
+		BotToken:       a.Config.Telegram.BotToken,
+		ChatID:         a.Config.Telegram.ChatID,
+		AllowedUserIDs: a.Config.Telegram.AllowedUserIDs,
+		BaseURL:        a.Config.Telegram.BaseURL,
+	})
+}
+
+func (a *App) Notify(ctx context.Context, text string) {
+	client := a.TelegramClient()
+	if !client.NotificationsConfigured() {
+		return
+	}
+	if err := client.Send(ctx, text); err != nil {
+		a.Logger.Warn("Telegram notification failed", "error", err.Error())
+	}
+}
+
+func (a *App) StartTelegramBot(ctx context.Context) {
+	if !a.Config.Telegram.Enabled || strings.TrimSpace(a.Config.Telegram.BotToken) == "" {
+		return
+	}
+	go func() {
+		client := a.TelegramClient()
+		if err := client.Run(ctx, a.handleTelegramMessage); err != nil {
+			a.Logger.Warn("Telegram bot stopped", "error", err.Error())
+		}
+	}()
+}
+
+func (a *App) handleTelegramMessage(ctx context.Context, message telegram.Message) (string, error) {
+	fields := strings.Fields(strings.TrimSpace(message.Text))
+	if len(fields) == 0 {
+		return "", nil
+	}
+	command := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
+	if index := strings.Index(command, "@"); index >= 0 {
+		command = command[:index]
+	}
+	switch command {
+	case "start", "help":
+		return strings.Join([]string{
+			"SECAR 控制机器人",
+			"/status - 服务与任务状态",
+			"/search 关键词 - 搜索本地片库",
+			"/push 番号 [apply] - 预览或按规则投递",
+			"/subscriptions - 订阅列表",
+		}, "\n"), nil
+	case "status":
+		return a.telegramStatus(ctx)
+	case "search":
+		query := strings.TrimSpace(strings.TrimPrefix(message.Text, fields[0]))
+		if query == "" {
+			return "用法：/search 关键词", nil
+		}
+		movies, err := a.SearchMovies(ctx, query, 8)
+		if err != nil {
+			return "", err
+		}
+		if len(movies) == 0 {
+			return "没有找到匹配影片。", nil
+		}
+		var builder strings.Builder
+		for _, movie := range movies {
+			fmt.Fprintf(&builder, "%s | %s | %s\n",
+				movie.NormalizedCode, truncateTextForTelegram(movie.Title, 60), movie.ReleaseDate)
+		}
+		return strings.TrimSpace(builder.String()), nil
+	case "push":
+		if len(fields) < 2 {
+			return "用法：/push 番号 [apply]", nil
+		}
+		code := fields[1]
+		apply := len(fields) >= 3 && strings.EqualFold(fields[2], "apply")
+		movie, err := a.Store.MovieByCode(ctx, code)
+		if err != nil {
+			return "", err
+		}
+		plan, err := a.ApplyPush(ctx, movie.ID, apply)
+		if err != nil {
+			return "", err
+		}
+		if !apply {
+			matched := 0
+			for _, decision := range plan.Decisions {
+				if decision.Matched {
+					matched++
+				}
+			}
+			return fmt.Sprintf("%s：%d 个资源匹配规则，追加 apply 执行投递。", movie.NormalizedCode, matched), nil
+		}
+		return fmt.Sprintf("%s：投递 %d，失败 %d。", movie.NormalizedCode, plan.Applied, plan.Failed), nil
+	case "subscriptions":
+		items, err := a.Store.ListSubscriptions(ctx)
+		if err != nil {
+			return "", err
+		}
+		if len(items) == 0 {
+			return "暂无订阅。", nil
+		}
+		var builder strings.Builder
+		for _, item := range items {
+			fmt.Fprintf(&builder, "%s [%s] %s next=%s\n", item.Name, item.State,
+				item.Kind, item.NextRunAt.Format("01-02 15:04"))
+		}
+		return strings.TrimSpace(builder.String()), nil
+	default:
+		return "未知命令。发送 /help 查看可用命令。", nil
+	}
+}
+
+func (a *App) telegramStatus(ctx context.Context) (string, error) {
+	stats, err := a.Store.Stats(ctx)
+	if err != nil {
+		return "", err
+	}
+	emby, _ := a.Store.EmbyStats(ctx)
+	tasks := a.Tasks.Recent(5)
+	running := 0
+	for _, task := range tasks {
+		if task.State == "running" {
+			running++
+		}
+	}
+	imports, _ := a.Store.ListImportJobs(ctx, 1)
+	lastImport := "none"
+	if len(imports) > 0 {
+		lastImport = fmt.Sprintf("%s rows=%d created=%d", imports[0].Status,
+			imports[0].Stats.RowsTotal, imports[0].Stats.ResourcesCreated)
+	}
+	return fmt.Sprintf(
+		"SECAR %s\n迁移 %s\n影片 %d / 资源 %d / 帖子 %d\n任务运行中 %d\nEmby 覆盖 %.1f%%\n最近导入 %s",
+		a.Config.App.Version, stats.Migration, stats.TableCounts["movies"],
+		stats.TableCounts["resources"], stats.TableCounts["content_posts"],
+		running, emby.CoveragePercent, lastImport,
+	), nil
+}
+
+func formatImportNotification(result *domain.ImportStats) string {
+	if result == nil {
+		return ""
+	}
+	return fmt.Sprintf(
+		"MOMO 导入完成：行 %d，资源新增 %d，跳过 %d，影片新增 %d，ED2K %d。",
+		result.RowsTotal, result.ResourcesCreated, result.ResourcesSkipped,
+		result.MoviesCreated, result.ED2KLinks,
+	)
+}
+
+func truncateTextForTelegram(value string, max int) string {
+	if len(value) <= max {
+		return value
+	}
+	// Cut on a rune boundary so a multi-byte Chinese character is never
+	// split into invalid UTF-8 (Telegram rejects malformed text).
+	cut := max
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + "..."
+}
+
+func (a *App) FindMovie(ctx context.Context, code string) (*domain.Movie, error) {
+	movie, err := a.Store.MovieByCode(ctx, code)
+	if err == store.ErrNotFound {
+		return nil, err
+	}
+	return movie, err
+}

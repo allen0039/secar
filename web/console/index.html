@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f0eadf">
+  <title>SECAR · 影片与投递管理台</title>
+  <link rel="stylesheet" href="/console/app.css">
+</head>
+<body>
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+  <header class="topbar">
+    <a class="brand" href="#dashboard" aria-label="返回总览">
+      <span class="brand-mark">S</span>
+      <span>
+        <strong>SECAR</strong>
+        <small>影片与投递管理台</small>
+      </span>
+    </a>
+    <div class="topbar-actions">
+      <a id="health-pill" class="status-pill is-loading" href="/healthz" target="_blank" rel="noreferrer">
+        <span class="status-dot"></span>
+        <span id="health-text">检查服务</span>
+      </a>
+      <button id="global-refresh" class="icon-button" type="button" title="刷新当前页面" aria-label="刷新当前页面">↻</button>
+      <form class="logout-form" method="post" action="/logout">
+        <button class="icon-button" type="submit" title="退出登录" aria-label="退出登录">⏻</button>
+      </form>
+    </div>
+  </header>
+
+  <nav class="tabs" aria-label="主导航">
+    <button class="tab is-active" type="button" data-view="dashboard">总览</button>
+    <button class="tab" type="button" data-view="rankings">AVFan 榜单</button>
+    <button class="tab" type="button" data-view="search">搜索</button>
+    <button class="tab" type="button" data-view="collect">SeHuaTang 采集</button>
+    <button class="tab" type="button" data-view="deliveries">投递记录</button>
+    <button class="tab" type="button" data-view="automation">自动化</button>
+    <button class="tab" type="button" data-view="tasks">任务</button>
+    <button class="tab" type="button" data-view="settings">设置</button>
+  </nav>
+
+  <main>
+    <section id="view-dashboard" class="view is-active" aria-labelledby="dashboard-title">
+      <div class="hero">
+        <div>
+          <p class="eyebrow">WORKBENCH</p>
+          <h1 id="dashboard-title">今天想找什么？</h1>
+          <p class="hero-copy">同步 AVFan 榜单，搜索番号或女优，整理 SeHuaTang 资源，再一键送往 qBittorrent 或 CloudDrive2。</p>
+        </div>
+        <div class="hero-actions">
+          <button id="quick-sync" class="button primary" type="button">更新全部榜单</button>
+          <button class="button ghost" type="button" data-go="search">去搜索</button>
+        </div>
+      </div>
+
+      <div class="stat-grid">
+        <article class="stat-card"><span>影片</span><strong id="stat-movies">—</strong><small>AVFan 与采集结果</small></article>
+        <article class="stat-card"><span>资源</span><strong id="stat-resources">—</strong><small>磁力、种子与 ED2K</small></article>
+        <article class="stat-card"><span>抓取帖</span><strong id="stat-posts">—</strong><small>SeHuaTang 内容</small></article>
+        <article class="stat-card"><span>投递任务</span><strong id="stat-deliveries">—</strong><small>qB 与 CloudDrive2</small></article>
+      </div>
+
+      <div class="dashboard-grid">
+        <section class="panel panel-wide">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">LIVE RANKING</p>
+              <h2>24 小时热度榜</h2>
+            </div>
+            <button class="text-button" type="button" data-go="rankings">查看全部</button>
+          </div>
+          <div id="dashboard-ranking" class="ranking-strip loading-block">正在读取榜单…</div>
+        </section>
+
+        <aside class="panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">READINESS</p>
+              <h2>连接状态</h2>
+            </div>
+          </div>
+          <div class="readiness-list">
+            <div class="readiness-row"><span class="service-mark avfan">AV</span><span><b>AVFan</b><small>榜单与资料</small></span><span id="ready-avfan" class="mini-state">—</span></div>
+            <div class="readiness-row"><span class="service-mark sehua">SH</span><span><b>SeHuaTang</b><small>Cookie 抓取</small></span><span id="ready-sehuatang" class="mini-state">—</span></div>
+            <div class="readiness-row"><span class="service-mark qb">qB</span><span><b>qBittorrent</b><small>磁力下载</small></span><span id="ready-qb" class="mini-state">—</span></div>
+            <div class="readiness-row"><span class="service-mark cd2">C2</span><span><b>CloudDrive2</b><small>离线下载</small></span><span id="ready-cd2" class="mini-state">—</span></div>
+          </div>
+          <button class="button subtle full" type="button" data-go="settings">配置连接</button>
+        </aside>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">AUTOMATION</p>
+              <h2>自动榜单</h2>
+            </div>
+          </div>
+          <p id="auto-sync-summary" class="panel-copy">正在读取自动同步设置…</p>
+          <div class="action-row">
+            <button id="quick-sehuatang" class="button primary" type="button">采集 1 页 SeHuaTang</button>
+          </div>
+          <p id="collect-readiness" class="fine-print"></p>
+        </section>
+
+        <section class="panel panel-wide">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">ACTIVITY</p>
+              <h2>最近任务</h2>
+            </div>
+            <button class="text-button" type="button" data-go="tasks">任务中心</button>
+          </div>
+          <div id="dashboard-tasks" class="compact-list loading-block">正在读取任务…</div>
+        </section>
+      </div>
+    </section>
+
+    <section id="view-rankings" class="view" aria-labelledby="rankings-title">
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">AVFAN</p>
+          <h1 id="rankings-title">榜单更新与浏览</h1>
+          <p>手动更新当前榜单；自动更新会按设置的间隔刷新四种榜单，并补全影片详情。</p>
+        </div>
+      </div>
+      <div class="kind-switcher" role="tablist" aria-label="榜单类型">
+        <button class="kind-pill is-active" type="button" data-kind="hot_24h">24 小时</button>
+        <button class="kind-pill" type="button" data-kind="hot_7d">7 天</button>
+        <button class="kind-pill" type="button" data-kind="hot_30d">30 天</button>
+        <button class="kind-pill" type="button" data-kind="fanza_ranking">FANZA</button>
+      </div>
+      <div class="toolbar panel">
+        <div>
+          <strong id="ranking-title">24 小时热度榜</strong>
+          <span id="ranking-meta" class="fine-print">尚未读取</span>
+        </div>
+        <div class="toolbar-actions">
+          <label class="inline-field">页数
+            <select id="ranking-pages">
+              <option value="1">1 页</option>
+              <option value="2">2 页</option>
+              <option value="3">3 页</option>
+            </select>
+          </label>
+          <label class="check-inline"><input id="ranking-enrich" type="checkbox" checked> 补全详情</label>
+          <button id="sync-ranking" class="button primary" type="button">更新当前榜单</button>
+        </div>
+      </div>
+      <div id="ranking-grid" class="movie-grid loading-block">正在读取榜单…</div>
+    </section>
+
+    <section id="view-search" class="view" aria-labelledby="search-title">
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">DISCOVERY</p>
+          <h1 id="search-title">番号、女优、片商都能搜</h1>
+          <p>本地搜索命中已同步资料；远程搜索直接查询 AVFan，并可限制补全 12 条详情。</p>
+        </div>
+      </div>
+      <form id="search-form" class="search-box">
+        <label class="sr-only" for="search-input">搜索关键词</label>
+        <input id="search-input" type="search" autocomplete="off" placeholder="例如：SSIS-123、三上悠亚、S1、某系列">
+        <select id="search-mode" aria-label="搜索范围">
+          <option value="local">本地片库</option>
+          <option value="remote">远程 AVFan</option>
+        </select>
+        <label id="enrich-wrap" class="search-check" hidden><input id="search-enrich" type="checkbox" checked> 补全详情</label>
+        <button class="button primary" type="submit">搜索</button>
+      </form>
+      <div class="search-hint">
+        <span>提示：留空并选择“本地片库”可浏览当前片库。</span>
+        <span id="search-count"></span>
+      </div>
+      <div id="search-results" class="movie-grid loading-block">输入关键词开始搜索。</div>
+    </section>
+
+    <section id="view-collect" class="view" aria-labelledby="collect-title">
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">SEHUATANG</p>
+          <h1 id="collect-title">采集资源，进入可投递状态</h1>
+          <p>抓取论坛列表与帖子详情，识别番号、磁力、ED2K 和种子附件。没有本地影片时会先建立待补全条目，后续由 AVFan 同步补全资料。</p>
+        </div>
+      </div>
+      <div class="collect-grid">
+        <section class="panel collect-panel">
+          <span class="large-icon">SH</span>
+          <h2>开始一次采集</h2>
+          <label>最大页数
+            <select id="sehuatang-pages">
+              <option value="1">1 页（推荐先试）</option>
+              <option value="2">2 页</option>
+              <option value="3">3 页</option>
+              <option value="5">5 页</option>
+              <option value="10">10 页</option>
+            </select>
+          </label>
+          <button id="sync-sehuatang" class="button primary full" type="button">开始采集</button>
+          <p id="sehuatang-status" class="fine-print"></p>
+        </section>
+        <section class="panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">HOW IT WORKS</p>
+              <h2>投递流程</h2>
+            </div>
+          </div>
+          <ol class="steps">
+            <li><span>01</span><p><b>采集帖子</b><small>从 SeHuaTang 论坛列表进入每个帖子，解析链接和附件。</small></p></li>
+            <li><span>02</span><p><b>关联番号</b><small>资源与本地影片匹配；新番号自动建立待补全条目。</small></p></li>
+            <li><span>03</span><p><b>搜索进入详情</b><small>按番号搜索，打开资源列表，复制链接或直接推送。</small></p></li>
+            <li><span>04</span><p><b>选择目标</b><small>磁力与种子送往 qBittorrent；磁力可送往 CloudDrive2。</small></p></li>
+          </ol>
+          <div id="collect-config-hint" class="notice"></div>
+        </section>
+      </div>
+      <section class="panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">RUN LOG</p>
+            <h2>采集任务</h2>
+          </div>
+          <button class="text-button" type="button" data-go="tasks">查看所有任务</button>
+        </div>
+        <div id="collect-tasks" class="compact-list loading-block">暂无采集任务。</div>
+      </section>
+    </section>
+
+    <section id="view-deliveries" class="view" aria-labelledby="deliveries-title">
+      <div class="page-heading page-heading-row">
+        <div>
+          <p class="eyebrow">DELIVERY</p>
+          <h1 id="deliveries-title">投递记录</h1>
+          <p>查看 qBittorrent 与 CloudDrive2 的提交状态、保存路径和远端进度。</p>
+        </div>
+        <button id="refresh-deliveries" class="button ghost" type="button">刷新记录</button>
+      </div>
+      <div class="panel table-panel">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>影片</th><th>目标</th><th>资源</th><th>状态</th><th>保存路径</th><th>更新时间</th><th></th></tr>
+            </thead>
+            <tbody id="delivery-table">
+              <tr><td colspan="7" class="empty-cell">正在读取…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-tasks" class="view" aria-labelledby="tasks-title">
+      <div class="page-heading page-heading-row">
+        <div>
+          <p class="eyebrow">OPERATIONS</p>
+          <h1 id="tasks-title">任务中心</h1>
+          <p>榜单同步、远程搜索和 SeHuaTang 采集都在后台执行；离开页面后任务仍会继续。</p>
+        </div>
+        <button id="refresh-tasks" class="button ghost" type="button">刷新任务</button>
+      </div>
+      <div id="task-list" class="task-list loading-block">正在读取任务…</div>
+    </section>
+
+    <section id="view-automation" class="view" aria-labelledby="automation-title">
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">AUTOMATION</p>
+          <h1 id="automation-title">导入、订阅、推荐与 Emby</h1>
+          <p>MOMO CSV 导入、榜单订阅、自动推送、Emby 覆盖率和基于观看历史的推荐都在这里管理。</p>
+        </div>
+      </div>
+      <div class="dashboard-grid">
+        <section class="panel">
+          <div class="panel-heading"><div><p class="eyebrow">IMPORT</p><h2>MOMO 资源导入</h2></div></div>
+          <form id="momo-upload-form">
+            <label>CSV 文件<input id="momo-file" type="file" accept=".csv" required></label>
+            <label class="check-line"><input id="momo-dry-run" type="checkbox"> 仅分析，不写数据库</label>
+            <button id="momo-upload" class="button primary full" type="submit">上传并导入</button>
+          </form>
+          <p id="momo-upload-status" class="fine-print">支持 MOMO 导出的 131 MB CSV，磁力与 ED2K 会自动去重。</p>
+        </section>
+
+        <section class="panel panel-wide">
+          <div class="panel-heading"><div><p class="eyebrow">RECENT IMPORTS</p><h2>导入记录</h2></div></div>
+          <div id="import-list" class="compact-list loading-block">正在读取导入记录…</div>
+        </section>
+
+        <section class="panel panel-wide">
+          <div class="panel-heading"><div><p class="eyebrow">SUBSCRIPTIONS</p><h2>订阅任务</h2></div></div>
+          <form id="subscription-form" class="settings-inline">
+            <label>名称<input id="subscription-name" type="text" placeholder="例如：S1 新人"></label>
+            <label>类型
+              <select id="subscription-kind">
+                <option value="avfan_ranking">AVFan 榜单</option>
+                <option value="avfan_search">AVFan 搜索</option>
+                <option value="javdb_search">JavDB 搜索（可选）</option>
+                <option value="javdb_api_search">JavDB App API（可选）</option>
+                <option value="sehuatang_sync">SeHuaTang 论坛</option>
+              </select>
+            </label>
+            <label>榜单/关键词<input id="subscription-query" type="text" placeholder="hot_24h 或搜索词"></label>
+            <label>番号前缀<input id="subscription-prefix" type="text" placeholder="SSIS-,S1-"></label>
+            <label class="check-line"><input id="subscription-auto-push" type="checkbox"> 自动推送</label>
+            <button id="subscription-create" class="button subtle" type="submit">创建订阅</button>
+          </form>
+          <div id="subscription-list" class="compact-list loading-block">正在读取订阅…</div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading"><div><p class="eyebrow">EMBY</p><h2>库同步覆盖</h2></div></div>
+          <div id="emby-stats" class="stat-grid loading-block">正在读取…</div>
+          <button id="emby-sync" class="button primary full" type="button">立即同步 Emby</button>
+        </section>
+
+        <section class="panel panel-wide">
+          <div class="panel-heading"><div><p class="eyebrow">METADATA HEALTH</p><h2>未刮削统计</h2></div></div>
+          <div id="scrape-stats" class="compact-list loading-block">正在统计…</div>
+          <div id="unscraped-list" class="compact-list"></div>
+        </section>
+
+        <section class="panel panel-wide">
+          <div class="panel-heading"><div><p class="eyebrow">RECOMMENDED</p><h2>为你推荐</h2></div></div>
+          <div id="recommendation-list" class="compact-list loading-block">正在计算推荐…</div>
+        </section>
+
+        <section class="panel panel-wide">
+          <div class="panel-heading"><div><p class="eyebrow">PUSH RULES</p><h2>自动推送规则</h2></div></div>
+          <form id="push-rule-form" class="settings-inline">
+            <label>名称<input id="push-rule-name" type="text" placeholder="例如：S1 1080p 自动投递" required></label>
+            <label>目标
+              <select id="push-rule-target">
+                <option value="qbittorrent">qBittorrent</option>
+                <option value="clouddrive2">CloudDrive2</option>
+              </select>
+            </label>
+            <label>番号前缀<input id="push-rule-prefix" type="text" placeholder="SSIS-,S1-" required></label>
+            <label>来源<input id="push-rule-sources" type="text" placeholder="sehuatang,agaghhh"></label>
+            <label>优先级<input id="push-rule-priority" type="number" min="0" max="10000" value="100"></label>
+            <label class="check-line"><input id="push-rule-enabled" type="checkbox" checked> 启用</label>
+            <label class="check-line"><input id="push-rule-auto" type="checkbox" checked> 自动执行</label>
+            <label class="check-line"><input id="push-rule-notify" type="checkbox"> Telegram 通知</label>
+            <button id="push-rule-save" class="button subtle" type="submit">创建规则</button>
+            <button id="push-rule-cancel" class="text-button" type="button" hidden>取消编辑</button>
+          </form>
+          <div id="push-rule-list" class="compact-list loading-block">正在读取规则…</div>
+        </section>
+
+        <section class="panel panel-wide">
+          <div class="panel-heading"><div><p class="eyebrow">ARCHIVE</p><h2>附件自动解压</h2></div></div>
+          <form id="archive-rule-form" class="settings-inline">
+            <label>名称<input id="archive-rule-name" type="text" placeholder="例如：qB 下载目录"></label>
+            <label>监控目录<input id="archive-rule-watch" type="text" placeholder="/downloads/sehuatang" required></label>
+            <label>输出目录<input id="archive-rule-output" type="text" placeholder="/media/movies" required></label>
+            <label>最小占用秒数<input id="archive-rule-min-age" type="number" min="0" value="120"></label>
+            <label class="check-line"><input id="archive-rule-delete" type="checkbox"> 解压成功后删除压缩包</label>
+            <label class="check-line"><input id="archive-rule-enabled" type="checkbox" checked> 启用</label>
+            <button id="archive-rule-save" class="button subtle" type="submit">创建规则</button>
+            <button id="archive-rule-cancel" class="text-button" type="button" hidden>取消编辑</button>
+          </form>
+          <button id="archive-run" class="button primary full" type="button">立即扫描并解压</button>
+          <p class="fine-print">ZIP 使用内置解压（GBK 文件名自动识别）；RAR/7z 需要容器内安装 7z 或 unrar。</p>
+          <div id="archive-rule-list" class="compact-list loading-block">正在读取解压规则…</div>
+          <div id="archive-run-list" class="compact-list"></div>
+        </section>
+      </div>
+    </section>
+
+    <section id="view-settings" class="view" aria-labelledby="settings-title">
+      <div class="page-heading page-heading-row">
+        <div>
+          <p class="eyebrow">CONNECTIONS</p>
+          <h1 id="settings-title">数据源与投递设置</h1>
+          <p>秘密字段留空会保留已加密保存的旧值。所有凭据都加密存储，页面不会回显。</p>
+        </div>
+        <a class="button ghost" href="/settings/proxy">高级代理设置</a>
+      </div>
+
+      <form id="settings-form" class="settings-layout">
+        <section class="panel settings-card">
+          <div class="settings-heading"><span class="service-mark avfan">AV</span><div><h2>AVFan</h2><p>榜单、番号、女优和片商资料</p></div></div>
+          <label>站点地址
+            <input id="setting-avfan-url" type="url" placeholder="https://avfan.com">
+          </label>
+          <label>登录会话 Cookie
+            <textarea id="setting-avfan-cookie" rows="3" placeholder="登录 AVFan 后粘贴 sess_af Cookie；留空保留已保存值" spellcheck="false"></textarea>
+          </label>
+          <p class="fine-print">AVFan 登录需要图片验证码，请先在浏览器完成登录，再粘贴 Cookie 进行校验和加密保存。</p>
+          <div class="test-row">
+            <span id="avfan-secret-state" class="secret-state"></span>
+            <button id="login-avfan" class="button subtle" type="button">验证并保存登录态</button>
+          </div>
+          <div class="settings-inline">
+            <label class="check-line"><input id="setting-auto-sync" type="checkbox"> 自动更新榜单</label>
+            <label>间隔（分钟）
+              <input id="setting-sync-interval" type="number" min="5" max="1440" step="5">
+            </label>
+          </div>
+        </section>
+
+        <section class="panel settings-card">
+          <div class="settings-heading"><span class="service-mark sehua">SH</span><div><h2>SeHuaTang</h2><p>论坛采集所需的站点与登录 Cookie</p></div></div>
+          <label>站点地址
+            <input id="setting-sehuatang-url" type="url" placeholder="https://sehuatang.net">
+          </label>
+          <label>Cookie
+            <textarea id="setting-sehuatang-cookie" rows="3" placeholder="留空保留已保存的 Cookie" spellcheck="false"></textarea>
+          </label>
+          <span id="sehuatang-secret-state" class="secret-state"></span>
+        </section>
+
+        <section class="panel settings-card">
+          <div class="settings-heading"><span class="service-mark qb">qB</span><div><h2>qBittorrent</h2><p>推送磁力和种子附件</p></div></div>
+          <label>Web API 地址
+            <input id="setting-qb-url" type="url" placeholder="http://host.docker.internal:8080">
+          </label>
+          <div class="two-col">
+            <label>用户名<input id="setting-qb-user" type="text" autocomplete="username"></label>
+            <label>密码<input id="setting-qb-pass" type="pass&#119;ord" autocomplete="new-pass&#119;ord" placeholder="留空保留旧密码"></label>
+          </div>
+          <label>容器内保存根目录
+            <input id="setting-qb-save" type="text" placeholder="/downloads">
+          </label>
+          <div class="test-row">
+            <span id="qb-secret-state" class="secret-state"></span>
+            <button class="button subtle" type="button" data-test-integration="qbittorrent">测试连接</button>
+          </div>
+        </section>
+
+        <section class="panel settings-card">
+          <div class="settings-heading"><span class="service-mark cd2">C2</span><div><h2>CloudDrive2</h2><p>通过官方 gRPC 添加磁力离线任务</p></div></div>
+          <label>gRPC 地址
+            <input id="setting-cd2-url" type="url" placeholder="http://host.docker.internal:19798">
+          </label>
+          <label>认证方式
+            <select id="setting-cd2-auth">
+              <option value="password">账号密码（自动换取并刷新 Token）</option>
+              <option value="token">API Token</option>
+            </select>
+          </label>
+          <div id="cd2-password-fields" class="two-col">
+            <label>CD2 用户名<input id="setting-cd2-user" type="text" autocomplete="username" placeholder="CloudDrive2 登录邮箱"></label>
+            <label>CD2 密码<input id="setting-cd2-pass" type="pass&#119;ord" autocomplete="new-pass&#119;ord" placeholder="留空保留旧密码"></label>
+          </div>
+          <label id="cd2-token-field">API Token
+            <input id="setting-cd2-token" type="pass&#119;ord" autocomplete="new-pass&#119;ord" placeholder="留空保留旧 Token">
+          </label>
+          <label>默认保存目录
+            <input id="setting-cd2-save" type="text" placeholder="/115open/云下载">
+          </label>
+          <p class="fine-print">保存目录必须是 CloudDrive2 中已存在的绝对路径；目录不存在或超出 Token 授权范围时，连接测试会直接报错。</p>
+          <div class="test-row">
+            <span id="cd2-secret-state" class="secret-state"></span>
+            <button class="button subtle" type="button" data-test-integration="cd2">测试连接</button>
+          </div>
+        </section>
+
+        <div class="settings-footer panel">
+          <p>qBittorrent 保存路径会按 <code>根目录/sehuatang/年份/番号</code> 自动生成；CloudDrive2 使用上方默认目录。</p>
+          <button id="save-settings" class="button primary" type="submit">保存全部设置</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <div id="movie-dialog" class="dialog-backdrop" hidden>
+    <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <button id="dialog-close" class="dialog-close" type="button" aria-label="关闭详情">×</button>
+      <div id="movie-detail" class="movie-detail">正在读取详情…</div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/console/app.js" type="module"></script>
+</body>
+</html>

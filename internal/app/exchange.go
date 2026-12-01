@@ -1,0 +1,246 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"mgb-light/internal/domain"
+	"mgb-light/internal/exchange"
+	"mgb-light/internal/store"
+)
+
+func (a *App) ExportExchange(ctx context.Context, movieID string, limit int, includePayload bool) (*domain.ExchangeBundle, error) {
+	return a.Store.ExportExchange(ctx, movieID, limit, includePayload)
+}
+
+func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle, options domain.ExchangeImportOptions) (*domain.ExchangeImportStats, error) {
+	if bundle == nil {
+		return nil, errors.New("exchange bundle is required")
+	}
+	if err := exchange.Validate(bundle); err != nil {
+		return nil, err
+	}
+	if options.BatchSize <= 0 || options.BatchSize > 5000 {
+		options.BatchSize = 250
+	}
+	stats := &domain.ExchangeImportStats{}
+	if options.DryRun {
+		stats.MoviesUpdated = len(bundle.Movies)
+		stats.PostsUpdated = len(bundle.Posts)
+		stats.ResourcesCreated = len(bundle.Resources)
+		for _, resource := range bundle.Resources {
+			if resource.PayloadBase64 != "" {
+				stats.Attachments++
+			}
+		}
+		stats.Rows = len(bundle.Posts)
+		if stats.Rows == 0 && len(bundle.Resources) > 0 {
+			stats.Rows = len(bundle.Resources)
+		}
+		return stats, nil
+	}
+	movieIDs := make(map[string]string, len(bundle.Movies))
+	for index := range bundle.Movies {
+		bundled := bundle.Movies[index]
+		local, created, err := a.resolveExchangeMovie(ctx, bundled)
+		if err != nil {
+			return nil, fmt.Errorf("import movie %q: %w", bundled.NormalizedCode, err)
+		}
+		if bundled.ID != "" {
+			movieIDs[bundled.ID] = local.ID
+		}
+		if bundled.NormalizedCode != "" {
+			movieIDs[bundled.NormalizedCode] = local.ID
+		}
+		if created {
+			stats.MoviesCreated++
+		} else {
+			stats.MoviesUpdated++
+		}
+	}
+
+	posts := make(map[string]domain.ContentPost, len(bundle.Posts))
+	// Every source_id referenced by the bundle must exist before resources are
+	// written; resources.source_id is a foreign key and "exchange"/"momo" are
+	// not part of the seed set.
+	for _, bundled := range bundle.Posts {
+		post := domain.ContentPost{
+			ID: bundled.ID, SourceID: bundled.SourceID, ExternalID: bundled.ExternalID,
+			ForumID: bundled.ForumID, Title: bundled.Title, URL: bundled.URL,
+			Author: bundled.Author, PublishedAt: bundled.PublishedAt,
+			BodyText: bundled.BodyText, ParseWarnings: bundled.ParseWarnings,
+		}
+		if post.SourceID == "" || post.ExternalID == "" || post.Title == "" {
+			return nil, errors.New("exchange post requires source_id, external_id, and title")
+		}
+		if err := a.ensureExchangeSource(ctx, post.SourceID); err != nil {
+			return nil, err
+		}
+		if post.ID != "" {
+			posts[post.ID] = post
+		}
+		posts[post.SourceID+"\x00"+post.ExternalID] = post
+	}
+
+	rows := make([]domain.ImportRow, 0, options.BatchSize)
+	rowIndex := map[string]int{}
+	flush := func() error {
+		if len(rows) == 0 || options.DryRun {
+			if options.DryRun {
+				stats.Rows += len(rows)
+				rows = rows[:0]
+				rowIndex = map[string]int{}
+			}
+			return nil
+		}
+		results, err := a.Store.ApplyImportRows(ctx, rows)
+		if err != nil {
+			return err
+		}
+		stats.Rows += len(rows)
+		for _, result := range results {
+			stats.PostsCreated += boolToInt(result.PostCreated)
+			stats.PostsUpdated += boolToInt(!result.PostCreated)
+			stats.ResourcesCreated += result.ResourcesCreated
+			stats.ResourcesSkipped += result.ResourcesSkipped
+		}
+		rows = rows[:0]
+		rowIndex = map[string]int{}
+		return nil
+	}
+
+	for index := range bundle.Resources {
+		exported := bundle.Resources[index]
+		resource := exported.Resource
+		resource.URI = strings.TrimSpace(exported.URI)
+		if resource.SourceID == "" {
+			resource.SourceID = "exchange"
+		}
+		if err := a.ensureExchangeSource(ctx, resource.SourceID); err != nil {
+			return nil, fmt.Errorf("resource source %q: %w", resource.SourceID, err)
+		}
+		if resource.AssetType == "" {
+			resource.AssetType = "magnet"
+		}
+		if resource.MovieID != "" {
+			if mapped := movieIDs[resource.MovieID]; mapped != "" {
+				resource.MovieID = mapped
+			}
+		}
+		payload, err := exchange.ResourcePayload(exported)
+		if err != nil {
+			return nil, fmt.Errorf("resource %s payload: %w", resource.ID, err)
+		}
+		if payload != nil {
+			resource.Payload = payload
+			stats.Attachments++
+		}
+		post, ok := posts[resource.PostID]
+		if !ok {
+			post = syntheticExchangePost(resource)
+		}
+		key := post.SourceID + "\x00" + post.ExternalID + "\x00" + resource.MovieID
+		position, exists := rowIndex[key]
+		if !exists {
+			position = len(rows)
+			rowIndex[key] = position
+			rows = append(rows, domain.ImportRow{
+				Post:      post,
+				Resources: []domain.Resource{},
+				RowNumber: len(rows) + 1,
+			})
+			if resource.MovieID != "" {
+				if movie, movieErr := a.Store.MovieByID(ctx, resource.MovieID); movieErr == nil {
+					rows[position].Movie = movie
+				}
+			}
+		}
+		resource.PostID = ""
+		rows[position].Resources = append(rows[position].Resources, resource)
+		if len(rows) >= options.BatchSize {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	return stats, nil
+}
+
+// ensureExchangeSource upserts a source row for an imported bundle. Ported
+// bundles commonly carry source ids (exchange, momo, …) that are not in the
+// seeded set, and inserting their resources without the parent row fails with
+// PostgreSQL foreign-key error 23503.
+func (a *App) ensureExchangeSource(ctx context.Context, sourceID string) error {
+	sourceID = strings.TrimSpace(sourceID)
+	if sourceID == "" {
+		return nil
+	}
+	return a.Store.EnsureSource(ctx, sourceID, "exchange", sourceID, "")
+}
+
+func (a *App) resolveExchangeMovie(ctx context.Context, bundled domain.Movie) (*domain.Movie, bool, error) {
+	var local *domain.Movie
+	var err error
+	if strings.TrimSpace(bundled.ID) != "" {
+		local, err = a.Store.MovieByID(ctx, bundled.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, false, err
+		}
+	}
+	if local == nil && strings.TrimSpace(bundled.NormalizedCode) != "" {
+		local, err = a.Store.MovieByCode(ctx, bundled.NormalizedCode)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, false, err
+		}
+	}
+	if local == nil {
+		candidate := bundled
+		candidate.ID = strings.TrimSpace(candidate.ID)
+		if candidate.Title == "" {
+			candidate.Title = candidate.NormalizedCode
+		}
+		if err := a.Store.UpsertMovie(ctx, &candidate); err != nil {
+			return nil, false, err
+		}
+		return &candidate, true, nil
+	}
+	fill := bundled
+	fill.ID = local.ID
+	if err := a.Store.UpsertMovie(ctx, &fill); err != nil {
+		return nil, false, err
+	}
+	updated, err := a.Store.MovieByID(ctx, local.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	return updated, false, nil
+}
+
+func syntheticExchangePost(resource domain.Resource) domain.ContentPost {
+	externalID := strings.TrimSpace(resource.PostID)
+	if externalID == "" {
+		externalID = "exchange:" + resource.ID
+	} else {
+		externalID = "exchange:" + externalID
+	}
+	title := strings.TrimSpace(resource.Name)
+	if title == "" {
+		title = "Imported resource"
+	}
+	return domain.ContentPost{
+		SourceID: resource.SourceID, ExternalID: externalID, Title: title,
+		BodyText: resource.BodyText,
+	}
+}
+
+func boolToInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
