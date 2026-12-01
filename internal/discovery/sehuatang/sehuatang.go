@@ -25,13 +25,40 @@ import (
 const (
 	SourceID       = "sehuatang"
 	DefaultListURL = "/forum.php?mod=forumdisplay&fid=103&page=1"
+	DefaultForumID = "103"
 
 	maxTorrentBytes = 5 << 20
 	maxListPages    = 20
 )
 
+type Forum struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+var forums = []Forum{
+	{ID: "36", Name: "亚洲无码"},
+	{ID: "37", Name: "亚洲有码"},
+	{ID: "38", Name: "欧美无码"},
+	{ID: "39", Name: "动漫原创"},
+	{ID: "103", Name: "高清中文字幕"},
+	{ID: "104", Name: "素人有码"},
+	{ID: "106", Name: "每日合集"},
+	{ID: "107", Name: "三级写真"},
+	{ID: "151", Name: "4K原版"},
+	{ID: "152", Name: "韩国主播"},
+	{ID: "160", Name: "VR视频"},
+}
+
 type Fetcher interface {
 	Get(ctx context.Context, req fetch.Request) (*fetch.Response, error)
+}
+
+type SyncProgress struct {
+	Stage        string
+	Page         int
+	ThreadsDone  int
+	ThreadsTotal int
 }
 
 type Client struct {
@@ -40,6 +67,7 @@ type Client struct {
 	cookie   string
 	listURL  string
 	maxPages int
+	progress func(SyncProgress)
 }
 
 type ThreadSummary struct {
@@ -108,6 +136,26 @@ func (c *Client) WithMaxPages(limit int) *Client {
 	return &clone
 }
 
+func (c *Client) WithForum(forumID string) *Client {
+	if c == nil {
+		return nil
+	}
+	clone := *c
+	if listURL, err := ForumListURL(forumID); err == nil {
+		clone.listURL = listURL
+	}
+	return &clone
+}
+
+func (c *Client) WithProgress(progress func(SyncProgress)) *Client {
+	if c == nil {
+		return nil
+	}
+	clone := *c
+	clone.progress = progress
+	return &clone
+}
+
 func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, error) {
 	if c == nil || c.fetcher == nil {
 		return nil, errors.New("SeHuaTang fetcher is unavailable")
@@ -119,6 +167,11 @@ func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, 
 	result := &SyncResult{ListURL: currentURL, Posts: []ParsedPost{}}
 	seenPages := make(map[string]bool)
 	seenThreads := make(map[string]bool)
+	type pendingThread struct {
+		summary ThreadSummary
+		forumID string
+	}
+	pending := make([]pendingThread, 0)
 	for pageIndex := 0; currentURL != ""; pageIndex++ {
 		maxPages := c.maxPages
 		if maxPages <= 0 {
@@ -132,6 +185,7 @@ func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, 
 			break
 		}
 		seenPages[currentURL] = true
+		c.report(SyncProgress{Stage: "list", Page: pageIndex + 1})
 
 		response, err := c.fetcher.Get(ctx, fetch.Request{
 			SourceID: SourceID, URL: currentURL, Headers: c.headers(), Purpose: "sehuatang_list",
@@ -151,14 +205,7 @@ func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, 
 			}
 			seenThreads[thread.ExternalID] = true
 			result.Page.Threads = append(result.Page.Threads, thread)
-			parsed, err := c.fetchThread(ctx, thread)
-			if err != nil {
-				return nil, err
-			}
-			if parsed.Post.ForumID == "" {
-				parsed.Post.ForumID = forumID
-			}
-			result.Posts = append(result.Posts, parsed)
+			pending = append(pending, pendingThread{summary: thread, forumID: forumID})
 		}
 		result.Page.NextURL = page.NextURL
 		if page.NextURL == "" {
@@ -174,7 +221,70 @@ func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, 
 		}
 		currentURL = nextURL
 	}
+	result.Page.NextURL = ""
+	for index, thread := range pending {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		c.report(SyncProgress{
+			Stage: "thread", ThreadsDone: index, ThreadsTotal: len(pending),
+		})
+		parsed, err := c.fetchThread(ctx, thread.summary)
+		if err != nil {
+			return nil, err
+		}
+		if parsed.Post.ForumID == "" {
+			parsed.Post.ForumID = thread.forumID
+		}
+		result.Posts = append(result.Posts, parsed)
+		if index+1 == len(pending) {
+			c.report(SyncProgress{
+				Stage: "thread", ThreadsDone: index + 1, ThreadsTotal: len(pending),
+			})
+		}
+	}
 	return result, nil
+}
+
+func (c *Client) report(progress SyncProgress) {
+	if c != nil && c.progress != nil {
+		c.progress(progress)
+	}
+}
+
+func Forums() []Forum {
+	out := make([]Forum, len(forums))
+	copy(out, forums)
+	return out
+}
+
+func ForumByID(forumID string) (Forum, bool) {
+	forumID = strings.TrimSpace(forumID)
+	for _, forum := range forums {
+		if forum.ID == forumID {
+			return forum, true
+		}
+	}
+	return Forum{}, false
+}
+
+func ForumName(forumID string) string {
+	if forum, ok := ForumByID(forumID); ok {
+		return forum.Name
+	}
+	return "fid=" + strings.TrimSpace(forumID)
+}
+
+func ForumListURL(forumID string) (string, error) {
+	forumID = strings.TrimSpace(forumID)
+	if forumID == "" {
+		forumID = DefaultForumID
+	}
+	value, err := strconv.Atoi(forumID)
+	if err != nil || value < 1 || value > 99999 {
+		return "", errors.New("SeHuaTang forum id must be a positive integer")
+	}
+	return "/forum.php?mod=forumdisplay&fid=" + forumID + "&page=1", nil
 }
 
 func (c *Client) fetchThread(ctx context.Context, summary ThreadSummary) (ParsedPost, error) {

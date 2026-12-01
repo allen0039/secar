@@ -122,6 +122,8 @@ func (a *App) Migrate(ctx context.Context) error {
 type SehuatangSyncSummary struct {
 	Source         string `json:"source"`
 	Fixture        bool   `json:"fixture"`
+	ForumID        string `json:"forum_id,omitempty"`
+	ForumName      string `json:"forum_name,omitempty"`
 	Posts          int    `json:"posts"`
 	Resources      int    `json:"resources"`
 	MatchedMovies  int    `json:"matched_movies"`
@@ -134,11 +136,16 @@ func (a *App) SyncSehuatang(ctx context.Context, fixtureManifest string) (*Sehua
 }
 
 func (a *App) SyncSehuatangPages(ctx context.Context, fixtureManifest string, maxPages int) (*SehuatangSyncSummary, error) {
-	outcome, err := a.syncSehuatangPages(ctx, fixtureManifest, maxPages)
+	outcome, err := a.syncSehuatangPages(ctx, fixtureManifest, maxPages, "", nil)
 	if err != nil {
 		return nil, err
 	}
 	return outcome.Summary, nil
+}
+
+type SehuatangSyncOptions struct {
+	MaxPages int
+	ForumID  string
 }
 
 type sehuatangSyncOutcome struct {
@@ -146,9 +153,37 @@ type sehuatangSyncOutcome struct {
 	Movies  []domain.Movie
 }
 
-func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, maxPages int) (*sehuatangSyncOutcome, error) {
+func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, maxPages int, forumID string, progress func(int, string)) (*sehuatangSyncOutcome, error) {
+	forumID = strings.TrimSpace(forumID)
+	if forumID == "" {
+		forumID = sehuatang.DefaultForumID
+	}
+	if _, err := sehuatang.ForumListURL(forumID); err != nil {
+		return nil, err
+	}
+	forumName := sehuatang.ForumName(forumID)
 	settings := a.Integrations.Settings()
-	client := sehuatang.New(a.Fetcher, settings.SehuatangBaseURL, settings.SehuatangCookie).WithMaxPages(maxPages)
+	client := sehuatang.New(a.Fetcher, settings.SehuatangBaseURL, settings.SehuatangCookie).
+		WithMaxPages(maxPages).
+		WithForum(forumID)
+	if progress != nil {
+		client = client.WithProgress(func(value sehuatang.SyncProgress) {
+			switch value.Stage {
+			case "list":
+				progress(8, fmt.Sprintf("正在读取%s第 %d 页", forumName, value.Page))
+			case "thread":
+				percent := 15
+				if value.ThreadsTotal > 0 {
+					percent = 10 + (70*value.ThreadsDone)/value.ThreadsTotal
+				}
+				current := value.ThreadsDone + 1
+				if current > value.ThreadsTotal {
+					current = value.ThreadsTotal
+				}
+				progress(percent, fmt.Sprintf("正在抓取帖子 %d/%d", current, value.ThreadsTotal))
+			}
+		})
+	}
 	fixtureMode := strings.TrimSpace(fixtureManifest) != ""
 	if fixtureMode {
 		fixture, err := sehuatang.LoadFixture(fixtureManifest)
@@ -161,10 +196,16 @@ func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, ma
 	if err != nil {
 		return nil, err
 	}
-	summary := &SehuatangSyncSummary{Source: sehuatang.SourceID, Fixture: fixtureMode}
+	summary := &SehuatangSyncSummary{
+		Source: sehuatang.SourceID, Fixture: fixtureMode,
+		ForumID: forumID, ForumName: forumName,
+	}
 	outcome := &sehuatangSyncOutcome{Summary: summary, Movies: []domain.Movie{}}
 	seenMovies := map[string]bool{}
 	for index := range result.Posts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		parsed := &result.Posts[index]
 		var movie *domain.Movie
 		if parsed.Code != "" {
@@ -223,6 +264,13 @@ func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, ma
 					summary.AutomaticMatch++
 				}
 			}
+		}
+		if progress != nil {
+			percent := 80
+			if len(result.Posts) > 0 {
+				percent = 80 + (15*(index+1))/len(result.Posts)
+			}
+			progress(percent, fmt.Sprintf("正在保存帖子 %d/%d", index+1, len(result.Posts)))
 		}
 	}
 	return outcome, nil
@@ -806,26 +854,38 @@ func (a *App) StartAVFanSearch(query string, enrich bool, limit int) (*tasks.Ope
 		})
 }
 
-func (a *App) StartSehuatangSync(maxPages int) (*tasks.Operation, error) {
+func (a *App) StartSehuatangSync(options SehuatangSyncOptions) (*tasks.Operation, error) {
 	settings := a.Integrations.Settings()
 	if strings.TrimSpace(settings.SehuatangBaseURL) == "" || strings.TrimSpace(settings.SehuatangCookie) == "" {
 		return nil, errors.New("SeHuaTang base URL and cookie must be configured first")
 	}
+	forumID := strings.TrimSpace(options.ForumID)
+	if forumID == "" {
+		forumID = strings.TrimSpace(settings.SehuatangForumID)
+	}
+	if forumID == "" {
+		forumID = sehuatang.DefaultForumID
+	}
+	if _, err := sehuatang.ForumListURL(forumID); err != nil {
+		return nil, err
+	}
+	maxPages := options.MaxPages
 	if maxPages <= 0 {
 		maxPages = 1
 	}
 	if maxPages > 20 {
 		maxPages = 20
 	}
-	return a.Tasks.Start("sehuatang", "sehuatang_sync", "Sync SeHuaTang", 30*time.Minute,
+	forumName := sehuatang.ForumName(forumID)
+	return a.Tasks.Start("sehuatang", "sehuatang_sync", "SeHuaTang · "+forumName, 30*time.Minute,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
-			progress(5, fmt.Sprintf("crawling up to %d page(s)", maxPages))
-			summary, err := a.SyncSehuatangPages(ctx, "", maxPages)
+			progress(5, fmt.Sprintf("准备采集%s，最多 %d 页", forumName, maxPages))
+			outcome, err := a.syncSehuatangPages(ctx, "", maxPages, forumID, progress)
 			if err != nil {
 				return nil, err
 			}
-			progress(95, "saving matches")
-			return summary, nil
+			progress(97, fmt.Sprintf("已保存 %d 个帖子、%d 个资源", outcome.Summary.Posts, outcome.Summary.Resources))
+			return outcome.Summary, nil
 		})
 }
 

@@ -23,6 +23,7 @@ type Settings struct {
 	AVFanCookie        string `json:"avfan_cookie,omitempty"`
 	SehuatangBaseURL   string `json:"sehuatang_base_url"`
 	SehuatangCookie    string `json:"sehuatang_cookie,omitempty"`
+	SehuatangForumID   string `json:"sehuatang_forum_id,omitempty"`
 	QBittorrentURL     string `json:"qbittorrent_url"`
 	QBittorrentUser    string `json:"qbittorrent_user,omitempty"`
 	QBittorrentPass    string `json:"qbittorrent_password,omitempty"`
@@ -42,6 +43,7 @@ type View struct {
 	AVFanCookiePresent     bool   `json:"avfan_cookie_present"`
 	SehuatangBaseURL       string `json:"sehuatang_base_url"`
 	SehuatangCookiePresent bool   `json:"sehuatang_cookie_present"`
+	SehuatangForumID       string `json:"sehuatang_forum_id"`
 	QBittorrentURL         string `json:"qbittorrent_url"`
 	QBittorrentUser        string `json:"qbittorrent_user"`
 	QBittorrentPassPresent bool   `json:"qbittorrent_password_present"`
@@ -65,6 +67,7 @@ type Update struct {
 	AVFanCookie        string `json:"avfan_cookie"`
 	SehuatangBaseURL   string `json:"sehuatang_base_url"`
 	SehuatangCookie    string `json:"sehuatang_cookie"`
+	SehuatangForumID   string `json:"sehuatang_forum_id"`
 	QBittorrentURL     string `json:"qbittorrent_url"`
 	QBittorrentUser    string `json:"qbittorrent_user"`
 	QBittorrentPass    string `json:"qbittorrent_password"`
@@ -111,6 +114,7 @@ func Bootstrap(cfg config.Config) Settings {
 		AVFanCookie:        strings.TrimSpace(cfg.AVFanCookie),
 		SehuatangBaseURL:   strings.TrimRight(sehuatangURL, "/"),
 		SehuatangCookie:    cfg.SehuatangCookie,
+		SehuatangForumID:   "103",
 		QBittorrentURL:     strings.TrimRight(cfg.Qbittorrent.URL, "/"),
 		QBittorrentUser:    cfg.Qbittorrent.Username,
 		QBittorrentPass:    cfg.Qbittorrent.Password,
@@ -170,6 +174,7 @@ func makeView(settings Settings, loadWarning string) View {
 		AVFanCookiePresent:     strings.TrimSpace(settings.AVFanCookie) != "",
 		SehuatangBaseURL:       settings.SehuatangBaseURL,
 		SehuatangCookiePresent: strings.TrimSpace(settings.SehuatangCookie) != "",
+		SehuatangForumID:       settings.SehuatangForumID,
 		QBittorrentURL:         settings.QBittorrentURL,
 		QBittorrentUser:        settings.QBittorrentUser,
 		QBittorrentPassPresent: strings.TrimSpace(settings.QBittorrentPass) != "",
@@ -200,6 +205,7 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	next.AVFanCookie = firstNonEmpty(update.AVFanCookie, next.AVFanCookie)
 	next.SehuatangBaseURL = firstNonEmpty(update.SehuatangBaseURL, next.SehuatangBaseURL)
 	next.SehuatangCookie = firstNonEmpty(update.SehuatangCookie, next.SehuatangCookie)
+	next.SehuatangForumID = firstNonEmpty(update.SehuatangForumID, next.SehuatangForumID)
 	next.QBittorrentURL = firstNonEmpty(update.QBittorrentURL, next.QBittorrentURL)
 	next.QBittorrentUser = firstNonEmpty(update.QBittorrentUser, next.QBittorrentUser)
 	next.QBittorrentPass = firstNonEmpty(update.QBittorrentPass, next.QBittorrentPass)
@@ -300,6 +306,12 @@ func Validate(settings Settings) error {
 	}
 	if settings.SyncIntervalMin != 0 && (settings.SyncIntervalMin < 5 || settings.SyncIntervalMin > 1440) {
 		return errors.New("sync interval must be between 5 and 1440 minutes")
+	}
+	if settings.SehuatangForumID != "" {
+		forumID, err := strconv.Atoi(strings.TrimSpace(settings.SehuatangForumID))
+		if err != nil || forumID < 1 || forumID > 99999 {
+			return errors.New("SeHuaTang forum id must be a positive integer")
+		}
 	}
 	return nil
 }

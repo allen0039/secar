@@ -177,7 +177,7 @@ func (a *App) subscriptionCandidates(ctx context.Context, item subscription.Subs
 	case subscription.KindJavDBAPISearch:
 		return a.SearchJavDBAPI(ctx, item.Query, 50)
 	case subscription.KindSeHuaTang:
-		outcome, err := a.syncSehuatangPages(ctx, "", item.MaxPages)
+		outcome, err := a.syncSehuatangPages(ctx, "", item.MaxPages, item.Query, nil)
 		if err != nil {
 			return nil, err
 		}

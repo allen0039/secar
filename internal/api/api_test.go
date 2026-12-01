@@ -789,6 +789,10 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 	if status, _, _ := env.request(t, http.MethodPost, "/api/sehuatang/sync", map[string]any{"max_pages": 1}, token); status != http.StatusBadRequest {
 		t.Fatalf("unconfigured SeHuaTang sync status=%d", status)
 	}
+	status, forumsBody, _ := env.request(t, http.MethodGet, "/api/sehuatang/forums", nil, "")
+	if status != http.StatusOK || len(forumsBody["forums"].([]any)) < 6 || forumsBody["default_forum_id"] != "103" {
+		t.Fatalf("forum catalog status=%d body=%#v", status, forumsBody)
+	}
 
 	cookieSecret := "cookie-" + randomHex(t)
 	avfanCookieSecret := "sess_af=avfan-" + randomHex(t)
@@ -811,6 +815,11 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 	}, token)
 	if status != http.StatusOK {
 		t.Fatalf("save integrations status=%d body=%#v", status, settingsBody)
+	}
+	if status, _, _ := env.request(t, http.MethodPost, "/api/sehuatang/sync", map[string]any{
+		"max_pages": 1, "forum_id": "not-a-forum",
+	}, token); status != http.StatusBadRequest {
+		t.Fatalf("invalid forum sync status=%d", status)
 	}
 	serialized, _ := json.Marshal(settingsBody)
 	for _, secret := range []string{cookieSecret, avfanCookieSecret, credentialSecret, tokenSecret} {

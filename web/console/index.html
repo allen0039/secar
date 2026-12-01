@@ -188,6 +188,11 @@
         <section class="panel collect-panel">
           <span class="large-icon">SH</span>
           <h2>开始一次采集</h2>
+          <label>论坛分区
+            <select id="sehuatang-forum">
+              <option value="">正在读取分区…</option>
+            </select>
+          </label>
           <label>最大页数
             <select id="sehuatang-pages">
               <option value="1">1 页（推荐先试）</option>
@@ -197,6 +202,7 @@
               <option value="10">10 页</option>
             </select>
           </label>
+          <p class="fine-print">按分区单独采集，固定串行请求并由源站限速（默认 2 秒/次），不要同时开多个采集任务。</p>
           <button id="sync-sehuatang" class="button primary full" type="button">开始采集</button>
           <p id="sehuatang-status" class="fine-print"></p>
         </section>

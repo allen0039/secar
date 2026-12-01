@@ -63,7 +63,8 @@ The root page provides:
 - local search across codes, titles, performers, makers, series, and stored
   metadata;
 - asynchronous remote AVFan search with detail enrichment;
-- SeHuaTang list/thread crawling with a configurable page limit;
+- SeHuaTang list/thread crawling with selectable forum boards and a
+  configurable page limit; one board per run keeps request volume bounded;
 - SeHuaTang forum subscriptions with `new -> baseline -> watch` state and
   optional immediate backfill;
 - movie detail with cover, cast, tags, and linked resources;
@@ -99,8 +100,9 @@ with cover, performers, maker, series, rating, and description.
   `MGB_JAVDB_API_USERNAME`/`MGB_JAVDB_API_PASSWORD` are set, so anonymous public
   search still works.
 - **Forum subscription**: kind `sehuatang_sync`; uses the configured SeHuaTang
-  list URL and cookie. Conditions remain the same code/actor/maker/series/tag
-  filters as other subscriptions.
+  cookie. Set `query` to a numeric forum id (for example `36` for 亚洲无码);
+  an empty value uses `103`. Conditions remain the same
+  code/actor/maker/series/tag filters as other subscriptions.
 - **JavDB App API subscription**: kind `javdb_api_search`; requires the signing
   key plus `MGB_JAVDB_DISCOVERY=true`.
 - **MOMO import**: `import_jobs` / `import_items`, streaming two-pass parser,
@@ -134,10 +136,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.1.2
+docker pull ghcr.io/allen0039/secar:0.1.4
 ```
 
-`0.1.2` is the current public test release. Pin an exact version in production;
+`0.1.4` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -233,6 +235,9 @@ the configured AVFan base URL through the active proxy.
 Fixture mode is strictly local and never performs network access. `deliver`
 without `--apply` is a read-only dry-run; only explicit `--apply` may create a
 job or call a delivery target. ED2K is never submitted to qBittorrent.
+The management console selects one Sehuatang forum per crawl and reports list
+page and per-thread progress. Requests stay serialized at the source's 2-second
+minimum interval, so a one-page run can still take over a minute.
 
 `import momo` supports MOMO CSV exports with magnet and ED2K links. Dry-run mode
 streams the file twice, reports link/degraded statistics, and never needs a

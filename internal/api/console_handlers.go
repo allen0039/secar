@@ -15,6 +15,7 @@ import (
 	"mgb-light/internal/delivery/cd2"
 	qbittorrent "mgb-light/internal/delivery/qbittorrent"
 	"mgb-light/internal/discovery/avfan"
+	"mgb-light/internal/discovery/sehuatang"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/fetch"
 	"mgb-light/internal/integrations"
@@ -183,7 +184,8 @@ func (s *Server) syncRanking(w http.ResponseWriter, r *http.Request) {
 }
 
 type sehuatangSyncRequest struct {
-	MaxPages int `json:"max_pages"`
+	MaxPages int    `json:"max_pages"`
+	ForumID  string `json:"forum_id"`
 }
 
 func (s *Server) syncSehuatang(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +194,10 @@ func (s *Server) syncSehuatang(w http.ResponseWriter, r *http.Request) {
 		writeRequestError(w, err, "invalid_json", "invalid SeHuaTang sync request")
 		return
 	}
-	operation, err := s.App.StartSehuatangSync(request.MaxPages)
+	operation, err := s.App.StartSehuatangSync(app.SehuatangSyncOptions{
+		MaxPages: request.MaxPages,
+		ForumID:  request.ForumID,
+	})
 	if err != nil {
 		if errors.Is(err, tasks.ErrAlreadyRunning) {
 			writeError(w, http.StatusConflict, "task_running", "a SeHuaTang sync is already running")
@@ -202,6 +207,13 @@ func (s *Server) syncSehuatang(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, operation)
+}
+
+func (s *Server) listSehuatangForums(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"forums":           sehuatang.Forums(),
+		"default_forum_id": sehuatang.DefaultForumID,
+	})
 }
 
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {

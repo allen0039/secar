@@ -71,6 +71,57 @@ func TestMaxPagesStopsPaginationWithoutError(t *testing.T) {
 	}
 }
 
+func TestForumCatalogAndListURL(t *testing.T) {
+	if len(Forums()) < 6 {
+		t.Fatalf("forum catalog is too small: %#v", Forums())
+	}
+	if name := ForumName("36"); name != "亚洲无码" {
+		t.Fatalf("forum 36 name = %q", name)
+	}
+	listURL, err := ForumListURL("36")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listURL != "/forum.php?mod=forumdisplay&fid=36&page=1" {
+		t.Fatalf("forum list URL = %q", listURL)
+	}
+	if listURL, err := ForumListURL(""); err != nil || listURL != DefaultListURL {
+		t.Fatalf("default forum URL = %q err=%v", listURL, err)
+	}
+	for _, invalid := range []string{"0", "-1", "abc", "100000"} {
+		if _, err := ForumListURL(invalid); err == nil {
+			t.Fatalf("invalid forum id %q was accepted", invalid)
+		}
+	}
+}
+
+func TestSyncProgressReportsListAndThreadCompletion(t *testing.T) {
+	fixture := loadTestFixture(t)
+	listURL, err := fixture.RoleURL("list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progress []SyncProgress
+	client := New(fixture.Fetcher(), fixture.BaseURL(), "").
+		WithProgress(func(value SyncProgress) { progress = append(progress, value) })
+	client.listURL = listURL
+	if _, err := client.SyncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(progress) == 0 || progress[0].Stage != "list" || progress[0].Page != 1 {
+		t.Fatalf("list progress = %#v", progress)
+	}
+	var final SyncProgress
+	for _, value := range progress {
+		if value.Stage == "thread" {
+			final = value
+		}
+	}
+	if final.ThreadsTotal != 3 || final.ThreadsDone != 3 {
+		t.Fatalf("final thread progress = %#v", final)
+	}
+}
+
 func TestParseListDeduplicatesRepeatedThreadRows(t *testing.T) {
 	body := []byte(`<!doctype html><html><body><table>
 	<tbody id="normalthread_100001">

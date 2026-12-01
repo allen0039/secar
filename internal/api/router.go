@@ -72,6 +72,7 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Post("/search", s.startSearch)
 		apiRouter.Get("/rankings/latest", s.latestRanking)
 		apiRouter.Post("/rankings/sync", s.syncRanking)
+		apiRouter.Get("/sehuatang/forums", s.listSehuatangForums)
 		apiRouter.Post("/sehuatang/sync", s.syncSehuatang)
 		apiRouter.Get("/imports", s.listImports)
 		apiRouter.Post("/imports", s.createImport)

@@ -1321,6 +1321,7 @@ async function loadCollect() {
     : "缺少 SeHuaTang Cookie。打开“设置”填写 Cookie 后再回来采集。";
   const container = $("#collect-tasks");
   showLoading(container, "正在读取采集任务…");
+  loadSehuatangForums().catch(reportError);
   try {
     const data = await api("/api/tasks?limit=40");
     const tasks = (data.tasks || []).filter((task) => task.kind === "sehuatang_sync");
@@ -1330,11 +1331,27 @@ async function loadCollect() {
   }
 }
 
-async function syncSehuatang(pages, button) {
+async function loadSehuatangForums() {
+  const select = $("#sehuatang-forum");
+  const data = await api("/api/sehuatang/forums");
+  const previous = localStorage.getItem("sehuatang.forum_id") || data.default_forum_id || "103";
+  clear(select);
+  for (const forum of data.forums || []) {
+    select.append(el("option", { value: forum.id, text: forum.name }));
+  }
+  select.value = Array.from(select.options).some((option) => option.value === previous)
+    ? previous
+    : (data.default_forum_id || "103");
+}
+
+async function syncSehuatang(pages, forumId, button) {
   await withBusy(button, async () => {
     const task = await api("/api/sehuatang/sync", {
       method: "POST",
-      body: { max_pages: Number(pages) || 1 },
+      body: {
+        max_pages: Number(pages) || 1,
+        forum_id: String(forumId || ""),
+      },
     });
     toast("SeHuaTang 采集任务已启动");
     await navigate("tasks");
@@ -1526,7 +1543,7 @@ function bindEvents() {
   $("#quick-sync").addEventListener("click", () => syncRanking("all", 1, true, $("#quick-sync")));
   $("#quick-sehuatang").addEventListener("click", () => {
     if (!state.settings?.integrated_sources_ready) return navigate("settings");
-    syncSehuatang(1, $("#quick-sehuatang"));
+    syncSehuatang(1, localStorage.getItem("sehuatang.forum_id") || "", $("#quick-sehuatang"));
   });
   $("#momo-upload-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1587,8 +1604,12 @@ function bindEvents() {
 
   $("#sync-sehuatang").addEventListener("click", () => syncSehuatang(
     $("#sehuatang-pages").value,
+    $("#sehuatang-forum").value,
     $("#sync-sehuatang"),
   ));
+  $("#sehuatang-forum").addEventListener("change", (event) => {
+    localStorage.setItem("sehuatang.forum_id", event.target.value);
+  });
   $("#refresh-deliveries").addEventListener("click", () => loadDeliveries());
   $("#refresh-tasks").addEventListener("click", () => loadTasks());
 
