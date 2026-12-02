@@ -43,6 +43,20 @@ func TestRecentContentPostsResourcesAndCollectionStats(t *testing.T) {
 	if len(posts[0].Images) != 1 || posts[0].Images[0] != post.Images[0] {
 		t.Fatalf("post images = %#v", posts[0].Images)
 	}
+	allowed, err := st.SourceImageCaptured(ctx, "sehuatang", post.Images[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allowed {
+		t.Fatal("captured image was not accepted by the image proxy allowlist")
+	}
+	allowed, err = st.SourceImageCaptured(ctx, "sehuatang", "https://sehuatang.invalid/unknown.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed {
+		t.Fatal("uncaptured image was accepted by the image proxy allowlist")
+	}
 
 	resources, err := st.ResourcesForPost(ctx, post.ID)
 	if err != nil {

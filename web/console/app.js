@@ -307,6 +307,7 @@ function normalizePerformers(movie) {
 function safeImageURL(url) {
   const value = String(url || "").trim();
   if (/^\/covers\/[^/]+$/i.test(value)) return value;
+  if (/^\/api\/sehuatang\/image\?url=/i.test(value)) return value;
   if (/^https:\/\/[^/]/i.test(value)) return value;
   return "";
 }
@@ -415,7 +416,13 @@ function collectionSizeText(item) {
 }
 
 function collectionImages(item) {
-  const images = (item.post?.images || []).map(safeImageURL).filter(Boolean);
+  const images = (item.post?.images || [])
+    .map((value) => {
+      const safe = safeImageURL(value);
+      if (!safe || safe.startsWith("/")) return safe;
+      return `/api/sehuatang/image?url=${encodeURIComponent(safe)}`;
+    })
+    .filter(Boolean);
   return images.filter((value, index, values) => values.indexOf(value) === index);
 }
 

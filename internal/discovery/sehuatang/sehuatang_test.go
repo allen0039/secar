@@ -69,7 +69,9 @@ func TestParseDetailCollectsSafePostImages(t *testing.T) {
 			<img src="attachments/day_1/cover.jpg">
 			<img file="attachments/day_1/cover-hd.jpg" src="attachments/day_1/thumb.jpg">
 			<img zoomfile="attachments/day_1/cover-hd.jpg" file="attachments/day_1/cover-hd.jpg">
-			<img src="https://elsewhere.invalid/not-allowed.jpg">
+			<img file="https://cdn.invalid/cover-cdn.jpg" src="static/image/common/none.gif">
+			<img src="javascript:alert(1)">
+			<img src="https://user:pass@cdn.invalid/credentialed.jpg">
 		</td></tr></table>
 	</div></div>
 	</body></html>`)
@@ -88,6 +90,7 @@ func TestParseDetailCollectsSafePostImages(t *testing.T) {
 	want := []string{
 		"https://sehuatang.invalid/attachments/day_1/cover.jpg",
 		"https://sehuatang.invalid/attachments/day_1/cover-hd.jpg",
+		"https://cdn.invalid/cover-cdn.jpg",
 	}
 	if strings.Join(parsed.Post.Images, "|") != strings.Join(want, "|") {
 		t.Fatalf("images = %#v, want %#v", parsed.Post.Images, want)

@@ -2,11 +2,13 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"mgb-light/internal/delivery"
 	"mgb-light/internal/discovery/sehuatang"
 	"mgb-light/internal/domain"
+	"mgb-light/internal/fetch"
 )
 
 type collectionItemView struct {
@@ -91,6 +93,56 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		"stats":  stats,
 		"items":  items,
 	})
+}
+
+func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.Host == "" || parsed.User != nil || len(rawURL) > 4096 {
+		writeError(w, http.StatusBadRequest, "invalid_image_url", "invalid image URL")
+		return
+	}
+	allowed, err := s.App.Store.SourceImageCaptured(r.Context(), sehuatang.SourceID, rawURL)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	if !allowed {
+		writeError(w, http.StatusNotFound, "image_not_found", "image not found")
+		return
+	}
+	settings := s.App.Integrations.Settings()
+	response, err := s.App.Fetcher.Get(r.Context(), fetch.Request{
+		SourceID: "cover",
+		URL:      rawURL,
+		Headers: map[string]string{
+			"User-Agent": "mgbd/0.1 (+local M1)",
+			"Referer":    strings.TrimRight(settings.SehuatangBaseURL, "/") + "/",
+			"Cookie":     settings.SehuatangCookie,
+			"Accept":     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+		},
+		Purpose: "sehuatang_image",
+		NoCache: true,
+	})
+	if err != nil {
+		s.fetchOrInternalError(w, err)
+		return
+	}
+	if response == nil || response.Status != http.StatusOK || len(response.Body) == 0 {
+		writeError(w, http.StatusBadGateway, "image_fetch_failed", "image fetch failed")
+		return
+	}
+	contentType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
+	if !strings.HasPrefix(contentType, "image/") {
+		writeError(w, http.StatusBadGateway, "image_invalid", "source returned a non-image response")
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(response.Body)
 }
 
 func forumName(forumID string) string {

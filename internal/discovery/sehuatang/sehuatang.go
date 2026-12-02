@@ -605,7 +605,7 @@ func postImages(body *goquery.Selection, baseURL string) []string {
 		if raw == "" {
 			raw = strings.TrimSpace(image.AttrOr("src", ""))
 		}
-		resolved := resolveURLValue(baseURL, raw)
+		resolved := resolveImageURL(baseURL, raw)
 		lower := strings.ToLower(resolved)
 		if resolved == "" ||
 			strings.Contains(lower, "/static/image/smiley/") ||
@@ -618,6 +618,33 @@ func postImages(body *goquery.Selection, baseURL string) []string {
 		return len(images) < maximum
 	})
 	return images
+}
+
+func resolveImageURL(baseRaw, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	base, err := url.Parse(baseRaw)
+	if err != nil {
+		return ""
+	}
+	reference, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	resolved := base.ResolveReference(reference)
+	if resolved.Scheme != "http" && resolved.Scheme != "https" {
+		return ""
+	}
+	if resolved.Host == "" || resolved.User != nil {
+		return ""
+	}
+	if reference.Host == "" && !reference.IsAbs() {
+		return resolveURLValue(baseRaw, raw)
+	}
+	resolved.Fragment = ""
+	return resolved.String()
 }
 
 func postCodes(title, body string, resources []domain.Resource) []string {

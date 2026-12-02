@@ -103,3 +103,22 @@ func (s *Store) CollectionStats(ctx context.Context, sourceID string) (domain.Co
 	}
 	return stats, nil
 }
+
+func (s *Store) SourceImageCaptured(ctx context.Context, sourceID, imageURL string) (bool, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	imageURL = strings.TrimSpace(imageURL)
+	if sourceID == "" || imageURL == "" {
+		return false, nil
+	}
+	filter, err := json.Marshal([]string{imageURL})
+	if err != nil {
+		return false, err
+	}
+	var exists bool
+	err = s.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM content_posts
+			WHERE source_id = $1 AND metadata_json->'images' @> $2::jsonb
+		)`, sourceID, string(filter)).Scan(&exists)
+	return exists, err
+}
