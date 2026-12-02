@@ -5,6 +5,31 @@ import (
 	"testing"
 )
 
+func TestConsolePageLoadsThemeScript(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(page), `<script src="/console/theme.js"></script>`) {
+		t.Fatal("console page does not load the theme bootstrap script")
+	}
+
+	theme, err := Files.ReadFile("console/theme.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`const key = "secar.theme";`,
+		`prefers-color-scheme: dark`,
+		`document.documentElement.dataset.theme`,
+		`localStorage.removeItem(key)`,
+	} {
+		if !strings.Contains(string(theme), want) {
+			t.Fatalf("theme bootstrap lost expected behavior: %q", want)
+		}
+	}
+}
+
 func TestConsoleAssetKeepsSecurityFixes(t *testing.T) {
 	data, err := Files.ReadFile("console/app.js")
 	if err != nil {

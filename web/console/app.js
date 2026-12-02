@@ -1,13 +1,19 @@
 const state = {
   csrf: "",
-  view: "dashboard",
-  rankingKind: "hot_24h",
-  settings: null,
+  view: "home",
   dashboard: null,
-  searchToken: 0,
-  taskPollBusy: false,
-  lastRunning: 0,
-  collectRunning: 0,
+  settings: null,
+  embyStats: null,
+  rankingKind: "hot_24h",
+  searchMode: "local",
+  discoverKind: "hot_24h",
+  homeSegment: "hot",
+  quickMode: "local",
+  downloadTab: "queue",
+  deliveryFilter: "all",
+  deliveries: [],
+  ruleTab: "subscription",
+  settingsTab: "sources",
   collection: {
     items: [],
     stats: {},
@@ -20,8 +26,16 @@ const state = {
     pageSize: 12,
   },
   forums: [],
+  tasks: [],
+  lastRunning: 0,
+  lastRunningKinds: new Set(),
   editingPushRuleId: "",
+  editingPushRule: null,
   editingArchiveRuleId: "",
+  searchToken: 0,
+  taskPollBusy: false,
+  proxy: null,
+  proxySourceIds: [],
 };
 
 const kindLabels = {
@@ -29,6 +43,27 @@ const kindLabels = {
   hot_7d: "7 天热度榜",
   hot_30d: "30 天热度榜",
   fanza_ranking: "FANZA 排行",
+  recommend: "为你推荐",
+  local: "本地片库",
+};
+
+const viewTitles = {
+  home: "工作台",
+  discover: "发现",
+  pool: "资源池",
+  downloads: "下载",
+  rules: "规则",
+  settings: "设置",
+};
+
+const aliases = {
+  dashboard: "home",
+  rankings: "discover",
+  search: "discover",
+  collect: "pool",
+  deliveries: "downloads",
+  tasks: "downloads",
+  automation: "rules",
 };
 
 const assetTypeLabels = {
@@ -58,6 +93,14 @@ const deliveryStateLabels = {
   failed: "失败",
 };
 
+const proxySourceLabels = {
+  avfan: "AVFan",
+  sehuatang: "SeHuaTang",
+  agaghhh: "AGAGHHH",
+  qbittorrent: "qBittorrent",
+  ["clouddrive2"]: "CloudDrive2",
+};
+
 function taskErrorMessage(error, kind = "") {
   const message = String(error || "").trim();
   const source = String(kind || "");
@@ -71,7 +114,7 @@ function taskErrorMessage(error, kind = "") {
     if (source.startsWith("sehuatang")) {
       return "站点触发反爬验证，远程请求已暂停约 15 分钟；请确认 Cookie 有效或稍后重试。";
     }
-    return "AVFan 触发了人机验证，远程请求已暂停约 15 分钟；请先在设置页保存有效的 AVFan Cookie，或更换出口网络后重试。";
+    return "AVFan 触发了人机验证，远程请求已暂停约 15 分钟；请先保存有效的 AVFan Cookie，或更换出口网络后重试。";
   }
   return message || "请求失败";
 }
@@ -90,11 +133,11 @@ function redirectToLogin() {
   location.assign(`/login?next=${encodeURIComponent(next)}`);
 }
 
-function $(selector, root = document) {
+function q(selector, root = document) {
   return root.querySelector(selector);
 }
 
-function $all(selector, root = document) {
+function qAll(selector, root = document) {
   return Array.from(root.querySelectorAll(selector));
 }
 
@@ -126,6 +169,16 @@ function appendChildren(node, children) {
     if (child === undefined || child === null || child === false) continue;
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
+}
+
+function icon(name, className = "icon") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", className);
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
 }
 
 function clear(node) {
@@ -226,7 +279,7 @@ async function apiForm(path, formData) {
 
 let toastTimer = 0;
 function toast(message, isError = false) {
-  const node = $("#toast");
+  const node = q("#toast");
   if (!node) return;
   clearTimeout(toastTimer);
   node.textContent = message;
@@ -238,9 +291,6 @@ function toast(message, isError = false) {
 }
 
 async function withBusy(button, operation) {
-  // Every caller funnels through here, so a rejected operation is surfaced as
-  // an error toast once. Callers may still .catch(reportError) without
-  // duplicating it.
   if (!button) {
     try {
       return await operation();
@@ -249,7 +299,6 @@ async function withBusy(button, operation) {
       throw error;
     }
   }
-  const label = button.textContent;
   button.disabled = true;
   try {
     return await operation();
@@ -258,12 +307,10 @@ async function withBusy(button, operation) {
     throw error;
   } finally {
     button.disabled = false;
-    button.textContent = label;
   }
 }
 
 function reportError(error) {
-  // withBusy already toasted the failure; a second toast would just flicker.
   if (error && error.toastShown) return;
   const message = error?.message || String(error || "未知错误");
   toast(message, true);
@@ -398,7 +445,7 @@ function createMovieCard(movie, rank = 0) {
 function renderMovies(container, movies, emptyMessage) {
   if (!container) return;
   clear(container);
-  container.className = "movie-grid";
+  container.className = "movie-grid movie-grid-5";
   if (!Array.isArray(movies) || movies.length === 0) {
     container.append(emptyState(emptyMessage));
     return;
@@ -480,22 +527,11 @@ function collectionImages(item) {
   return images.filter((value, index, values) => values.indexOf(value) === index);
 }
 
-function collectionFact(label, value) {
-  return el(
-    "div",
-    { className: "collection-fact" },
-    el("span", { text: label }),
-    el("b", { text: value || "—" }),
-  );
-}
-
 function collectionCover(item, code) {
   const images = collectionImages(item);
   const movie = item.movie || {};
   if (!images.length) {
-    if (movie.cover_url) {
-      return createCover("", code, "cover collection-cover", movie.cover_url);
-    }
+    if (movie.cover_url) return createCover("", code, "cover collection-cover", movie.cover_url);
     const cover = el("div", { className: "cover collection-cover collection-cover-empty" });
     const kinds = (item.resource_types || []).map(collectionAssetLabel).join(" · ") ||
       (Number(item.image_count || 0) > 0 ? "图片帖" : "无资源");
@@ -536,9 +572,7 @@ function collectionCover(item, code) {
 function collectionTypeChips(item) {
   const row = el("div", { className: "collection-resource-chips" });
   const counts = new Map();
-  for (const type of item.resource_types || []) {
-    counts.set(type, (counts.get(type) || 0) + 1);
-  }
+  for (const type of item.resource_types || []) counts.set(type, (counts.get(type) || 0) + 1);
   for (const [type, count] of counts) {
     row.append(el("span", {
       className: `resource-chip resource-chip-${String(type).replace(/[^a-z_]/gi, "")}`,
@@ -546,17 +580,13 @@ function collectionTypeChips(item) {
     }));
   }
   const imageCount = Number(item.image_count || 0);
-  if (imageCount > 0) {
-    row.append(el("span", { className: "resource-chip image-chip", text: `图片 ${imageCount}` }));
-  }
-  if (!row.childElementCount) {
-    row.append(el("span", { className: "resource-chip is-empty", text: "无下载资源" }));
-  }
+  if (imageCount > 0) row.append(el("span", { className: "resource-chip image-chip", text: `图片 ${imageCount}` }));
+  if (!row.childElementCount) row.append(el("span", { className: "resource-chip is-empty", text: "无下载资源" }));
   return row;
 }
 
 function collectionCopyButton(resource, label = "复制") {
-  const button = el("button", { className: "button ghost", type: "button", text: label });
+  const button = el("button", { className: "button ghost small-button", type: "button", text: label });
   button.addEventListener("click", (event) => {
     event.stopPropagation();
     withBusy(button, () => copyResourceLink(resource.id)).catch(reportError);
@@ -571,7 +601,7 @@ function collectionDeliveryButton(item, resource, target) {
     : resource.cd2_capability;
   const label = target === "qbittorrent" ? "QB" : "CD2";
   const button = el("button", {
-    className: "button subtle", type: "button", text: label,
+    className: "button subtle small-button", type: "button", text: label,
     title: capability?.supported ? "" : capability?.reason || "不支持",
   });
   button.disabled = !movie?.id || capability?.supported !== true;
@@ -612,8 +642,7 @@ function createCollectionCard(item) {
     post.author || "",
     post.published_at ? formatShortTime(post.published_at) : formatShortTime(post.fetched_at),
   ].filter(Boolean).join(" · ");
-
-  const detailButton = el("button", { className: "button subtle", type: "button", text: "详情" });
+  const detailButton = el("button", { className: "button subtle small-button", type: "button", text: "详情" });
   detailButton.addEventListener("click", (event) => {
     event.stopPropagation();
     openCollection(item);
@@ -630,12 +659,11 @@ function createCollectionCard(item) {
       }
     }
   }
-
   card.append(el(
     "div",
     { className: "collection-card-body" },
     badges,
-    el("div", { className: "collection-card-kicker" }, el("span", { className: "movie-code", text: code })),
+    el("span", { className: "movie-code", text: code }),
     el("h3", { className: "collection-title", text: post.title || movie?.title || "未命名采集结果", title: post.title || "" }),
     el("p", { className: "collection-card-meta", text: metaLine }),
     collectionTypeChips(item),
@@ -652,39 +680,32 @@ function createCollectionCard(item) {
 }
 
 function renderCollectionStats(stats, items) {
-  const statsNode = $("#collect-results-stats");
+  const statsNode = q("#collect-results-stats");
+  if (!statsNode) return;
   clear(statsNode);
-  statsNode.className = "collection-kpis";
+  statsNode.className = "stat-strip";
   const imagePosts = items.filter((item) => Number(item.image_count || 0) > 0).length;
   const kpis = [
-    ["采集帖子", Number(stats.posts || 0).toLocaleString("zh-CN"), "全部已落库"],
-    ["下载资源", Number(stats.resources || 0).toLocaleString("zh-CN"), "磁力 / 种子 / ED2K / 附件"],
-    ["图文帖", imagePosts.toLocaleString("zh-CN"), "含原帖图片"],
-    ["匹配影片", Number(stats.movies || 0).toLocaleString("zh-CN"), "可查看详情与推送"],
+    ["采集帖子", Number(stats.posts || 0).toLocaleString("zh-CN")],
+    ["下载资源", Number(stats.resources || 0).toLocaleString("zh-CN")],
+    ["图文帖", imagePosts.toLocaleString("zh-CN")],
+    ["匹配影片", Number(stats.movies || 0).toLocaleString("zh-CN")],
   ];
-  for (const [label, value, note] of kpis) {
-    statsNode.append(el(
-      "article",
-      { className: "collection-kpi" },
-      el("span", { text: label }),
-      el("strong", { text: String(value) }),
-      el("small", { text: note }),
-    ));
+  for (const [label, value] of kpis) {
+    statsNode.append(el("div", { className: "stat-strip-item" }, el("span", { text: label }), el("strong", { text: value })));
   }
 }
 
 function fillCollectionSelect(node, options, selected) {
   if (!node) return "";
   clear(node);
-  for (const option of options) {
-    node.append(el("option", { value: option.value, text: option.label }));
-  }
+  for (const option of options) node.append(el("option", { value: option.value, text: option.label }));
   node.value = Array.from(node.options).some((option) => option.value === selected) ? selected : "";
   return node.value;
 }
 
 function renderCollectionFilterOptions(items) {
-  const forumNode = $("#collect-forum-filter");
+  const forumNode = q("#collect-forum-filter");
   if (forumNode) {
     const previous = state.collection.forum;
     clear(forumNode);
@@ -699,16 +720,13 @@ function renderCollectionFilterOptions(items) {
     }
     for (const [group, forums] of groups) {
       const optgroup = el("optgroup", { label: group });
-      for (const [id, name] of forums) {
-        optgroup.append(el("option", { value: id, text: name }));
-      }
+      for (const [id, name] of forums) optgroup.append(el("option", { value: id, text: name }));
       forumNode.append(optgroup);
     }
     forumNode.value = Array.from(forumNode.options).some((option) => option.value === previous) ? previous : "";
     state.collection.forum = forumNode.value;
   }
-
-  const typeNode = $("#collect-type-filter");
+  const typeNode = q("#collect-type-filter");
   if (typeNode) {
     const types = new Set();
     for (const item of items) for (const type of item.resource_types || []) types.add(type);
@@ -746,30 +764,19 @@ function filteredCollectionItems() {
       return text.includes(query);
     });
   }
-  if (filters.forum) {
-    items = items.filter((item) => String(item.post?.forum_id || "") === filters.forum);
-  }
-  if (filters.type === "none") {
-    items = items.filter((item) => !(item.resources || []).length);
-  } else if (filters.type === "image") {
-    items = items.filter((item) => Number(item.image_count || 0) > 0);
-  } else if (filters.type) {
-    items = items.filter((item) => (item.resource_types || []).includes(filters.type));
-  }
-  if (filters.status === "resources") {
-    items = items.filter((item) => (item.resources || []).length > 0);
-  } else if (filters.status === "no-resources") {
-    items = items.filter((item) => !(item.resources || []).length);
-  } else if (filters.status === "image") {
-    items = items.filter((item) => Number(item.image_count || 0) > 0);
-  } else if (filters.status === "external") {
+  if (filters.forum) items = items.filter((item) => String(item.post?.forum_id || "") === filters.forum);
+  if (filters.type === "none") items = items.filter((item) => !(item.resources || []).length);
+  else if (filters.type === "image") items = items.filter((item) => Number(item.image_count || 0) > 0);
+  else if (filters.type) items = items.filter((item) => (item.resource_types || []).includes(filters.type));
+  if (filters.status === "resources") items = items.filter((item) => (item.resources || []).length > 0);
+  else if (filters.status === "no-resources") items = items.filter((item) => !(item.resources || []).length);
+  else if (filters.status === "image") items = items.filter((item) => Number(item.image_count || 0) > 0);
+  else if (filters.status === "external") {
     items = items.filter((item) => {
       const types = item.resource_types || [];
       return types.length === 1 && types[0] === "external_link";
     });
-  } else if (filters.status) {
-    items = items.filter((item) => (item.movie_status || "unmatched") === filters.status);
-  }
+  } else if (filters.status) items = items.filter((item) => (item.movie_status || "unmatched") === filters.status);
   const sorters = {
     recent: (a, b) => collectionTimestamp(b.post?.fetched_at) - collectionTimestamp(a.post?.fetched_at),
     published: (a, b) => collectionTimestamp(b.post?.published_at) - collectionTimestamp(a.post?.published_at),
@@ -782,25 +789,24 @@ function filteredCollectionItems() {
 }
 
 function renderCollectionPagination(total, pages) {
-  const node = $("#collect-pagination");
+  const node = q("#collect-pagination");
   if (!node) return;
   clear(node);
   node.hidden = total === 0;
   if (!total) return;
   const filters = state.collection;
-  const previous = el("button", { className: "button ghost", type: "button", text: "上一页" });
+  const previous = el("button", { className: "button ghost small-button", type: "button", text: "上一页" });
   previous.disabled = filters.page <= 1;
   previous.addEventListener("click", () => {
     filters.page = Math.max(1, filters.page - 1);
     applyCollectionFilters();
   });
   node.append(previous);
-
   const start = Math.max(1, Math.min(filters.page - 2, pages - 4));
   const end = Math.min(pages, start + 4);
   for (let page = start; page <= end; page++) {
     const button = el("button", {
-      className: page === filters.page ? "button primary" : "button ghost",
+      className: page === filters.page ? "button primary small-button" : "button ghost small-button",
       type: "button", text: String(page),
     });
     button.addEventListener("click", () => {
@@ -809,7 +815,7 @@ function renderCollectionPagination(total, pages) {
     });
     node.append(button);
   }
-  const next = el("button", { className: "button ghost", type: "button", text: "下一页" });
+  const next = el("button", { className: "button ghost small-button", type: "button", text: "下一页" });
   next.disabled = filters.page >= pages;
   next.addEventListener("click", () => {
     filters.page = Math.min(pages, filters.page + 1);
@@ -817,13 +823,13 @@ function renderCollectionPagination(total, pages) {
   });
   node.append(next);
   node.append(el("span", {
-    className: "collection-page-meta",
+    className: "pagination-meta",
     text: `第 ${filters.page} / ${pages} 页 · 共 ${total.toLocaleString("zh-CN")} 帖`,
   }));
 }
 
 function applyCollectionFilters() {
-  const list = $("#collect-results");
+  const list = q("#collect-results");
   if (!list) return;
   const items = filteredCollectionItems();
   const filters = state.collection;
@@ -835,15 +841,16 @@ function applyCollectionFilters() {
   if (!items.length) {
     list.append(emptyState(state.collection.items.length
       ? "当前筛选条件下没有结果，试试放宽关键词或切换板块。"
-      : "还没有采集结果。先选择分区并开始采集，下方会自动刷新。"));
+      : "还没有采集结果。点击右上角“发起采集”开始。"));
   } else {
-    for (const item of items.slice(start, start + filters.pageSize)) {
-      list.append(createCollectionCard(item));
-    }
+    for (const item of items.slice(start, start + filters.pageSize)) list.append(createCollectionCard(item));
   }
-  $("#collect-filter-summary").textContent = state.collection.items.length
-    ? `显示 ${items.length.toLocaleString("zh-CN")} / ${state.collection.items.length.toLocaleString("zh-CN")} 帖`
-    : "";
+  const summary = q("#collect-filter-summary");
+  if (summary) {
+    summary.textContent = state.collection.items.length
+      ? `显示 ${items.length.toLocaleString("zh-CN")} / ${state.collection.items.length.toLocaleString("zh-CN")} 帖`
+      : "";
+  }
   renderCollectionPagination(items.length, pages);
 }
 
@@ -854,49 +861,50 @@ function renderCollectionResults(data) {
   state.collection.items = items;
   renderCollectionStats(stats, items);
   renderCollectionFilterOptions(items);
-  const meta = $("#collect-results-meta");
-  meta.textContent = items.length
-    ? `共 ${Number(stats.posts || 0).toLocaleString("zh-CN")} 个帖子 · ${Number(stats.resources || 0).toLocaleString("zh-CN")} 个资源，最近采集 ${formatTime(stats.last_captured_at)}`
-    : "采集完成后，帖子、番号、图片和资源会直接显示在这里。";
+  const meta = q("#collect-results-meta");
+  if (meta) {
+    meta.textContent = items.length
+      ? `共 ${Number(stats.posts || 0).toLocaleString("zh-CN")} 个帖子 · ${Number(stats.resources || 0).toLocaleString("zh-CN")} 个资源，最近采集 ${formatTime(stats.last_captured_at)}`
+      : "采集完成后，帖子、番号、图片和资源会直接显示在这里。";
+  }
   applyCollectionFilters();
 }
 
 async function loadCollectionResults() {
-  const list = $("#collect-results");
+  const list = q("#collect-results");
   showLoading(list, "正在读取采集结果…");
   try {
     const data = await api("/api/sehuatang/results?limit=500");
     renderCollectionResults(data);
   } catch (error) {
-    const statsNode = $("#collect-results-stats");
+    const statsNode = q("#collect-results-stats");
     clear(statsNode);
-    statsNode.className = "collection-kpis";
+    statsNode.className = "stat-strip";
     statsNode.append(emptyState(error.message));
-    $("#collect-results-meta").textContent = "采集结果读取失败。";
+    q("#collect-results-meta").textContent = "采集结果读取失败。";
     clear(list);
     list.className = "collection-grid";
     list.append(emptyState(error.message));
-    $("#collect-pagination").hidden = true;
+    q("#collect-pagination").hidden = true;
   }
 }
 
 function openCollection(item) {
-  detailMovieId = "";
-  $("#collection-drawer-backdrop").hidden = false;
-  $("#collection-drawer").hidden = false;
-  document.body.style.overflow = "hidden";
+  q("#collection-drawer-backdrop").hidden = false;
+  q("#collection-drawer").hidden = false;
+  document.body.classList.add("is-locked");
   renderCollectionDetail(item);
-  $("#collection-drawer").scrollTop = 0;
+  q("#collection-drawer").scrollTop = 0;
 }
 
 function closeCollectionDrawer() {
-  $("#collection-drawer").hidden = true;
-  $("#collection-drawer-backdrop").hidden = true;
-  if ($("#movie-dialog").hidden) document.body.style.overflow = "";
+  q("#collection-drawer").hidden = true;
+  q("#collection-drawer-backdrop").hidden = true;
+  syncBodyLock();
 }
 
 function renderCollectionDetail(item) {
-  const content = $("#collection-drawer-content");
+  const content = q("#collection-drawer-content");
   clear(content);
   const post = item.post || {};
   const movie = item.movie || null;
@@ -905,7 +913,6 @@ function renderCollectionDetail(item) {
   const status = collectionMovieStatus(item);
   const resourceStatus = collectionResourceStatus(item);
   const code = movie?.normalized_code || "NO CODE";
-
   const hero = el("div", { className: "collection-detail-hero" });
   hero.append(collectionCover(item, code));
   const copy = el("div", { className: "detail-copy" });
@@ -919,21 +926,17 @@ function renderCollectionDetail(item) {
   ));
   copy.append(el("span", { className: "detail-code", text: code }));
   copy.append(el("h2", { text: post.title || movie?.title || "未命名采集结果" }));
-  if (movie?.title && movie.title !== post.title) {
-    copy.append(el("p", { className: "detail-description", text: movie.title }));
-  }
+  if (movie?.title && movie.title !== post.title) copy.append(el("p", { className: "detail-description", text: movie.title }));
   if (item.excerpt) copy.append(el("p", { className: "detail-description", text: item.excerpt }));
-
   if (status.missing.length) {
     copy.append(el(
       "p",
-      { className: "notice is-warn collection-missing-notice" },
+      { className: "notice is-warn" },
       `影片资料待补全：缺少${status.missing.join("、")}。帖子、图片和资源已经采集完成。`,
     ));
   }
-
   const meta = el("div", { className: "meta-grid" });
-  const metaRows = [
+  for (const [label, value] of [
     ["大小", collectionSizeText(item)],
     ["分辨率", collectionResolution(item)],
     ["类型", collectionTypeText(item)],
@@ -946,25 +949,19 @@ function renderCollectionDetail(item) {
     ["图片数量", item.image_count ? `${item.image_count} 张` : ""],
     ["片商", movie?.maker || movie?.publisher || ""],
     ["女优", normalizePerformers(movie).join("、")],
-  ];
-  for (const [label, value] of metaRows) {
+  ]) {
     if (!value) continue;
     meta.append(el("div", { className: "meta-item" }, el("span", { text: label }), el("b", { text: value })));
   }
   if (meta.childElementCount) copy.append(meta);
-
-  const actions = el("div", { className: "collection-detail-actions" });
+  const actions = el("div", { className: "detail-actions" });
   if (post.url && /^https:\/\//i.test(post.url)) {
     actions.append(el("a", {
-      className: "button ghost",
-      href: post.url,
-      target: "_blank",
-      rel: "noreferrer",
-      text: "打开原始帖子 ↗",
-    }));
+      className: "button ghost", href: post.url, target: "_blank", rel: "noreferrer",
+    }, "打开原帖", icon("external")));
   }
   if (movie?.id) {
-    const movieButton = el("button", { className: "button primary", type: "button", text: "查看影片资料" });
+    const movieButton = el("button", { className: "button primary", type: "button", text: "查看影片详情" });
     movieButton.addEventListener("click", () => {
       closeCollectionDrawer();
       openMovie(movie.id);
@@ -981,11 +978,7 @@ function renderCollectionDetail(item) {
   content.append(hero);
 
   if (images.length) {
-    const gallery = el(
-      "section",
-      { className: "detail-section" },
-      el("h3", { text: `原帖图片（${images.length}）` }),
-    );
+    const gallery = el("section", { className: "detail-section" }, el("h3", { text: `原帖图片（${images.length}）` }));
     const shots = el("div", { className: "collection-gallery" });
     for (const url of images) {
       const shot = el("a", { className: "collection-shot", href: url, target: "_blank", rel: "noreferrer" });
@@ -997,19 +990,12 @@ function renderCollectionDetail(item) {
     gallery.append(shots);
     content.append(gallery);
   }
-
-  const section = el(
-    "section",
-    { className: "detail-section" },
-    el("h3", { text: `采集到的资源（${resources.length}）` }),
-  );
+  const section = el("section", { className: "detail-section" }, el("h3", { text: `采集到的资源（${resources.length}）` }));
   if (!resources.length) {
     section.append(el("p", { className: "notice is-warn", text: collectionEmptyResourceText(item) }));
   } else {
     const list = el("div", { className: "resource-list" });
-    for (const resource of resources) {
-      list.append(movie ? createResourceCard(movie, resource) : createStandaloneResourceCard(resource));
-    }
+    for (const resource of resources) list.append(movie ? createResourceCard(movie, resource) : createStandaloneResourceCard(resource));
     section.append(list);
   }
   content.append(section);
@@ -1052,29 +1038,27 @@ function createStandaloneResourceCard(resource) {
     formatBytes(resource.size_bytes) || "大小未知",
     resource.published_at,
     resource.metadata?.provider || "",
-    resource.infohash ? `BTIH ${resource.infohash.slice(0, 12)}…` : "",
   ].filter(Boolean).join(" · ");
-  const copyButton = collectionCopyButton(resource, "复制链接");
+  const meta = el("small");
+  if (details) meta.append(details);
+  if (resource.infohash) {
+    if (details) meta.append(" · ");
+    meta.append(el("code", { className: "hash", text: `BTIH ${resource.infohash.slice(0, 12)}…` }));
+  }
   return el(
     "div",
     { className: "resource-card" },
     el("span", { className: "asset-mark", text: typeLabel }),
-    el(
-      "div",
-      {},
-      el("b", { text: resource.name || `${typeLabel} 资源` }),
-      el("small", { text: details }),
-    ),
-    el("div", { className: "resource-actions" }, copyButton),
+    el("div", { className: "resource-copy" }, el("b", { text: resource.name || `${typeLabel} 资源` }), meta),
+    el("div", { className: "resource-actions" }, collectionCopyButton(resource, "复制链接")),
   );
 }
 
 async function checkHealth() {
-  const pill = $("#health-pill");
-  const label = $("#health-text");
-  if (!pill || !label) return;
-  pill.className = "status-pill is-loading";
-  label.textContent = "检查服务";
+  const pill = q("#health-pill");
+  if (!pill) return;
+  pill.className = "health-pill is-loading";
+  pill.title = "正在检查服务";
   try {
     const response = await fetch("/healthz", { cache: "no-store" });
     if (response.status === 401) {
@@ -1083,80 +1067,16 @@ async function checkHealth() {
     }
     const health = await response.json();
     if (!response.ok || health.status !== "ok") throw new Error("degraded");
-    pill.className = "status-pill is-ok";
-    label.textContent = `${health.version || "online"} · 正常`;
-    pill.title = `数据库 ${health.database}，迁移 ${health.migration}`;
+    pill.className = "health-pill is-ok";
+    pill.title = `服务正常 · 版本 ${health.version || "—"} · 数据库 ${health.database} · 迁移 ${health.migration}`;
   } catch {
-    pill.className = "status-pill is-error";
-    label.textContent = "服务异常";
+    pill.className = "health-pill is-error";
     pill.title = "健康检查未通过";
   }
 }
 
 function statePill(label, stateName) {
-  const node = el("span", { className: `mini-state ${stateName}`, text: label });
-  return node;
-}
-
-function renderDashboard(data) {
-  state.dashboard = data;
-  state.settings = data.integrations;
-  state.csrf = data.csrf_token || state.csrf;
-  const counts = data.counts || {};
-  $("#stat-movies").textContent = Number(counts.movies || 0).toLocaleString("zh-CN");
-  $("#stat-resources").textContent = Number(counts.resources || 0).toLocaleString("zh-CN");
-  $("#stat-posts").textContent = Number(counts.content_posts || 0).toLocaleString("zh-CN");
-  $("#stat-deliveries").textContent = Number(counts.delivery_jobs || 0).toLocaleString("zh-CN");
-
-  const integrations = data.integrations || {};
-  setReadiness($("#ready-avfan"), Boolean(integrations.avfan_cookie_present), "会话已保存", "未登录");
-  setReadiness($("#ready-sehuatang"), Boolean(integrations.integrated_sources_ready), "就绪", "待配置");
-  setReadiness($("#ready-qb"), Boolean(integrations.qbittorrent_ready), "就绪", "待配置");
-  setReadiness($("#ready-cd2"), Boolean(integrations.cd2_ready), "就绪", "待配置");
-
-  $("#auto-sync-summary").textContent = integrations.auto_sync
-    ? `每 ${integrations.sync_interval_minutes || 30} 分钟自动更新四类榜单，并补全影片详情。`
-    : "自动榜单更新当前已关闭。你可以随时手动更新，或在设置中开启自动同步。";
-  const collectHint = $("#collect-readiness");
-  collectHint.textContent = integrations.integrated_sources_ready
-    ? "SeHuaTang Cookie 已配置，可以开始采集。"
-    : "SeHuaTang 尚未配置 Cookie。请先在设置中填写登录 Cookie。";
-  collectHint.className = integrations.integrated_sources_ready ? "fine-print" : "fine-print muted";
-
-  const rankingNode = $("#dashboard-ranking");
-  const entries = data.ranking?.entries || [];
-  clear(rankingNode);
-  rankingNode.className = "ranking-strip";
-  if (entries.length === 0) {
-    rankingNode.append(emptyState("还没有榜单数据。点击“更新全部榜单”开始同步。"));
-  } else {
-    for (const entry of entries.slice(0, 8)) {
-      const mini = el(
-        "article",
-        { className: "rank-mini", tabIndex: 0, role: "button" },
-        createCover(entry.movie?.cover_url, `#${entry.rank}`),
-      );
-      mini.querySelector(".cover").append(el("span", { className: "movie-rank", text: entry.rank }));
-      mini.append(
-        el(
-          "div",
-          { className: "rank-mini-copy" },
-          el("b", { text: entry.movie?.normalized_code || "NO CODE" }),
-          el("small", { text: entry.movie?.title || "未命名影片" }),
-        ),
-      );
-      mini.addEventListener("click", () => openMovie(entry.movie?.id));
-      mini.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          openMovie(entry.movie?.id);
-        }
-      });
-      rankingNode.append(mini);
-    }
-  }
-  renderTaskList($("#dashboard-tasks"), data.tasks || [], true);
-  state.lastRunning = (data.tasks || []).filter((task) => task.state === "running").length;
+  return el("span", { className: `mini-state ${stateName}`, text: label });
 }
 
 function setReadiness(node, ready, okLabel, fallback) {
@@ -1166,24 +1086,108 @@ function setReadiness(node, ready, okLabel, fallback) {
 }
 
 async function loadDashboard() {
-  const data = await api("/api/dashboard");
-  renderDashboard(data);
+  const [dashboard, emby] = await Promise.allSettled([
+    api("/api/dashboard"),
+    api("/api/emby/stats"),
+  ]);
+  if (dashboard.status === "rejected") throw dashboard.reason;
+  renderDashboard(dashboard.value, emby.status === "fulfilled" ? emby.value : null);
+}
+
+function renderDashboard(data, emby) {
+  state.dashboard = data;
+  state.settings = data.integrations;
+  state.embyStats = emby;
+  state.csrf = data.csrf_token || state.csrf;
+  const counts = data.counts || {};
+  q("#stat-movies").textContent = Number(counts.movies || 0).toLocaleString("zh-CN");
+  q("#stat-resources").textContent = Number(counts.resources || 0).toLocaleString("zh-CN");
+  q("#stat-deliveries").textContent = Number(counts.delivery_jobs || 0).toLocaleString("zh-CN");
+  q("#stat-emby").textContent = emby ? `${Number(emby.coverage_percent || 0).toFixed(0)}%` : "—";
+  const integrations = data.integrations || {};
+  setReadiness(q("#ready-avfan"), Boolean(integrations.avfan_cookie_present), "已连接", "未配置");
+  setReadiness(q("#ready-sehuatang"), Boolean(integrations.integrated_sources_ready), "就绪", "待配置");
+  setReadiness(q("#ready-qb"), Boolean(integrations.qbittorrent_ready), "就绪", "待配置");
+  setReadiness(q("#ready-cd2"), Boolean(integrations.cd2_ready), "就绪", "待配置");
+  updateOnboarding(integrations);
+  renderHomeContent(data.ranking);
+}
+
+function updateOnboarding(integrations) {
+  const banner = q("#onboarding-banner");
+  if (!banner) return;
+  const missing = [];
+  if (!integrations.avfan_cookie_present) missing.push("AVFan");
+  if (!integrations.integrated_sources_ready) missing.push("SeHuaTang");
+  if (!integrations.qbittorrent_ready) missing.push("qBittorrent");
+  if (!integrations.cd2_ready) missing.push("CloudDrive2");
+  const dismissed = localStorage.getItem("secar.onboarding.dismissed") === "1";
+  banner.hidden = !missing.length || dismissed;
+  if (missing.length) q("#onboarding-text").textContent = `${missing.join("、")} 尚未配置，先连好这些服务再开始。`;
+}
+
+async function renderHomeContent(ranking = null) {
+  const container = q("#home-grid");
+  if (!container) return;
+  for (const button of qAll("#home-segments [data-home-segment]")) {
+    button.classList.toggle("is-active", button.dataset.homeSegment === state.homeSegment);
+  }
+  if (state.homeSegment === "hot") {
+    const entries = ranking?.entries || state.dashboard?.ranking?.entries || [];
+    const movies = entries
+      .filter((entry) => entry?.movie)
+      .slice(0, 10)
+      .map((entry) => ({ ...entry.movie, rank: entry.rank || 0 }));
+    renderMovies(container, movies, "还没有榜单数据。点击“一键同步榜单”开始。");
+    return;
+  }
+  if (state.homeSegment === "recommend") {
+    showLoading(container, "正在计算推荐…");
+    try {
+      const data = await api("/api/recommendations?limit=10");
+      const movies = (data.recommendations || []).map((item) => item.movie).filter(Boolean);
+      renderMovies(container, movies, "浏览或搜索几部影片后，这里会出现推荐。");
+    } catch (error) {
+      renderMovies(container, [], error.message);
+    }
+    return;
+  }
+  showLoading(container, "正在读取最新采集…");
+  try {
+    const data = await api("/api/sehuatang/results?limit=8");
+    const items = (data.items || []).slice(0, 8);
+    clear(container);
+    container.className = "collection-grid";
+    if (!items.length) {
+      container.append(emptyState("还没有采集到可展示的帖子。去资源池发起采集。"));
+      return;
+    }
+    for (const item of items) container.append(createCollectionCard(item));
+  } catch (error) {
+    clear(container);
+    container.className = "collection-grid";
+    container.append(emptyState(error.message));
+  }
 }
 
 let detailMovieId = "";
 async function openMovie(id) {
   if (!id) return;
   detailMovieId = id;
-  const backdrop = $("#movie-dialog");
-  const content = $("#movie-detail");
+  const backdrop = q("#movie-dialog");
+  const content = q("#movie-detail");
   backdrop.hidden = false;
-  document.body.style.overflow = "hidden";
+  document.body.classList.add("is-locked");
   clear(content);
   content.append(el("p", { className: "loading-block", text: "正在读取影片与资源…" }));
   try {
-    const data = await api(`/api/movies/${encodeURIComponent(id)}/resources`);
+    const [data, emby] = await Promise.all([
+      api(`/api/movies/${encodeURIComponent(id)}/resources`),
+      api(`/api/movies/${encodeURIComponent(id)}/emby`).catch(() => null),
+    ]);
     if (detailMovieId !== id) return;
-    renderMovieDetail(data.movie, data.resources || []);
+    const embyItems = Array.isArray(emby?.items) ? emby.items : [];
+    renderMovieDetail(data.movie, data.resources || [], embyItems);
     api(`/api/movies/${encodeURIComponent(id)}/view`, {
       method: "POST",
       body: { event_type: "view", source: "console" },
@@ -1197,22 +1201,31 @@ async function openMovie(id) {
 
 function closeMovie() {
   detailMovieId = "";
-  $("#movie-dialog").hidden = true;
-  document.body.style.overflow = "";
+  q("#movie-dialog").hidden = true;
+  syncBodyLock();
 }
 
-function renderMovieDetail(movie, resources) {
-  const content = $("#movie-detail");
+function renderMovieDetail(movie, resources, embyItems = []) {
+  const content = q("#movie-detail");
   clear(content);
   const performers = normalizePerformers(movie);
   const hero = el("div", { className: "detail-hero" });
-  hero.append(createCover(movie.cover_url, movie.normalized_code || "SECAR", "detail-cover"));
-  const copy = el(
-    "div",
-    { className: "detail-copy" },
-    el("span", { className: "detail-code", text: movie.normalized_code || "NO CODE" }),
-    el("h2", { id: "dialog-title", text: movie.title || "未命名影片" }),
-  );
+  hero.append(createCover(movie.cover_url, movie.normalized_code || "SECAR", "cover detail-cover"));
+  const copy = el("div", { className: "detail-copy" });
+  const codeRow = el("div", { className: "detail-code-row" });
+  codeRow.append(el("span", { className: "detail-code", text: movie.normalized_code || "NO CODE" }));
+  const copyCode = el("button", { className: "icon-button tiny", type: "button", title: "复制番号", "aria-label": "复制番号" }, icon("copy"));
+  copyCode.addEventListener("click", () => withBusy(copyCode, async () => {
+    await copyText(movie.normalized_code || "");
+    toast("番号已复制");
+  }).catch(reportError));
+  codeRow.append(copyCode);
+  if (embyItems.length) codeRow.append(el("span", { className: "status-badge succeeded", text: "Emby 已入库" }));
+  copy.append(codeRow);
+  copy.append(el("h2", { id: "dialog-title", text: movie.title || "未命名影片" }));
+  if (movie.rating) {
+    copy.append(el("p", { className: "detail-rating", text: `★ ${Number(movie.rating).toFixed(1)}${movie.rating_count ? ` · ${movie.rating_count} 人评分` : ""}` }));
+  }
   if (movie.description) copy.append(el("p", { className: "detail-description", text: movie.description }));
   const meta = el("div", { className: "meta-grid" });
   for (const [label, value] of [
@@ -1220,7 +1233,6 @@ function renderMovieDetail(movie, resources) {
     ["片商", movie.maker || movie.publisher],
     ["系列", movie.series],
     ["时长", movie.duration_minutes ? `${movie.duration_minutes} 分钟` : ""],
-    ["评分", movie.rating ? `${Number(movie.rating).toFixed(1)}${movie.rating_count ? ` / ${movie.rating_count} 人` : ""}` : ""],
     ["资源数量", `${resources.length}`],
   ]) {
     if (!value) continue;
@@ -1228,39 +1240,67 @@ function renderMovieDetail(movie, resources) {
   }
   if (meta.childElementCount) copy.append(meta);
   if (performers.length) {
-    copy.append(el("p", { className: "detail-description" }, el("b", { text: "女优：" }), performers.join("、")));
+    const row = el("div", { className: "tag-row" });
+    for (const name of performers) row.append(filterTag(name));
+    copy.append(row);
   }
   if (Array.isArray(movie.tags) && movie.tags.length) {
-    const tags = el("div", { className: "tag-row" });
-    for (const tag of movie.tags.slice(0, 12)) tags.append(el("span", { className: "tag", text: tag }));
-    copy.append(tags);
+    const row = el("div", { className: "tag-row" });
+    for (const tag of movie.tags.slice(0, 16)) row.append(filterTag(tag));
+    copy.append(row);
+  }
+  const actions = el("div", { className: "detail-actions" });
+  if (movie.maker || movie.publisher) {
+    const maker = el("button", { className: "tag tag-button", type: "button", text: movie.maker || movie.publisher });
+    maker.addEventListener("click", () => searchLocalFromDetail(movie.maker || movie.publisher));
+    actions.append(maker);
   }
   if (movie.url && /^https:\/\//i.test(movie.url)) {
-    copy.append(
-      el("p", {}, el("a", { className: "text-button", href: movie.url, target: "_blank", rel: "noreferrer", text: "打开 AVFan 原始页面 ↗" })),
-    );
+    actions.append(el("a", { className: "button ghost", href: movie.url, target: "_blank", rel: "noreferrer" }, "打开 AVFan", icon("external")));
   }
+  const repair = el("button", { className: "button subtle", type: "button", text: "修复封面" });
+  repair.addEventListener("click", () => withBusy(repair, async () => {
+    await api(`/api/movies/${encodeURIComponent(movie.id)}/cover/repair`, { method: "POST", body: {} });
+    toast("封面已修复");
+    await openMovie(movie.id);
+  }).catch(reportError));
+  actions.append(repair);
+  copy.append(actions);
   hero.append(copy);
   content.append(hero);
-
-  const section = el(
-    "section",
-    { className: "detail-section" },
-    el("h3", { text: `资源（${resources.length}）` }),
-  );
+  const section = el("section", { className: "detail-section" }, el("h3", { text: `关联资源（${resources.length}）` }));
   if (resources.length === 0) {
-    section.append(
-      el("p", {
-        className: "notice is-warn",
-        text: "这部影片还没有关联资源。先运行 SeHuaTang 采集，再按番号搜索回来查看。",
-      }),
-    );
+    const goPool = el("button", { className: "button subtle", type: "button", text: "去资源池按此番号筛选" });
+    goPool.addEventListener("click", () => {
+      closeMovie();
+      state.collection.query = movie.normalized_code || "";
+      q("#collect-search").value = state.collection.query;
+      state.collection.page = 1;
+      navigate("pool");
+    });
+    section.append(el("p", { className: "notice is-warn", text: "这部影片还没有关联资源。" }), goPool);
   } else {
     const list = el("div", { className: "resource-list" });
     for (const resource of resources) list.append(createResourceCard(movie, resource));
     section.append(list);
   }
   content.append(section);
+}
+
+function filterTag(value) {
+  const tag = el("button", { className: "tag tag-button", type: "button", text: value });
+  tag.addEventListener("click", () => searchLocalFromDetail(value));
+  return tag;
+}
+
+function searchLocalFromDetail(query) {
+  closeMovie();
+  closeCollectionDrawer();
+  state.searchMode = "local";
+  state.discoverKind = "search";
+  q("#search-input").value = query;
+  syncSearchModeUI();
+  navigate("discover");
 }
 
 function createResourceCard(movie, resource) {
@@ -1271,45 +1311,39 @@ function createResourceCard(movie, resource) {
     formatBytes(resource.size_bytes),
     resource.published_at,
   ].filter(Boolean).join(" · ");
+  const meta = el("small");
+  if (details) meta.append(details);
+  if (resource.infohash) {
+    if (details) meta.append(" · ");
+    meta.append(el("code", { className: "hash", text: `BTIH ${resource.infohash.slice(0, 12)}…` }));
+  }
   const actions = el("div", { className: "resource-actions" });
-  const copyButton = el("button", { className: "button subtle", type: "button", text: "复制链接" });
-  copyButton.addEventListener("click", () => withBusy(copyButton, () => copyResourceLink(resource.id)));
+  const copyButton = el("button", { className: "button subtle small-button", type: "button", text: "复制链接" });
+  copyButton.addEventListener("click", () => withBusy(copyButton, () => copyResourceLink(resource.id)).catch(reportError));
   actions.append(copyButton);
-
   const qbSupported = resource.qbittorrent_capability?.supported === true;
   const qbButton = el("button", {
-    className: "button primary",
-    type: "button",
-    text: "送往 qB",
+    className: "button primary small-button", type: "button", text: "送往 qB",
     title: qbSupported ? "" : resource.qbittorrent_capability?.reason || "不支持",
   });
   qbButton.disabled = !qbSupported;
-  qbButton.addEventListener("click", () => withBusy(qbButton, () => deliverResource(movie, resource, "qbittorrent")));
+  qbButton.addEventListener("click", () => withBusy(qbButton, () => deliverResource(movie, resource, "qbittorrent")).catch(reportError));
   actions.append(qbButton);
-
   const cd2Supported = resource.cd2_capability?.supported === true;
   const cd2Button = el("button", {
-    className: "button ghost",
-    type: "button",
-    text: "送往 CD2",
+    className: "button ghost small-button", type: "button", text: "送往 CD2",
     title: cd2Supported ? "" : resource.cd2_capability?.reason || "不支持",
   });
   cd2Button.disabled = !cd2Supported;
-  cd2Button.addEventListener("click", () => withBusy(cd2Button, () => deliverResource(movie, resource, "cd2")));
+  cd2Button.addEventListener("click", () => withBusy(cd2Button, () => deliverResource(movie, resource, "cd2")).catch(reportError));
   actions.append(cd2Button);
-
   return el(
     "div",
     { className: "resource-card" },
     el("span", { className: "asset-mark", text: typeLabel }),
-    el(
-      "div",
-      {},
+    el("div", { className: "resource-copy" },
       el("b", { text: resource.name || `${typeLabel} 资源` }),
-      el("small", {
-        text: [details, resource.infohash ? `BTIH ${resource.infohash.slice(0, 12)}…` : ""].filter(Boolean).join(" · "),
-      }),
-    ),
+      meta),
     actions,
   );
 }
@@ -1338,42 +1372,36 @@ async function copyText(value) {
 async function deliverResource(movie, resource, target) {
   const result = await api("/api/delivery", {
     method: "POST",
-    body: {
-      movie_id: movie.id,
-      resource_id: resource.id,
-      target,
-      apply: true,
-    },
+    body: { movie_id: movie.id, resource_id: resource.id, target, apply: true },
   });
   const destination = target === "qbittorrent" ? "qBittorrent" : "CloudDrive2";
   if (result?.duplicate) toast(`${destination} 中已存在该资源，未重复提交`);
   else if (result?.added) toast(`已提交到 ${destination}${result.result_path ? `：${result.result_path}` : ""}`);
   else toast(`请求已提交到 ${destination}`);
-  if (state.view === "deliveries") await loadDeliveries();
-  if (state.view === "dashboard") await loadDashboard();
+  if (state.view === "downloads" && state.downloadTab === "queue") await loadDeliveries();
 }
 
 async function loadRankings() {
-  const container = $("#ranking-grid");
+  const container = q("#ranking-grid");
+  q("#search-count").textContent = "";
   showLoading(container, "正在读取榜单…");
   try {
-    const pages = Math.max(1, Number($("#ranking-pages").value) || 1);
+    const pages = Math.max(1, Number(q("#ranking-pages")?.value) || 1);
     const data = await api(`/api/rankings/latest?kind=${encodeURIComponent(state.rankingKind)}&pages=${pages}`);
-    $("#ranking-title").textContent = kindLabels[state.rankingKind] || state.rankingKind;
     const ranking = data.ranking;
     if (!ranking) {
-      $("#ranking-meta").textContent = "尚未同步";
+      q("#ranking-meta").textContent = "尚未同步";
       renderMovies(container, [], "还没有这个榜单的数据，点击“更新当前榜单”开始同步。");
       return;
     }
     const pageLabel = ranking.pages > 1 ? ` · ${ranking.pages} 页` : "";
-    $("#ranking-meta").textContent = `${ranking.entries?.length || 0} 条${pageLabel} · ${formatTime(ranking.captured_at)}`;
+    q("#ranking-meta").textContent = `${ranking.entries?.length || 0} 条${pageLabel} · ${formatTime(ranking.captured_at)}`;
     const movies = (ranking.entries || [])
       .filter((entry) => entry?.movie)
       .map((entry) => ({ ...entry.movie, rank: entry.rank || 0 }));
     renderMovies(container, movies, "这个榜单暂时没有条目。");
   } catch (error) {
-    $("#ranking-meta").textContent = "";
+    q("#ranking-meta").textContent = "";
     renderMovies(container, [], error.message);
   }
 }
@@ -1385,21 +1413,20 @@ async function syncRanking(kind, pages, enrich, button) {
       body: { kind, pages: Number(pages) || 1, enrich: Boolean(enrich) },
     });
     toast(kind === "all" ? "四类榜单更新任务已启动" : "榜单更新任务已启动");
-    await navigate("tasks");
+    await refreshTasks();
     highlightTask(task.id);
   });
 }
 
 async function loadSearch() {
-  const input = $("#search-input");
-  const mode = $("#search-mode").value;
-  if (mode === "remote") return;
+  const input = q("#search-input");
   const query = input.value.trim();
-  const container = $("#search-results");
+  const container = q("#ranking-grid");
   showLoading(container, "正在搜索本地片库…");
   try {
     const data = await api(`/api/search?q=${encodeURIComponent(query)}&limit=60`);
-    $("#search-count").textContent = `${data.movies?.length || 0} 个结果`;
+    q("#search-count").textContent = `${data.movies?.length || 0} 个结果`;
+    q("#ranking-meta").textContent = query ? `本地搜索：${query}` : "本地片库";
     renderMovies(container, data.movies || [], query ? "本地片库没有匹配结果。切换到“远程 AVFan”再试。" : "本地片库还是空的，先同步榜单或远程搜索。");
   } catch (error) {
     showLoading(container, error.message);
@@ -1407,26 +1434,31 @@ async function loadSearch() {
 }
 
 async function runSearch() {
-  const mode = $("#search-mode").value;
-  if (mode === "local") return loadSearch();
-  const query = $("#search-input").value.trim();
+  if (state.searchMode === "local") {
+    state.discoverKind = "local";
+    syncDiscoverKindUI();
+    return loadSearch();
+  }
+  const query = q("#search-input").value.trim();
   if (!query) {
     toast("远程搜索需要输入关键词", true);
     return;
   }
-  const enrich = $("#search-enrich").checked;
-  const container = $("#search-results");
+  const enrich = q("#search-enrich").checked;
+  const container = q("#ranking-grid");
   const token = ++state.searchToken;
   clear(container);
   container.className = "task-list";
   const card = el("article", { className: "task-card" });
   const copy = el("div", {}, el("span", { className: "status-badge running", text: "远程搜索" }));
-  const progress = progressBar(5, "task-progress");
+  const progress = progressBar(5, "progress-bar task-progress");
   const message = el("p", { text: "正在提交搜索…" });
   copy.append(progress, message);
   card.append(copy);
   container.append(card);
-  $("#search-count").textContent = "";
+  q("#search-count").textContent = "";
+  q("#ranking-meta").textContent = `远程搜索：${query}`;
+  state.discoverKind = "search";
   try {
     const task = await api("/api/search", {
       method: "POST",
@@ -1441,7 +1473,7 @@ async function runSearch() {
 }
 
 async function waitForSearchTask(taskId, token) {
-  const container = $("#search-results");
+  const container = q("#ranking-grid");
   while (token === state.searchToken) {
     const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
     const card = container.querySelector(".task-card");
@@ -1452,13 +1484,10 @@ async function waitForSearchTask(taskId, token) {
     }
     if (task.state === "succeeded") {
       const movies = task.result?.movies || [];
-      $("#search-count").textContent = `${movies.length} 个远程结果`;
+      q("#search-count").textContent = `${movies.length} 个远程结果`;
       renderMovies(container, movies, "AVFan 没有返回匹配结果。");
-      if (task.result?.warnings?.length) {
-        toast(`搜索完成，但有 ${task.result.warnings.length} 条详情加载失败`, false);
-      } else {
-        toast(`远程搜索完成，共 ${movies.length} 条`);
-      }
+      if (task.result?.warnings?.length) toast(`搜索完成，但有 ${task.result.warnings.length} 条详情加载失败`, false);
+      else toast(`远程搜索完成，共 ${movies.length} 条`);
       return;
     }
     if (task.state === "failed" || task.state === "canceled") {
@@ -1475,20 +1504,102 @@ function sleep(milliseconds) {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 }
 
+async function loadRecommendations() {
+  const container = q("#ranking-grid");
+  showLoading(container, "正在计算推荐…");
+  state.discoverKind = "recommend";
+  try {
+    const data = await api("/api/recommendations?limit=30");
+    const movies = (data.recommendations || []).map((item) => item.movie).filter(Boolean);
+    q("#ranking-meta").textContent = "根据最近浏览与搜索生成";
+    q("#search-count").textContent = `${movies.length} 个推荐`;
+    renderMovies(container, movies, "浏览或搜索几部影片后，这里会出现推荐。");
+  } catch (error) {
+    renderMovies(container, [], error.message);
+  }
+}
+
+async function loadDiscover() {
+  syncSearchModeUI();
+  if (state.discoverKind === "recommend") {
+    await loadRecommendations();
+    return;
+  }
+  if (state.discoverKind === "local") {
+    await loadSearch();
+    return;
+  }
+  if (state.discoverKind === "search") {
+    const query = q("#search-input").value.trim();
+    if (state.searchMode === "remote") {
+      if (query) await runSearch();
+      else {
+        q("#ranking-meta").textContent = "远程 AVFan";
+        q("#search-count").textContent = "";
+        renderMovies(q("#ranking-grid"), [], "输入关键词后按回车开始远程搜索。");
+      }
+    } else {
+      await loadSearch();
+    }
+    return;
+  }
+  state.rankingKind = state.discoverKind;
+  await loadRankings();
+}
+
+function syncSearchModeUI() {
+  for (const button of qAll("#search-mode [data-search-mode]")) {
+    button.classList.toggle("is-active", button.dataset.searchMode === state.searchMode);
+  }
+  const enrich = q("#enrich-wrap");
+  if (enrich) enrich.hidden = state.searchMode !== "remote";
+  for (const button of qAll("#quick-search-mode [data-quick-mode]")) {
+    button.classList.toggle("is-active", button.dataset.quickMode === state.quickMode);
+  }
+  syncDiscoverKindUI();
+}
+
+function syncDiscoverKindUI() {
+  for (const button of qAll("#discover-kinds [data-kind]")) {
+    button.classList.toggle("is-active", button.dataset.kind === state.discoverKind);
+  }
+  const rankingTools = q("#discover-tools");
+  const isRanking = ["hot_24h", "hot_7d", "hot_30d", "fanza_ranking"].includes(state.discoverKind);
+  if (rankingTools) rankingTools.hidden = !isRanking;
+}
+
 async function loadDeliveries() {
-  const table = $("#delivery-table");
+  const table = q("#delivery-table");
+  if (!table) return;
   table.replaceChildren(el("tr", {}, el("td", { className: "empty-cell", colSpan: 7, text: "正在读取…" })));
   try {
     const data = await api("/api/deliveries?limit=200");
-    clear(table);
-    if (!data.deliveries?.length) {
-      table.append(el("tr", {}, el("td", { className: "empty-cell", colSpan: 7, text: "还没有投递记录。" })));
-      return;
-    }
-    for (const job of data.deliveries) table.append(createDeliveryRow(job));
+    state.deliveries = data.deliveries || [];
+    renderDeliveries();
   } catch (error) {
     table.replaceChildren(el("tr", {}, el("td", { className: "empty-cell", colSpan: 7, text: error.message })));
   }
+}
+
+function renderDeliveries() {
+  const table = q("#delivery-table");
+  if (!table) return;
+  clear(table);
+  const filter = state.deliveryFilter;
+  const jobs = state.deliveries.filter((job) => {
+    if (filter === "active") return ["pending", "submitted", "downloading"].includes(job.state);
+    if (filter === "completed") return ["completed", "skipped_duplicate"].includes(job.state);
+    if (filter === "failed") return job.state === "failed";
+    return true;
+  });
+  if (!jobs.length) {
+    table.append(el("tr", {}, el("td", {
+      className: "empty-cell", colSpan: 7,
+      text: state.deliveries.length ? "当前筛选下没有投递记录。" : "还没有投递记录。",
+    })));
+    return;
+  }
+  for (const job of jobs) table.append(createDeliveryRow(job));
 }
 
 function createDeliveryRow(job) {
@@ -1504,7 +1615,7 @@ function createDeliveryRow(job) {
     status.className = `status-badge ${updated.state}`;
     status.textContent = deliveryStateLabels[updated.state] || updated.state;
     toast("投递状态已刷新");
-  }));
+  }).catch(reportError));
   actions.append(action);
   if (job.state === "failed") {
     const retry = el("button", { className: "text-button", type: "button", text: "重试" });
@@ -1515,13 +1626,21 @@ function createDeliveryRow(job) {
       status.textContent = deliveryStateLabels[next] || next;
       toast(`已重新提交${result?.duplicate ? "：任务已存在" : result?.added ? "并添加成功" : ""}`);
       await loadDeliveries();
-    }));
+    }).catch(reportError));
     actions.append(retry);
+  }
+  const movieCell = el("td", {});
+  if (job.movie_id) {
+    const link = el("button", { className: "text-button code-link", type: "button", text: job.movie_code || "NO CODE" });
+    link.addEventListener("click", () => openMovie(job.movie_id));
+    movieCell.append(link, el("small", { text: job.movie_title || "" }));
+  } else {
+    movieCell.append(el("strong", { text: job.movie_code || "NO CODE" }), el("small", { text: job.movie_title || "" }));
   }
   return el(
     "tr",
     {},
-    el("td", {}, el("strong", { text: job.movie_code || "NO CODE" }), el("small", { text: job.movie_title || "" })),
+    movieCell,
     el("td", {}, el("span", { className: "tag", text: targetLabel })),
     el("td", {}, el("span", { text: String(job.asset_type || "").toUpperCase() }), el("small", { text: job.name || "" })),
     el("td", {}, status),
@@ -1532,14 +1651,13 @@ function createDeliveryRow(job) {
 }
 
 async function loadTasks() {
-  const container = $("#task-list");
+  const container = q("#task-list");
   showLoading(container, "正在读取任务…");
   try {
     const data = await api("/api/tasks?limit=60");
-    renderTaskList(container, data.tasks || [], false);
-    const running = (data.tasks || []).filter((task) => task.state === "running").length;
-    if (state.lastRunning > 0 && running === 0 && state.view === "dashboard") await loadDashboard();
-    state.lastRunning = running;
+    state.tasks = data.tasks || [];
+    renderTaskList(container, state.tasks, false);
+    state.lastRunning = state.tasks.filter((task) => task.state === "running").length;
   } catch (error) {
     container.className = "task-list";
     clear(container);
@@ -1547,70 +1665,198 @@ async function loadTasks() {
   }
 }
 
-async function loadAutomation() {
-  const [imports, subscriptions, recommendations, emby, pushRules, scrape, unscraped, archiveRules, archiveRuns] = await Promise.allSettled([
-    api("/api/imports?limit=12"),
-    api("/api/subscriptions"),
-    api("/api/recommendations?limit=12"),
-    api("/api/emby/stats"),
-    api("/api/push-rules"),
-    api("/api/stats/scrape"),
-    api("/api/movies/unscraped?limit=12"),
-    api("/api/archive/rules"),
-    api("/api/archive/runs?limit=8"),
-  ]);
-  renderImports(imports.status === "fulfilled" ? imports.value.imports || [] : [], imports.reason);
-  renderSubscriptions(subscriptions.status === "fulfilled" ? subscriptions.value.subscriptions || [] : [], subscriptions.reason);
-  renderRecommendations(recommendations.status === "fulfilled" ? recommendations.value.recommendations || [] : [], recommendations.reason);
-  renderEmbyStats(emby.status === "fulfilled" ? emby.value : null, emby.reason);
-  renderPushRules(pushRules.status === "fulfilled" ? pushRules.value.rules || [] : [], pushRules.reason);
-  renderArchiveRules(
-    archiveRules.status === "fulfilled" ? archiveRules.value.rules || [] : [], archiveRules.reason,
-  );
-  renderArchiveRuns(
-    archiveRuns.status === "fulfilled" ? archiveRuns.value.runs || [] : [], archiveRuns.reason,
-  );
-  renderScrapeStats(
-    scrape.status === "fulfilled" ? scrape.value : null,
-    unscraped.status === "fulfilled" ? unscraped.value.movies || [] : [],
-    scrape.reason || unscraped.reason,
-  );
+async function loadDownloads() {
+  syncDownloadTabs();
+  if (state.downloadTab === "tasks") await loadTasks();
+  else await loadDeliveries();
 }
 
-function renderArchiveRules(items, error) {
-  const container = $("#archive-rule-list");
+function syncDownloadTabs() {
+  for (const button of qAll("#download-tabs [data-download-tab]")) {
+    button.classList.toggle("is-active", button.dataset.downloadTab === state.downloadTab);
+  }
+  q("#download-queue-panel").hidden = state.downloadTab !== "queue";
+  q("#download-tasks-panel").hidden = state.downloadTab !== "tasks";
+}
+
+async function loadRules() {
+  syncRuleTabs();
+  if (state.ruleTab === "subscription") return loadSubscriptions();
+  if (state.ruleTab === "push") return loadPushRules();
+  if (state.ruleTab === "archive") return loadArchiveRules();
+  return loadHealth();
+}
+
+function syncRuleTabs() {
+  for (const button of qAll("#rule-tabs [data-rule-tab]")) {
+    button.classList.toggle("is-active", button.dataset.ruleTab === state.ruleTab);
+  }
+  for (const panel of qAll(".rule-panel")) panel.hidden = panel.id !== `rule-panel-${state.ruleTab}`;
+}
+
+async function loadSubscriptions() {
+  const container = q("#subscription-list");
+  showLoading(container, "正在读取订阅…");
+  try {
+    const data = await api("/api/subscriptions");
+    renderSubscriptions(data.subscriptions || []);
+  } catch (error) {
+    clear(container);
+    container.className = "card-list";
+    container.append(emptyState(error.message));
+  }
+}
+
+function renderSubscriptions(items) {
+  const container = q("#subscription-list");
   clear(container);
-  container.className = "compact-list";
-  if (error) return container.append(emptyState(error.message));
-  if (!items.length) return container.append(emptyState("还没有解压规则。填写监控目录和输出目录即可创建。"));
-  for (const rule of items) {
-    const edit = el("button", { className: "text-button", type: "button", text: "编辑" });
-    edit.addEventListener("click", () => editArchiveRule(rule));
-    const remove = el("button", { className: "text-button", type: "button", text: "删除" });
+  container.className = "card-list";
+  if (!items.length) {
+    container.append(emptyState("还没有订阅。点击“新建订阅”按榜单或关键词持续追踪。"));
+    return;
+  }
+  for (const item of items) {
+    const run = el("button", { className: "button subtle small-button", type: "button", text: "立即运行" });
+    run.addEventListener("click", () => withBusy(run, async () => {
+      const task = await api(`/api/subscriptions/${encodeURIComponent(item.id)}/run`, { method: "POST", body: {} });
+      toast("订阅检查已启动");
+      await refreshTasks();
+      highlightTask(task.id);
+    }).catch(reportError));
+    const remove = el("button", { className: "text-button danger-text", type: "button", text: "删除" });
     remove.addEventListener("click", () => withBusy(remove, async () => {
-      await api(`/api/archive/rules/${encodeURIComponent(rule.id)}`, { method: "DELETE" });
-      if (state.editingArchiveRuleId === rule.id) resetArchiveRuleForm();
-      toast("解压规则已删除");
-      await loadAutomation();
-    }));
+      await api(`/api/subscriptions/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      toast("订阅已删除");
+      await loadSubscriptions();
+    }).catch(reportError));
     container.append(el(
-      "div",
-      { className: "compact-item" },
-      el("span", { className: `status-badge ${rule.enabled ? "succeeded" : "failed"}`, text: rule.enabled ? "启用" : "停用" }),
-      el("span", {}, el("b", { text: rule.name || rule.id }),
-        el("small", { text: `${rule.watch_path} → ${rule.output_path}` })),
-      el("span", { className: "toolbar-actions" },
-        el("small", { text: `等待 ${rule.min_age_seconds}s` }), edit, remove),
+      "article",
+      { className: "rule-card" },
+      el("div", { className: "rule-card-head" },
+        el("span", { className: `status-badge ${item.enabled ? "succeeded" : "failed"}`, text: item.state || (item.enabled ? "启用" : "停用") }),
+        el("h3", { text: item.name || "未命名订阅" })),
+      el("div", { className: "meta-grid compact" },
+        el("div", { className: "meta-item" }, el("span", { text: "类型" }), el("b", { text: item.kind || "—" })),
+        el("div", { className: "meta-item" }, el("span", { text: "关键词" }), el("b", { text: item.query || "默认" })),
+        el("div", { className: "meta-item" }, el("span", { text: "频率" }), el("b", { text: `每 ${item.interval_minutes} 分钟` })),
+        el("div", { className: "meta-item" }, el("span", { text: "下次执行" }), el("b", { text: formatTime(item.next_run_at) })),
+      ),
+      el("div", { className: "rule-card-actions" }, run, remove),
     ));
   }
 }
 
-function renderArchiveRuns(items, error) {
-  const container = $("#archive-run-list");
+async function loadPushRules() {
+  const container = q("#push-rule-list");
+  showLoading(container, "正在读取规则…");
+  try {
+    const data = await api("/api/push-rules");
+    renderPushRules(data.rules || []);
+  } catch (error) {
+    clear(container);
+    container.className = "card-list";
+    container.append(emptyState(error.message));
+  }
+}
+
+function renderPushRules(items) {
+  const container = q("#push-rule-list");
+  clear(container);
+  container.className = "card-list";
+  if (!items.length) {
+    container.append(emptyState("还没有推送规则。点击“新建推送规则”创建第一条。"));
+    return;
+  }
+  for (const rule of items) {
+    const conditions = Object.entries(rule.conditions || {})
+      .filter(([, value]) => value !== null && value !== "" && (!Array.isArray(value) || value.length))
+      .map(([key, value]) => `${key}=${Array.isArray(value) ? value.join("/") : value}`)
+      .join(" · ");
+    const edit = el("button", { className: "button subtle small-button", type: "button", text: "编辑" });
+    edit.addEventListener("click", () => editPushRule(rule));
+    const remove = el("button", { className: "text-button danger-text", type: "button", text: "删除" });
+    remove.addEventListener("click", () => withBusy(remove, async () => {
+      await api(`/api/push-rules/${encodeURIComponent(rule.id)}`, { method: "DELETE" });
+      if (state.editingPushRuleId === rule.id) resetPushRuleForm();
+      toast("推送规则已删除");
+      await loadPushRules();
+    }).catch(reportError));
+    container.append(el(
+      "article",
+      { className: "rule-card" },
+      el("div", { className: "rule-card-head" },
+        el("span", { className: "status-badge succeeded", text: rule.auto_apply ? "自动" : "手动" }),
+        el("span", { className: `status-badge ${rule.enabled ? "succeeded" : "failed"}`, text: rule.enabled ? "启用" : "停用" }),
+        el("h3", { text: rule.name || "未命名规则" })),
+      el("div", { className: "meta-grid compact" },
+        el("div", { className: "meta-item" }, el("span", { text: "目标" }), el("b", { text: rule.target })),
+        el("div", { className: "meta-item" }, el("span", { text: "优先级" }), el("b", { text: String(rule.priority) })),
+        el("div", { className: "meta-item wide" }, el("span", { text: "条件" }), el("b", { text: conditions || "无额外条件" })),
+      ),
+      el("div", { className: "rule-card-actions" }, edit, remove),
+    ));
+  }
+}
+
+async function loadArchiveRules() {
+  const container = q("#archive-rule-list");
+  showLoading(container, "正在读取解压规则…");
+  try {
+    const [rules, runs] = await Promise.all([
+      api("/api/archive/rules"),
+      api("/api/archive/runs?limit=8"),
+    ]);
+    renderArchiveRules(rules.rules || []);
+    renderArchiveRuns(runs.runs || []);
+  } catch (error) {
+    clear(container);
+    container.className = "card-list";
+    container.append(emptyState(error.message));
+  }
+}
+
+function renderArchiveRules(items) {
+  const container = q("#archive-rule-list");
+  clear(container);
+  container.className = "card-list";
+  if (!items.length) {
+    container.append(emptyState("还没有解压规则。设置监控目录和输出目录即可创建。"));
+    return;
+  }
+  for (const rule of items) {
+    const edit = el("button", { className: "button subtle small-button", type: "button", text: "编辑" });
+    edit.addEventListener("click", () => editArchiveRule(rule));
+    const remove = el("button", { className: "text-button danger-text", type: "button", text: "删除" });
+    remove.addEventListener("click", () => withBusy(remove, async () => {
+      await api(`/api/archive/rules/${encodeURIComponent(rule.id)}`, { method: "DELETE" });
+      if (state.editingArchiveRuleId === rule.id) resetArchiveRuleForm();
+      toast("解压规则已删除");
+      await loadArchiveRules();
+    }).catch(reportError));
+    container.append(el(
+      "article",
+      { className: "rule-card" },
+      el("div", { className: "rule-card-head" },
+        el("span", { className: `status-badge ${rule.enabled ? "succeeded" : "failed"}`, text: rule.enabled ? "启用" : "停用" }),
+        el("h3", { text: rule.name || rule.id })),
+      el("div", { className: "meta-grid compact" },
+        el("div", { className: "meta-item wide" }, el("span", { text: "路径" }), el("b", { text: `${rule.watch_path} → ${rule.output_path}` })),
+        el("div", { className: "meta-item" }, el("span", { text: "等待" }), el("b", { text: `${rule.min_age_seconds}s` })),
+        el("div", { className: "meta-item" }, el("span", { text: "解压后删除" }), el("b", { text: rule.delete_after_ok ? "是" : "否" })),
+      ),
+      el("div", { className: "rule-card-actions" }, edit, remove),
+    ));
+  }
+}
+
+function renderArchiveRuns(items) {
+  const container = q("#archive-run-list");
   clear(container);
   container.className = "compact-list";
-  if (error) return container.append(emptyState(error.message));
-  if (!items.length) return;
+  if (!items.length) {
+    container.append(emptyState("还没有解压记录。"));
+    return;
+  }
   for (const run of items) {
     const stateName = run.status === "succeeded" ? "succeeded" : run.status === "partial" ? "running" : "failed";
     container.append(el(
@@ -1624,81 +1870,23 @@ function renderArchiveRuns(items, error) {
   }
 }
 
-function renderImports(items, error) {
-  const container = $("#import-list");
-  clear(container);
-  container.className = "compact-list";
-  if (error) return container.append(emptyState(error.message));
-  if (!items.length) return container.append(emptyState("还没有导入记录。"));
-  for (const job of items) {
-    const stats = job.stats || {};
-    container.append(el(
-      "div",
-      { className: "compact-item" },
-      el("span", { className: `status-badge ${job.status === "completed" ? "succeeded" : job.status === "failed" ? "failed" : "running"}`, text: job.status }),
-      el("span", {},
-        el("b", { text: job.file_name || job.id }),
-        el("small", { text: `行 ${Number(stats.rows_total || 0).toLocaleString("zh-CN")} · 资源新增 ${Number(stats.resources_created || 0).toLocaleString("zh-CN")} · 跳过 ${Number(stats.resources_skipped || 0).toLocaleString("zh-CN")} · 影片新增 ${Number(stats.movies_created || 0).toLocaleString("zh-CN")}` }),
-      ),
-      el("small", { text: formatTime(job.finished_at || job.started_at) }),
-    ));
-  }
-}
-
-function renderSubscriptions(items, error) {
-  const container = $("#subscription-list");
-  clear(container);
-  container.className = "compact-list";
-  if (error) return container.append(emptyState(error.message));
-  if (!items.length) return container.append(emptyState("还没有订阅。创建一个榜单或搜索订阅后，系统会按间隔检查。"));
-  for (const item of items) {
-    const run = el("button", { className: "text-button", type: "button", text: "立即运行" });
-    run.addEventListener("click", () => withBusy(run, async () => {
-      const task = await api(`/api/subscriptions/${encodeURIComponent(item.id)}/run`, { method: "POST", body: {} });
-      toast("订阅检查已启动");
-      await navigate("tasks");
-      highlightTask(task.id);
-    }));
-    const remove = el("button", { className: "text-button", type: "button", text: "删除" });
-    remove.addEventListener("click", () => withBusy(remove, async () => {
-      await api(`/api/subscriptions/${encodeURIComponent(item.id)}`, { method: "DELETE" });
-      toast("订阅已删除");
-      await loadAutomation();
-    }));
-    container.append(el(
-      "div",
-      { className: "compact-item" },
-      el("span", { className: `status-badge ${item.enabled ? "succeeded" : "failed"}`, text: item.state }),
-      el("span", {},
-        el("b", { text: item.name }),
-        el("small", { text: `${item.kind} · ${item.query || "默认"} · 每 ${item.interval_minutes} 分钟 · 下次 ${formatTime(item.next_run_at)}` }),
-      ),
-      el("span", { className: "toolbar-actions" }, run, remove),
-    ));
-  }
-}
-
-function renderRecommendations(items, error) {
-  const container = $("#recommendation-list");
-  clear(container);
-  container.className = "compact-list";
-  if (error) return container.append(emptyState(error.message));
-  if (!items.length) return container.append(emptyState("浏览或搜索几部影片后，这里会出现推荐。"));
-  for (const item of items) {
-    const movie = item.movie || {};
-    const button = el("button", { className: "compact-item compact-button", type: "button" },
-      el("span", { className: "status-badge succeeded", text: `★ ${Number(item.score || 0).toFixed(0)}` }),
-      el("span", {}, el("b", { text: `${movie.normalized_code || "NO CODE"} · ${movie.title || ""}` }),
-        el("small", { text: (item.reasons || []).join(" · ") })),
-      el("small", { text: movie.maker || movie.release_date || "" }),
-    );
-    button.addEventListener("click", () => openMovie(movie.id));
-    container.append(button);
-  }
+async function loadHealth() {
+  const [emby, scrape, unscraped] = await Promise.allSettled([
+    api("/api/emby/stats"),
+    api("/api/stats/scrape"),
+    api("/api/movies/unscraped?limit=12"),
+  ]);
+  state.embyStats = emby.status === "fulfilled" ? emby.value : null;
+  renderEmbyStats(state.embyStats, emby.status === "rejected" ? emby.reason : null);
+  renderScrapeStats(
+    scrape.status === "fulfilled" ? scrape.value : null,
+    unscraped.status === "fulfilled" ? unscraped.value.movies || [] : [],
+    scrape.status === "rejected" ? scrape.reason : null,
+  );
 }
 
 function renderEmbyStats(stats, error) {
-  const container = $("#emby-stats");
+  const container = q("#emby-stats");
   clear(container);
   container.className = "stat-grid";
   if (error || !stats) return container.append(emptyState(error?.message || "Emby 状态不可用"));
@@ -1713,60 +1901,42 @@ function renderEmbyStats(stats, error) {
   }
 }
 
-function renderPushRules(items, error) {
-  const container = $("#push-rule-list");
-  clear(container);
-  container.className = "compact-list";
-  if (error) return container.append(emptyState(error.message));
-  if (!items.length) return container.append(emptyState("还没有推送规则。在上方填写番号前缀即可创建第一条。"));
-  for (const rule of items) {
-    const conditions = Object.entries(rule.conditions || {})
-      .filter(([, value]) => value !== null && value !== "" && (!Array.isArray(value) || value.length))
-      .map(([key, value]) => `${key}=${Array.isArray(value) ? value.join("/") : value}`)
-      .join(" · ");
-    const edit = el("button", { className: "text-button", type: "button", text: "编辑" });
-    edit.addEventListener("click", () => editPushRule(rule));
-    const remove = el("button", { className: "text-button", type: "button", text: "删除" });
-    remove.addEventListener("click", () => withBusy(remove, async () => {
-      await api(`/api/push-rules/${encodeURIComponent(rule.id)}`, { method: "DELETE" });
-      if (state.editingPushRuleId === rule.id) resetPushRuleForm();
-      toast("推送规则已删除");
-      await loadAutomation();
-    }));
-    container.append(el(
-      "div",
-      { className: "compact-item" },
-      el("span", { className: `status-badge ${rule.enabled ? "succeeded" : "failed"}`, text: rule.auto_apply ? "AUTO" : "MANUAL" }),
-      el("span", {}, el("b", { text: `${rule.name} → ${rule.target}` }), el("small", { text: conditions || "无额外条件" })),
-      el("span", { className: "toolbar-actions" },
-        el("small", { text: `优先级 ${rule.priority}` }), edit, remove),
-    ));
-  }
-}
-
 function renderScrapeStats(stats, movies, error) {
-  const container = $("#scrape-stats");
+  const container = q("#scrape-stats");
   clear(container);
-  container.className = "stat-grid";
+  container.className = "health-grid";
+  const list = q("#unscraped-list");
+  clear(list);
+  list.className = "compact-list";
   if (error || !stats) {
     container.append(emptyState(error?.message || "刮削统计不可用"));
     return;
   }
-  for (const [label, value, note] of [
-    ["影片", stats.movies, "本地片库"],
-    ["未刮削", stats.unscraped, "缺封面/简介/女优/片商"],
-    ["完整率", `${Number(stats.scrape_complete_ratio || 0).toFixed(1)}%`, "四项完整"],
-    ["缺封面", stats.missing_cover, "本地封面"],
-    ["缺简介", stats.missing_description, "AVBase 资料"],
-    ["缺女优", stats.missing_performers, "演职员"],
-    ["缺片商", stats.missing_maker, "制作信息"],
-  ]) {
-    container.append(el("article", { className: "stat-card" },
-      el("span", { text: label }), el("strong", { text: String(value ?? "—") }), el("small", { text: note })));
-  }
-  const list = $("#unscraped-list");
-  clear(list);
-  list.className = "compact-list";
+  const ratio = Number(stats.scrape_complete_ratio || 0);
+  const progressCard = el(
+    "article",
+    { className: "health-card" },
+    el("div", { className: "health-card-head" },
+      el("span", { text: "刮削完整率" }),
+      el("strong", { text: `${ratio.toFixed(1)}%` })),
+    progressBar(ratio, "progress-bar large"),
+    el("small", { text: `${stats.complete || 0} / ${stats.movies || 0} 部影片四项完整` }),
+  );
+  const distribution = el(
+    "article",
+    { className: "health-card" },
+    el("h3", { text: "缺项分布" }),
+    el("div", { className: "distribution-list" },
+      ...[
+        ["封面", stats.missing_cover],
+        ["简介", stats.missing_description],
+        ["女优", stats.missing_performers],
+        ["片商", stats.missing_maker],
+        ["番号", stats.missing_code],
+      ].map(([label, value]) => el("div", { className: "distribution-row" },
+        el("span", { text: label }), el("b", { text: String(value ?? 0) })))),
+  );
+  container.append(progressCard, distribution);
   if (!movies.length) {
     list.append(emptyState("当前没有待补全的影片。"));
     return;
@@ -1789,34 +1959,37 @@ function editPushRule(rule) {
   // Keep the full conditions/save_path so unrelated fields survive an edit.
   state.editingPushRule = {
     conditions: rule.conditions ? JSON.parse(JSON.stringify(rule.conditions)) : {},
-    save_path: rule.save_path || "",
+    save_path: rule.save_path || ""
   };
-  $("#push-rule-name").value = rule.name || "";
-  $("#push-rule-target").value = String(rule.target || "qbittorrent").toLowerCase().includes("cloud") ? "clouddrive2" : "qbittorrent";
-  $("#push-rule-prefix").value = (rule.conditions?.code_prefixes || []).join(",");
-  $("#push-rule-sources").value = (rule.conditions?.sources || []).join(",");
-  $("#push-rule-priority").value = rule.priority ?? 100;
-  $("#push-rule-enabled").checked = Boolean(rule.enabled);
-  $("#push-rule-auto").checked = Boolean(rule.auto_apply);
-  $("#push-rule-notify").checked = Boolean(rule.notify_telegram);
-  $("#push-rule-save").textContent = "保存规则";
-  $("#push-rule-cancel").hidden = false;
-  $("#push-rule-name").focus();
+  q("#push-rule-name").value = rule.name || "";
+  q("#push-rule-target").value = String(rule.target || "qbittorrent").toLowerCase().includes("cloud") ? "clouddrive2" : "qbittorrent";
+  q("#push-rule-prefix").value = (rule.conditions?.code_prefixes || []).join(",");
+  q("#push-rule-sources").value = (rule.conditions?.sources || []).join(",");
+  q("#push-rule-priority").value = rule.priority ?? 100;
+  q("#push-rule-enabled").checked = Boolean(rule.enabled);
+  q("#push-rule-auto").checked = Boolean(rule.auto_apply);
+  q("#push-rule-notify").checked = Boolean(rule.notify_telegram);
+  q("#push-rule-save").textContent = "保存规则";
+  q("#push-rule-cancel").hidden = false;
+  q("#push-drawer-title").textContent = "编辑推送规则";
+  openDrawer("push");
+  q("#push-rule-name").focus();
 }
 
 function resetPushRuleForm() {
   state.editingPushRuleId = "";
   state.editingPushRule = null;
-  $("#push-rule-name").value = "";
-  $("#push-rule-target").value = "qbittorrent";
-  $("#push-rule-prefix").value = "";
-  $("#push-rule-sources").value = "";
-  $("#push-rule-priority").value = "100";
-  $("#push-rule-enabled").checked = true;
-  $("#push-rule-auto").checked = true;
-  $("#push-rule-notify").checked = false;
-  $("#push-rule-save").textContent = "创建规则";
-  $("#push-rule-cancel").hidden = true;
+  q("#push-rule-name").value = "";
+  q("#push-rule-target").value = "qbittorrent";
+  q("#push-rule-prefix").value = "";
+  q("#push-rule-sources").value = "";
+  q("#push-rule-priority").value = "100";
+  q("#push-rule-enabled").checked = true;
+  q("#push-rule-auto").checked = true;
+  q("#push-rule-notify").checked = false;
+  q("#push-rule-save").textContent = "创建规则";
+  q("#push-rule-cancel").hidden = true;
+  q("#push-drawer-title").textContent = "新建推送规则";
 }
 
 function csvValues(value) {
@@ -1825,41 +1998,44 @@ function csvValues(value) {
 
 function editArchiveRule(rule) {
   state.editingArchiveRuleId = rule.id;
-  $("#archive-rule-name").value = rule.name || "";
-  $("#archive-rule-watch").value = rule.watch_path || "";
-  $("#archive-rule-output").value = rule.output_path || "";
-  $("#archive-rule-min-age").value = rule.min_age_seconds ?? 120;
-  $("#archive-rule-delete").checked = Boolean(rule.delete_after_ok);
-  $("#archive-rule-enabled").checked = Boolean(rule.enabled);
-  $("#archive-rule-save").textContent = "保存规则";
-  $("#archive-rule-cancel").hidden = false;
-  $("#archive-rule-name").focus();
+  q("#archive-rule-name").value = rule.name || "";
+  q("#archive-rule-watch").value = rule.watch_path || "";
+  q("#archive-rule-output").value = rule.output_path || "";
+  q("#archive-rule-min-age").value = rule.min_age_seconds ?? 120;
+  q("#archive-rule-delete").checked = Boolean(rule.delete_after_ok);
+  q("#archive-rule-enabled").checked = Boolean(rule.enabled);
+  q("#archive-rule-save").textContent = "保存规则";
+  q("#archive-rule-cancel").hidden = false;
+  q("#archive-drawer-title").textContent = "编辑解压规则";
+  openDrawer("archive");
+  q("#archive-rule-name").focus();
 }
 
 function resetArchiveRuleForm() {
   state.editingArchiveRuleId = "";
-  $("#archive-rule-name").value = "";
-  $("#archive-rule-watch").value = "";
-  $("#archive-rule-output").value = "";
-  $("#archive-rule-min-age").value = "120";
-  $("#archive-rule-delete").checked = false;
-  $("#archive-rule-enabled").checked = true;
-  $("#archive-rule-save").textContent = "创建规则";
-  $("#archive-rule-cancel").hidden = true;
+  q("#archive-rule-name").value = "";
+  q("#archive-rule-watch").value = "";
+  q("#archive-rule-output").value = "";
+  q("#archive-rule-min-age").value = "120";
+  q("#archive-rule-delete").checked = false;
+  q("#archive-rule-enabled").checked = true;
+  q("#archive-rule-save").textContent = "创建规则";
+  q("#archive-rule-cancel").hidden = true;
+  q("#archive-drawer-title").textContent = "新建解压规则";
 }
 
 async function saveArchiveRuleFromForm(button) {
-  const watch = $("#archive-rule-watch").value.trim();
-  const output = $("#archive-rule-output").value.trim();
+  const watch = q("#archive-rule-watch").value.trim();
+  const output = q("#archive-rule-output").value.trim();
   if (!watch) throw new Error("请填写监控目录");
   if (!output) throw new Error("请填写输出目录");
   const item = {
-    name: $("#archive-rule-name").value.trim() || watch.split("/").filter(Boolean).pop() || "archive",
+    name: q("#archive-rule-name").value.trim() || watch.split("/").filter(Boolean).pop() || "archive",
     watch_path: watch,
     output_path: output,
-    enabled: $("#archive-rule-enabled").checked,
-    min_age_seconds: Number($("#archive-rule-min-age").value) || 0,
-    delete_after_ok: $("#archive-rule-delete").checked,
+    enabled: q("#archive-rule-enabled").checked,
+    min_age_seconds: Number(q("#archive-rule-min-age").value) || 0,
+    delete_after_ok: q("#archive-rule-delete").checked,
   };
   const editing = state.editingArchiveRuleId;
   const path = editing ? `/api/archive/rules/${encodeURIComponent(editing)}` : "/api/archive/rules";
@@ -1867,15 +2043,16 @@ async function saveArchiveRuleFromForm(button) {
   await withBusy(button, async () => {
     await api(path, { method, body: item });
     resetArchiveRuleForm();
+    closeDrawer("archive");
     toast(editing ? "解压规则已更新" : "解压规则已创建");
-    await loadAutomation();
+    await loadArchiveRules();
   });
 }
 
 async function savePushRuleFromForm(button) {
-  const name = $("#push-rule-name").value.trim();
-  const prefixes = csvValues($("#push-rule-prefix").value);
-  const sources = csvValues($("#push-rule-sources").value);
+  const name = q("#push-rule-name").value.trim();
+  const prefixes = csvValues(q("#push-rule-prefix").value);
+  const sources = csvValues(q("#push-rule-sources").value);
   if (!name) throw new Error("请填写规则名称");
   if (!prefixes.length && !sources.length) throw new Error("至少填写一个番号前缀或来源");
   // Start from the preserved conditions (min_size, max_size, title_regex, …)
@@ -1888,13 +2065,13 @@ async function savePushRuleFromForm(button) {
   else delete conditions.sources;
   const item = {
     name,
-    enabled: $("#push-rule-enabled").checked,
-    priority: Number($("#push-rule-priority").value) || 100,
+    enabled: q("#push-rule-enabled").checked,
+    priority: Number(q("#push-rule-priority").value) || 100,
     conditions,
-    target: $("#push-rule-target").value,
+    target: q("#push-rule-target").value,
     save_path: state.editingPushRuleId ? (state.editingPushRule?.save_path || "") : "",
-    auto_apply: $("#push-rule-auto").checked,
-    notify_telegram: $("#push-rule-notify").checked,
+    auto_apply: q("#push-rule-auto").checked,
+    notify_telegram: q("#push-rule-notify").checked,
   };
   if (!item.save_path) delete item.save_path;
   const editing = state.editingPushRuleId;
@@ -1903,54 +2080,95 @@ async function savePushRuleFromForm(button) {
   await withBusy(button, async () => {
     await api(path, { method, body: item });
     resetPushRuleForm();
+    closeDrawer("push");
     toast(editing ? "推送规则已更新" : "推送规则已创建");
-    await loadAutomation();
+    await loadPushRules();
   });
 }
 
 async function uploadMomo(button) {
-  const file = $("#momo-file").files?.[0];
+  const file = q("#momo-file").files?.[0];
   if (!file) throw new Error("请选择 MOMO CSV 文件");
   const data = new FormData();
   data.append("file", file);
-  if ($("#momo-dry-run").checked) data.append("dry_run", "1");
-  $("#momo-upload-status").textContent = "正在上传，大文件可能需要几十秒…";
+  if (q("#momo-dry-run").checked) data.append("dry_run", "1");
+  q("#momo-upload-status").textContent = "正在上传，大文件可能需要几十秒…";
   let result;
   try {
     result = await apiForm("/api/imports/upload", data);
   } catch (error) {
-    // Without this the status line stays on "正在上传…" forever.
-    $("#momo-upload-status").textContent = `上传失败：${error.message}`;
+    q("#momo-upload-status").textContent = `上传失败：${error.message}`;
     throw error;
   }
-  $("#momo-upload-status").textContent = "导入任务已启动，可在任务中心查看进度。";
+  q("#momo-upload-status").textContent = "导入任务已启动，可在顶栏任务胶囊查看进度。";
   toast("MOMO 导入已启动");
-  await navigate("tasks");
+  await refreshTasks();
+  await loadImports();
   highlightTask(result.operation?.id);
 }
 
+async function loadImports() {
+  const container = q("#import-list");
+  if (!container) return;
+  showLoading(container, "正在读取导入记录…");
+  try {
+    const data = await api("/api/imports?limit=12");
+    renderImports(data.imports || []);
+  } catch (error) {
+    clear(container);
+    container.className = "compact-list";
+    container.append(emptyState(error.message));
+  }
+}
+
+function renderImports(items) {
+  const container = q("#import-list");
+  clear(container);
+  container.className = "compact-list";
+  if (!items.length) {
+    container.append(emptyState("还没有导入记录。"));
+    return;
+  }
+  for (const job of items) {
+    const stats = job.stats || {};
+    container.append(el(
+      "div",
+      { className: "compact-item" },
+      el("span", { className: `status-badge ${job.status === "completed" ? "succeeded" : job.status === "failed" ? "failed" : "running"}`, text: job.status }),
+      el("span", {},
+        el("b", { text: job.file_name || job.id }),
+        el("small", { text: `行 ${Number(stats.rows_total || 0).toLocaleString("zh-CN")} · 资源新增 ${Number(stats.resources_created || 0).toLocaleString("zh-CN")} · 跳过 ${Number(stats.resources_skipped || 0).toLocaleString("zh-CN")}` }),
+      ),
+      el("small", { text: formatTime(job.finished_at || job.started_at) }),
+    ));
+  }
+}
+
 async function createSubscription(button) {
-  const name = $("#subscription-name").value.trim();
+  const name = q("#subscription-name").value.trim();
   if (!name) throw new Error("请填写订阅名称");
-  const prefixes = $("#subscription-prefix").value.split(",").map((item) => item.trim()).filter(Boolean);
+  const prefixes = csvValues(q("#subscription-prefix").value);
   const item = {
     name,
     enabled: true,
-    kind: $("#subscription-kind").value,
-    query: $("#subscription-query").value.trim(),
+    kind: q("#subscription-kind").value,
+    query: q("#subscription-query").value.trim(),
     conditions: prefixes.length ? { code_prefixes: prefixes } : {},
     interval_minutes: 60,
     initial_mode: "watch",
     max_pages: 1,
-    auto_push: $("#subscription-auto-push").checked,
-    notify_telegram: $("#subscription-auto-push").checked,
+    auto_push: q("#subscription-auto-push").checked,
+    notify_telegram: q("#subscription-auto-push").checked,
   };
-  await api("/api/subscriptions", { method: "POST", body: item });
-  toast("订阅已创建");
-  $("#subscription-name").value = "";
-  $("#subscription-query").value = "";
-  $("#subscription-prefix").value = "";
-  await loadAutomation();
+  await withBusy(button, async () => {
+    await api("/api/subscriptions", { method: "POST", body: item });
+    toast("订阅已创建");
+    q("#subscription-name").value = "";
+    q("#subscription-query").value = "";
+    q("#subscription-prefix").value = "";
+    closeDrawer("subscription");
+    await loadSubscriptions();
+  });
 }
 
 function renderTaskList(container, tasks, compact) {
@@ -1962,11 +2180,8 @@ function renderTaskList(container, tasks, compact) {
     return;
   }
   for (const task of tasks) {
-    if (compact) {
-      container.append(createCompactTask(task));
-    } else {
-      container.append(createTaskCard(task));
-    }
+    if (compact) container.append(createCompactTask(task));
+    else container.append(createTaskCard(task));
   }
 }
 
@@ -1994,59 +2209,55 @@ function createTaskCard(task) {
   const warningCount = Array.isArray(task.result?.warnings) ? task.result.warnings.length : 0;
   const copy = el(
     "div",
-    {},
+    { className: "task-card-copy" },
     el("span", { className: `status-badge ${task.state}`, text: taskStateLabels[task.state] || task.state }),
     el("h3", { text: task.label }),
     el("p", {
       text: `${task.message || ""}${task.state === "running" ? ` ${task.progress || 0}%` : ""}${warningCount ? ` · ${warningCount} 条详情未补全` : ""}`,
     }),
   );
-  if (task.state === "running") {
-    copy.append(progressBar(task.progress, "task-progress"));
-  }
+  if (task.state === "running") copy.append(progressBar(task.progress, "progress-bar task-progress"));
   if (task.error) copy.append(el("p", { className: "notice is-warn", text: taskErrorMessage(task.error, task.kind) }));
   const actions = el("div", { className: "task-actions" }, el("span", { className: "fine-print", text: formatTime(task.started_at) }));
   if (task.state === "running") {
-    const cancel = el("button", { className: "button danger", type: "button", text: "取消" });
+    const cancel = el("button", { className: "button danger small-button", type: "button", text: "取消" });
     cancel.addEventListener("click", () => withBusy(cancel, async () => {
       await api(`/api/tasks/${encodeURIComponent(task.id)}/cancel`, { method: "POST", body: {} });
       toast("已请求取消任务");
-      if (state.view === "tasks") await loadTasks();
-    }));
+      await refreshTasks();
+      if (state.view === "downloads" && state.downloadTab === "tasks") await loadTasks();
+    }).catch(reportError));
     actions.append(cancel);
   }
   card.append(copy, actions);
   return card;
 }
 
-async function loadCollect() {
+async function loadPool() {
   const settings = state.settings || {};
   const ready = Boolean(settings.integrated_sources_ready);
-  $("#sehuatang-status").textContent = ready
-    ? "Cookie 已配置，等待开始采集。"
-    : "尚未配置 Cookie，请先到设置页完成。";
-  const hint = $("#collect-config-hint");
-  hint.className = ready ? "notice" : "notice is-warn";
-  hint.textContent = ready
-    ? "采集为后台任务。完成后，帖子与资源会直接出现在上方“采集结果”区，也可以继续按番号搜索。"
-    : "缺少 SeHuaTang Cookie。打开“设置”填写 Cookie 后再回来采集。";
-  const container = $("#collect-tasks");
-  showLoading(container, "正在读取采集任务…");
+  const status = q("#sehuatang-status");
+  if (status) status.textContent = ready ? "Cookie 已配置，等待开始采集。" : "尚未配置 Cookie，请先到设置页完成。";
+  await Promise.all([loadCollectionResults(), loadCollectTasks(), loadImports()]);
   loadSehuatangForums().catch(reportError);
-  loadCollectionResults();
+}
+
+async function loadCollectTasks() {
+  const container = q("#collect-tasks");
+  if (!container) return;
+  showLoading(container, "正在读取采集任务…");
   try {
     const data = await api("/api/tasks?limit=40");
     const tasks = (data.tasks || []).filter((task) => task.kind === "sehuatang_sync");
     renderTaskList(container, tasks, true);
-    state.collectRunning = tasks.filter((task) => task.state === "running").length;
   } catch (error) {
     renderTaskList(container, [], true);
-    state.collectRunning = 0;
   }
 }
 
 async function loadSehuatangForums() {
-  const select = $("#sehuatang-forum");
+  const select = q("#sehuatang-forum");
+  if (!select) return;
   const data = await api("/api/sehuatang/forums");
   const forums = Array.isArray(data.forums) ? data.forums : [];
   state.forums = forums;
@@ -2060,9 +2271,7 @@ async function loadSehuatangForums() {
   }
   for (const [group, entries] of groups) {
     const optgroup = el("optgroup", { label: group });
-    for (const forum of entries) {
-      optgroup.append(el("option", { value: forum.id, text: forum.name }));
-    }
+    for (const forum of entries) optgroup.append(el("option", { value: forum.id, text: forum.name }));
     select.append(optgroup);
   }
   select.value = Array.from(select.options).some((option) => option.value === previous)
@@ -2072,15 +2281,16 @@ async function loadSehuatangForums() {
 }
 
 function selectedSehuatangForum() {
-  const forumId = $("#sehuatang-forum").value;
+  const forumId = q("#sehuatang-forum")?.value || "";
   return (state.forums || []).find((forum) => forum.id === forumId) || null;
 }
 
 function updateSehuatangThreadTypes() {
   const forum = selectedSehuatangForum();
-  const wrap = $("#sehuatang-thread-type-wrap");
-  const select = $("#sehuatang-thread-type");
-  const note = $("#sehuatang-forum-note");
+  const wrap = q("#sehuatang-thread-type-wrap");
+  const select = q("#sehuatang-thread-type");
+  const note = q("#sehuatang-forum-note");
+  if (!select || !wrap || !note) return;
   const types = Array.isArray(forum?.thread_types) ? forum.thread_types : [];
   clear(select);
   wrap.hidden = !types.length;
@@ -2111,19 +2321,18 @@ async function syncSehuatang(pages, forumId, typeId, button) {
       },
     });
     toast("SeHuaTang 采集任务已启动");
-    if (state.view !== "collect") await navigate("collect");
-    loadCollect();
+    const status = q("#sehuatang-status");
+    if (status) status.textContent = "采集任务已启动，可在顶栏任务胶囊查看进度。";
+    await refreshTasks();
     highlightTask(task.id);
   });
 }
 
 function highlightTask(id) {
+  if (!id) return;
   window.setTimeout(() => {
-    const target = $(`.task-card[data-task-id="${CSS.escape(id)}"]`);
-    if (target) {
-      target.scrollIntoView({ behavior: "smooth", block: "center" });
-      target.style.outline = "3px solid rgb(30 107 85 / 22%)";
-    }
+    const target = q(`.task-card[data-task-id="${CSS.escape(id)}"]`);
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
   }, 250);
 }
 
@@ -2132,35 +2341,44 @@ async function loadSettings() {
   state.csrf = data.csrf_token || state.csrf;
   state.settings = data.settings;
   fillSettings(data.settings);
+  syncSettingsTabs();
+  if (state.settingsTab === "network") await loadProxySettings();
+}
+
+function syncSettingsTabs() {
+  for (const button of qAll("#settings-tabs [data-settings-tab]")) {
+    button.classList.toggle("is-active", button.dataset.settingsTab === state.settingsTab);
+  }
+  for (const panel of qAll(".settings-panel")) panel.hidden = panel.id !== `settings-panel-${state.settingsTab}`;
 }
 
 function fillSettings(settings) {
   if (!settings) return;
-  $("#setting-avfan-url").value = settings.avfan_base_url || "";
-  $("#setting-avfan-cookie").value = "";
-  $("#setting-auto-sync").checked = Boolean(settings.auto_sync);
-  $("#setting-sync-interval").value = settings.sync_interval_minutes || 30;
-  $("#setting-sehuatang-url").value = settings.sehuatang_base_url || "";
-  $("#setting-sehuatang-cookie").value = "";
-  $("#setting-qb-url").value = settings.qbittorrent_url || "";
-  $("#setting-qb-user").value = settings.qbittorrent_user || "";
-  $("#setting-qb-pass").value = "";
-  $("#setting-qb-save").value = settings.qbittorrent_save_dir || "";
-  $("#setting-cd2-url").value = settings.cd2_url || "";
-  $("#setting-cd2-auth").value = settings.cd2_auth_mode || "token";
-  $("#setting-cd2-user").value = settings.cd2_username || "";
-  $("#setting-cd2-pass").value = "";
-  $("#setting-cd2-token").value = "";
-  $("#setting-cd2-save").value = settings.cd2_save_dir || "";
+  q("#setting-avfan-url").value = settings.avfan_base_url || "";
+  q("#setting-avfan-cookie").value = "";
+  q("#setting-auto-sync").checked = Boolean(settings.auto_sync);
+  q("#setting-sync-interval").value = settings.sync_interval_minutes || 30;
+  q("#setting-sehuatang-url").value = settings.sehuatang_base_url || "";
+  q("#setting-sehuatang-cookie").value = "";
+  q("#setting-qb-url").value = settings.qbittorrent_url || "";
+  q("#setting-qb-user").value = settings.qbittorrent_user || "";
+  q("#setting-qb-pass").value = "";
+  q("#setting-qb-save").value = settings.qbittorrent_save_dir || "";
+  q("#setting-cd2-url").value = settings.cd2_url || "";
+  q("#setting-cd2-auth").value = settings.cd2_auth_mode === "password" ? "password" : "token";
+  q("#setting-cd2-user").value = settings.cd2_username || "";
+  q("#setting-cd2-pass").value = "";
+  q("#setting-cd2-token").value = "";
+  q("#setting-cd2-save").value = settings.cd2_save_dir || "";
   syncCD2AuthFields();
-  setSecretState($("#avfan-secret-state"), settings.avfan_cookie_present, "登录态");
-  setSecretState($("#sehuatang-secret-state"), settings.sehuatang_cookie_present, "Cookie");
-  setSecretState($("#qb-secret-state"), settings.qbittorrent_password_present, "密码");
-  const cd2SecretLabel = settings.cd2_auth_mode === "password" ? "密码" : "Token";
-  const cd2SecretPresent = settings.cd2_auth_mode === "password"
+  setSecretState(q("#avfan-secret-state"), settings.avfan_cookie_present, "登录态");
+  setSecretState(q("#sehuatang-secret-state"), settings.sehuatang_cookie_present, "Cookie");
+  setSecretState(q("#qb-secret-state"), settings.qbittorrent_password_present, "密码");
+  const cd2Mode = settings.cd2_auth_mode === "password" ? "password" : "token";
+  const cd2Present = cd2Mode === "password"
     ? Boolean(settings.cd2_password_present)
     : Boolean(settings.cd2_token_present);
-  setSecretState($("#cd2-secret-state"), cd2SecretPresent, cd2SecretLabel);
+  setSecretState(q("#cd2-secret-state"), cd2Present, cd2Mode === "password" ? "密码" : "Token");
   if (settings.load_warning) toast(settings.load_warning, true);
 }
 
@@ -2172,35 +2390,35 @@ function setSecretState(node, present, label) {
 
 function collectSettings() {
   const update = {
-    avfan_base_url: $("#setting-avfan-url").value.trim(),
-    sehuatang_base_url: $("#setting-sehuatang-url").value.trim(),
-    qbittorrent_url: $("#setting-qb-url").value.trim(),
-    qbittorrent_user: $("#setting-qb-user").value.trim(),
-    qbittorrent_save_dir: $("#setting-qb-save").value.trim(),
-    cd2_url: $("#setting-cd2-url").value.trim(),
-    cd2_auth_mode: $("#setting-cd2-auth").value,
-    cd2_save_dir: $("#setting-cd2-save").value.trim(),
-    auto_sync: $("#setting-auto-sync").checked,
-    sync_interval_minutes: Number($("#setting-sync-interval").value) || 30,
+    avfan_base_url: q("#setting-avfan-url").value.trim(),
+    sehuatang_base_url: q("#setting-sehuatang-url").value.trim(),
+    qbittorrent_url: q("#setting-qb-url").value.trim(),
+    qbittorrent_user: q("#setting-qb-user").value.trim(),
+    qbittorrent_save_dir: q("#setting-qb-save").value.trim(),
+    cd2_url: q("#setting-cd2-url").value.trim(),
+    cd2_auth_mode: q("#setting-cd2-auth").value,
+    cd2_save_dir: q("#setting-cd2-save").value.trim(),
+    auto_sync: q("#setting-auto-sync").checked,
+    sync_interval_minutes: Number(q("#setting-sync-interval").value) || 30,
   };
-  const cookie = $("#setting-sehuatang-cookie").value.trim();
-  const qbPassword = $("#setting-qb-pass").value;
+  const cookie = q("#setting-sehuatang-cookie").value.trim();
+  const qbPassword = q("#setting-qb-pass").value;
   if (cookie) update.sehuatang_cookie = cookie;
   if (qbPassword) update.qbittorrent_password = qbPassword;
-  const cd2User = $("#setting-cd2-user").value.trim();
+  const cd2User = q("#setting-cd2-user").value.trim();
   if (cd2User) update.cd2_username = cd2User;
-  const cd2Password = $("#setting-cd2-pass").value;
+  const cd2Password = q("#setting-cd2-pass").value;
   if (cd2Password) update.cd2_password = cd2Password;
-  const cd2Token = $("#setting-cd2-token").value.trim();
+  const cd2Token = q("#setting-cd2-token").value.trim();
   if (cd2Token) update.cd2_token = cd2Token;
   return update;
 }
 
 function syncCD2AuthFields() {
-  const passwordMode = $("#setting-cd2-auth").value === "password";
-  const passwordFields = $("#cd2-password-fields");
+  const passwordMode = q("#setting-cd2-auth").value === "password";
+  const passwordFields = q("#cd2-password-fields");
   if (passwordFields) passwordFields.hidden = !passwordMode;
-  const tokenField = $("#cd2-token-field");
+  const tokenField = q("#cd2-token-field");
   if (tokenField) tokenField.hidden = passwordMode;
 }
 
@@ -2221,7 +2439,7 @@ async function saveSettings(silent = false, button = null) {
 
 async function loginAVFan(button) {
   await withBusy(button, async () => {
-    const cookie = $("#setting-avfan-cookie").value.trim();
+    const cookie = q("#setting-avfan-cookie").value.trim();
     if (!cookie) throw new Error("请先粘贴 AVFan 登录 Cookie");
     const data = await api("/api/settings/integrations/avfan/login", {
       method: "POST",
@@ -2245,139 +2463,473 @@ async function testIntegration(target, button) {
   });
 }
 
+async function loadProxySettings() {
+  const notice = q("#proxy-notice");
+  if (!notice) return;
+  notice.className = "notice";
+  notice.textContent = "正在读取网络代理配置…";
+  try {
+    const data = await api("/api/settings/proxy");
+    state.proxy = data;
+    fillProxySettings(data);
+  } catch (error) {
+    notice.className = "notice is-error";
+    notice.textContent = error.message;
+  }
+}
+
+function fillProxySettings(data) {
+  state.proxy = data;
+  state.csrf = data.csrf_token || state.csrf;
+  const locked = Boolean(data.locked);
+  q("#proxy-enabled").checked = Boolean(data.enabled);
+  q("#proxy-url").value = data.url || "";
+  q("#proxy-no-proxy").value = (data.no_proxy || []).join("\n");
+  q("#proxy-connect-timeout").value = data.connect_timeout || "";
+  q("#proxy-request-timeout").value = data.request_timeout || "";
+  const discovered = Object.keys(data.sources || {});
+  const ordered = ["avfan", "sehuatang", "agaghhh", "qbittorrent", "clouddrive2"];
+  state.proxySourceIds = ordered.filter((id) => discovered.includes(id));
+  for (const id of discovered) if (!state.proxySourceIds.includes(id)) state.proxySourceIds.push(id);
+  for (const node of qAll("#proxy-form input, #proxy-form textarea, #proxy-form select, #proxy-form button")) {
+    if (node.id !== "proxy-test") node.disabled = locked;
+  }
+  const root = q("#proxy-sources");
+  clear(root);
+  for (const id of state.proxySourceIds) root.append(proxySourceCard(id, data.sources?.[id], locked));
+  if (locked) {
+    q("#proxy-save").disabled = true;
+    q("#proxy-reset").disabled = true;
+    q("#proxy-notice").className = "notice is-warn";
+    q("#proxy-notice").textContent = "代理配置已被 MGB_PROXY_LOCK 锁定，当前为只读模式。";
+  } else {
+    const origin = data.config_source || "default";
+    const warning = data.load_warning ? " 已保存的运行时配置无效，当前使用引导值。" : "";
+    q("#proxy-notice").className = data.load_warning ? "notice is-error" : "notice";
+    q("#proxy-notice").textContent = `当前配置来源：${origin}。${warning}`;
+  }
+}
+
+function proxySourceCard(id, value, locked) {
+  const card = el("div", { className: "proxy-source-card" });
+  const head = el("div", { className: "proxy-source-head" }, el("b", { text: proxySourceLabels[id] || id }));
+  if (value?.credential_present) head.append(el("span", { className: "credential-badge", text: "已保存凭据" }));
+  card.append(head);
+  const mode = el("select", { attrs: { "aria-label": `${id} 路由模式` } });
+  for (const optionValue of ["inherit", "direct", "custom"]) {
+    mode.append(el("option", { value: optionValue, text: optionValue }));
+  }
+  mode.value = value?.mode || (id === "qbittorrent" || id === "clouddrive2" ? "direct" : "inherit");
+  mode.disabled = locked;
+  const url = el("input", { type: "url", value: value?.url || "", placeholder: "仅 custom 模式使用", autocomplete: "off" });
+  url.spellcheck = false;
+  const sync = () => {
+    const custom = mode.value === "custom";
+    url.disabled = locked || !custom;
+    url.required = custom;
+  };
+  mode.addEventListener("change", sync);
+  card.append(el("label", {}, "模式", mode), el("label", {}, "自定义 URL", url));
+  sync();
+  return card;
+}
+
+function proxyPayload() {
+  const sources = {};
+  for (const id of state.proxySourceIds) {
+    const card = q(`#proxy-sources .proxy-source-card:nth-child(${state.proxySourceIds.indexOf(id) + 1})`);
+    if (!card) continue;
+    sources[id] = {
+      mode: card.querySelector("select").value,
+      url: card.querySelector('input[type="url"]').value.trim(),
+    };
+  }
+  return {
+    enabled: q("#proxy-enabled").checked,
+    url: q("#proxy-url").value.trim(),
+    no_proxy: q("#proxy-no-proxy").value.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean),
+    connect_timeout: q("#proxy-connect-timeout").value.trim(),
+    request_timeout: q("#proxy-request-timeout").value.trim(),
+    sources,
+    test_before_apply: q("#proxy-test-before").checked,
+  };
+}
+
+async function saveProxy(button) {
+  await withBusy(button, async () => {
+    const data = await api("/api/settings/proxy", { method: "PUT", body: proxyPayload() });
+    fillProxySettings(data);
+    q("#proxy-notice").className = "notice is-ok";
+    q("#proxy-notice").textContent = `配置已应用，版本 r${data.revision}，无需重启服务。`;
+    toast("网络代理设置已保存");
+  });
+}
+
+async function testProxy(button) {
+  await withBusy(button, async () => {
+    const result = await api("/api/settings/proxy/test", { method: "POST", body: proxyPayload() });
+    q("#proxy-notice").className = "notice is-ok";
+    q("#proxy-notice").textContent = `代理探测成功，耗时 ${result.latency_ms} ms；设置尚未修改。`;
+    toast("代理连接正常");
+  });
+}
+
+async function resetProxy(button) {
+  if (!window.confirm("删除数据库中的代理覆盖并恢复引导配置？")) return;
+  await withBusy(button, async () => {
+    const data = await api("/api/settings/proxy/reset", { method: "POST", body: {} });
+    fillProxySettings(data);
+    q("#proxy-notice").className = "notice is-ok";
+    q("#proxy-notice").textContent = "已移除运行时覆盖，恢复引导配置。";
+    toast("已恢复引导配置");
+  });
+}
+
+function initTheme() {
+  const manager = window.__secarTheme;
+  if (!manager) return;
+  const mode = manager.getMode();
+  state.themeMode = mode;
+  for (const button of qAll("#theme-choices [data-theme-mode]")) {
+    button.classList.toggle("is-active", button.dataset.themeMode === mode);
+  }
+}
+
+function toggleTheme() {
+  const manager = window.__secarTheme;
+  if (!manager) return;
+  manager.toggle();
+  state.themeMode = manager.getMode();
+  initTheme();
+}
+
+async function refreshTasks() {
+  try {
+    const data = await api("/api/tasks?limit=30");
+    state.tasks = data.tasks || [];
+    renderTaskPill();
+  } catch {
+    /* transient task polling failures should not interrupt browsing */
+  }
+}
+
+function renderTaskPill() {
+  const pill = q("#task-pill");
+  const label = q("#task-pill-text");
+  if (!pill || !label) return;
+  const running = state.tasks.filter((task) => task.state === "running");
+  if (!running.length) {
+    pill.className = "task-pill is-idle";
+    label.textContent = "任务";
+    pill.title = "没有运行中的后台任务";
+    q("#task-popover-list").replaceChildren(emptyState("当前没有运行中的任务。"));
+    return;
+  }
+  const progress = Math.round(running.reduce((sum, task) => sum + Number(task.progress || 0), 0) / running.length);
+  const first = running[0];
+  pill.className = "task-pill is-running";
+  label.textContent = running.length === 1 ? `${shortTaskName(first.label)} ${progress}%` : `${running.length} 个任务 ${progress}%`;
+  pill.title = running.map((task) => `${task.label} ${task.progress || 0}%`).join("\n");
+  renderPopoverTasks(running);
+}
+
+function shortTaskName(label) {
+  const text = String(label || "后台任务");
+  if (text.includes("榜单")) return "同步中";
+  if (text.includes("采集") || text.includes("Search") || text.includes("search")) return "采集中";
+  if (text.includes("导入") || text.includes("Import")) return "导入中";
+  if (text.includes("Emby")) return "Emby";
+  if (text.includes("解压") || text.includes("Archive")) return "解压中";
+  return "任务";
+}
+
+function renderPopoverTasks(tasks) {
+  const list = q("#task-popover-list");
+  clear(list);
+  list.className = "compact-list";
+  for (const task of tasks) {
+    const cancel = el("button", { className: "text-button danger-text", type: "button", text: "取消" });
+    cancel.addEventListener("click", (event) => {
+      event.stopPropagation();
+      withBusy(cancel, async () => {
+        await api(`/api/tasks/${encodeURIComponent(task.id)}/cancel`, { method: "POST", body: {} });
+        toast("已请求取消任务");
+        await refreshTasks();
+      }).catch(reportError);
+    });
+    list.append(el(
+      "div",
+      { className: "popover-task" },
+      el("div", { className: "popover-task-copy" },
+        el("b", { text: task.label }),
+        el("small", { text: `${task.message || ""} ${task.progress || 0}%` })),
+      cancel,
+      progressBar(task.progress, "progress-bar"),
+    ));
+  }
+}
+
+async function pollRunningTasks() {
+  if (state.taskPollBusy) return;
+  state.taskPollBusy = true;
+  try {
+    const data = await api("/api/tasks?limit=30");
+    state.tasks = data.tasks || [];
+    renderTaskPill();
+    const running = state.tasks.filter((task) => task.state === "running");
+    const runningKinds = new Set(running.map((task) => task.kind));
+    const finishedKinds = [...state.lastRunningKinds].filter((kind) => !runningKinds.has(kind));
+    if (finishedKinds.some((kind) => String(kind).startsWith("sehuatang")) && ["pool", "home"].includes(state.view)) {
+      await loadCollectionResults();
+      if (state.view === "home" && state.homeSegment === "latest") await renderHomeContent();
+    }
+    if (state.view === "downloads" && state.downloadTab === "tasks" && running.length) {
+      renderTaskList(q("#task-list"), state.tasks, false);
+    }
+    if (state.view === "home" && state.lastRunning > 0 && running.length === 0) await loadDashboard();
+    state.lastRunning = running.length;
+    state.lastRunningKinds = runningKinds;
+  } catch {
+    /* keep the current view on transient poll failures */
+  } finally {
+    state.taskPollBusy = false;
+  }
+}
+
+function openDrawer(name) {
+  for (const drawer of qAll(".side-drawer")) if (!drawer.hidden) drawer.hidden = true;
+  const drawer = q(`#${name}-drawer`);
+  const backdrop = q("#operation-drawer-backdrop");
+  if (!drawer || !backdrop) return;
+  drawer.hidden = false;
+  backdrop.hidden = false;
+  document.body.classList.add("is-locked");
+  drawer.scrollTop = 0;
+  if (name === "collect") loadSehuatangForums().catch(reportError);
+  if (name === "import") loadImports().catch(reportError);
+}
+
+function closeDrawer(name) {
+  const drawer = q(`#${name}-drawer`);
+  if (drawer) drawer.hidden = true;
+  if (qAll(".side-drawer").every((node) => node.hidden)) {
+    const backdrop = q("#operation-drawer-backdrop");
+    if (backdrop) backdrop.hidden = true;
+  }
+  syncBodyLock();
+}
+
+function closeAllDrawers() {
+  for (const drawer of qAll(".side-drawer")) drawer.hidden = true;
+  const backdrop = q("#operation-drawer-backdrop");
+  if (backdrop) backdrop.hidden = true;
+  syncBodyLock();
+}
+
+function syncBodyLock() {
+  const open = !q("#movie-dialog").hidden ||
+    !q("#collection-drawer").hidden ||
+    !q("#collection-drawer-backdrop").hidden ||
+    qAll(".side-drawer").some((node) => !node.hidden);
+  document.body.classList.toggle("is-locked", open);
+}
+
+function normalizeView(view) {
+  return aliases[view] || view || "home";
+}
+
 const loaders = {
-  dashboard: loadDashboard,
-  rankings: loadRankings,
-  search: loadSearch,
-  collect: loadCollect,
-  deliveries: loadDeliveries,
-  automation: loadAutomation,
-  tasks: loadTasks,
+  home: loadDashboard,
+  discover: loadDiscover,
+  pool: loadPool,
+  downloads: loadDownloads,
+  rules: loadRules,
   settings: loadSettings,
 };
 
-async function navigate(view, updateHash = true) {
-  if (!loaders[view]) view = "dashboard";
-  state.view = view;
-  for (const tab of $all(".tab")) tab.classList.toggle("is-active", tab.dataset.view === view);
-  for (const section of $all(".view")) section.classList.toggle("is-active", section.id === `view-${view}`);
-  if (updateHash) history.replaceState(null, "", `#${view}`);
-  const titles = {
-    dashboard: "总览",
-    rankings: "AVFan 榜单",
-    search: "搜索",
-    collect: "SeHuaTang 采集",
-    deliveries: "投递记录",
-    automation: "自动化",
-    tasks: "任务中心",
-    settings: "设置",
-  };
-  document.title = `${titles[view]} · SECAR`;
+async function navigate(view, options = {}) {
+  const target = normalizeView(view);
+  if (!loaders[target]) return navigate("home", options);
+  if (options.ruleTab) state.ruleTab = options.ruleTab;
+  if (options.settingsTab) state.settingsTab = options.settingsTab;
+  if (options.downloadTab) state.downloadTab = options.downloadTab;
+  if (options.discoverKind) state.discoverKind = options.discoverKind;
+  state.view = target;
+  for (const tab of qAll(".module-link")) tab.classList.toggle("is-active", tab.dataset.view === target);
+  const settingsButton = q('.topbar-actions [data-view="settings"]');
+  if (settingsButton) settingsButton.classList.toggle("is-active", target === "settings");
+  for (const section of qAll(".view")) section.classList.toggle("is-active", section.id === `view-${target}`);
+  if (options.updateHash !== false) {
+    const hash = target === "home" ? "home" : target;
+    history.replaceState(null, "", `#${hash}`);
+  }
+  document.title = `${viewTitles[target]} · SECAR`;
   try {
-    await loaders[view]();
+    await loaders[target]();
   } catch (error) {
     toast(error.message, true);
   }
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (options.scroll !== false) window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function bindEvents() {
-  for (const tab of $all(".tab")) {
-    tab.addEventListener("click", () => navigate(tab.dataset.view));
-  }
   document.addEventListener("click", (event) => {
-    const go = event.target.closest("[data-go]");
-    if (go) navigate(go.dataset.go);
+    const viewButton = event.target.closest("[data-view]");
+    if (viewButton) {
+      const options = {};
+      if (viewButton.dataset.ruleTab) options.ruleTab = viewButton.dataset.ruleTab;
+      if (viewButton.dataset.settingsTab) options.settingsTab = viewButton.dataset.settingsTab;
+      if (viewButton.dataset.downloadTab) options.downloadTab = viewButton.dataset.downloadTab;
+      if (viewButton.dataset.discoverMode) {
+        state.searchMode = viewButton.dataset.discoverMode;
+        state.discoverKind = viewButton.dataset.discoverMode === "local" ? "local" : "search";
+        if (viewButton.dataset.discoverMode === "local") q("#search-input").value = "";
+      }
+      q("#task-popover").hidden = true;
+      q("#task-pill").setAttribute("aria-expanded", "false");
+      navigate(viewButton.dataset.view, options);
+    }
+    if (!event.target.closest("#task-pill") && !event.target.closest("#task-popover")) {
+      q("#task-popover").hidden = true;
+      q("#task-pill").setAttribute("aria-expanded", "false");
+    }
   });
-  $("#global-refresh").addEventListener("click", async () => {
+
+  q("#theme-toggle").addEventListener("click", toggleTheme);
+  q("#health-pill").addEventListener("click", async () => {
     await checkHealth();
     try {
       await loaders[state.view]();
-      toast("当前页面已刷新");
+      toast("服务状态与当前视图已刷新");
     } catch (error) {
       toast(error.message, true);
     }
   });
-  $("#quick-sync").addEventListener("click", () => syncRanking("all", 1, true, $("#quick-sync")));
-  $("#quick-sehuatang").addEventListener("click", () => {
-    if (!state.settings?.integrated_sources_ready) return navigate("settings");
-    syncSehuatang(1, localStorage.getItem("sehuatang.forum_id") || "", $("#quick-sehuatang"));
+  q("#task-pill").addEventListener("click", () => {
+    const popover = q("#task-popover");
+    popover.hidden = !popover.hidden;
+    q("#task-pill").setAttribute("aria-expanded", String(!popover.hidden));
   });
-  $("#momo-upload-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    withBusy($("#momo-upload"), () => uploadMomo()).catch(reportError);
+  q("#onboarding-dismiss").addEventListener("click", () => {
+    localStorage.setItem("secar.onboarding.dismissed", "1");
+    q("#onboarding-banner").hidden = true;
   });
-  $("#subscription-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    withBusy($("#subscription-create"), () => createSubscription()).catch(reportError);
-  });
-  $("#push-rule-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    savePushRuleFromForm($("#push-rule-save")).catch(reportError);
-  });
-  $("#push-rule-cancel").addEventListener("click", resetPushRuleForm);
-  $("#archive-rule-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    saveArchiveRuleFromForm($("#archive-rule-save")).catch(reportError);
-  });
-  $("#archive-rule-cancel").addEventListener("click", resetArchiveRuleForm);
-  $("#archive-run").addEventListener("click", () => withBusy($("#archive-run"), async () => {
-    const task = await api("/api/archive/extract", { method: "POST", body: {} });
-    toast("解压任务已启动");
-    await navigate("tasks");
-    highlightTask(task.id);
-  }));
-  $("#emby-sync").addEventListener("click", () => withBusy($("#emby-sync"), async () => {
-    const task = await api("/api/emby/sync", { method: "POST", body: {} });
-    toast("Emby 同步已启动");
-    await navigate("tasks");
-    highlightTask(task.id);
-  }));
 
-  for (const button of $all(".kind-pill")) {
-    button.addEventListener("click", async () => {
-      state.rankingKind = button.dataset.kind;
-      for (const item of $all(".kind-pill")) item.classList.toggle("is-active", item === button);
-      await loadRankings();
+  q("#quick-search-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const query = q("#quick-search-input").value.trim();
+    state.searchMode = state.quickMode;
+    state.discoverKind = state.quickMode === "remote" ? "search" : "local";
+    q("#search-input").value = query;
+    syncSearchModeUI();
+    navigate("discover");
+  });
+  for (const button of qAll("#quick-search-mode [data-quick-mode]")) {
+    button.addEventListener("click", () => {
+      state.quickMode = button.dataset.quickMode;
+      syncSearchModeUI();
     });
   }
-  $("#sync-ranking").addEventListener("click", () => syncRanking(
-    state.rankingKind,
-    $("#ranking-pages").value,
-    $("#ranking-enrich").checked,
-    $("#sync-ranking"),
-  ));
-  $("#ranking-pages").addEventListener("change", () => {
-    if (state.view === "rankings") loadRankings();
+  for (const button of qAll("[data-quick-action]")) {
+    button.addEventListener("click", async () => {
+      const action = button.dataset.quickAction;
+      if (action === "hot") {
+        state.discoverKind = "hot_24h";
+        await navigate("discover");
+      } else if (action === "unscraped") {
+        await navigate("rules", { ruleTab: "health" });
+      } else if (action === "latest") {
+        await navigate("pool");
+      } else if (action === "sync") {
+        syncRanking("all", 1, true, button).catch(reportError);
+      }
+    });
+  }
+
+  for (const button of qAll("#home-segments [data-home-segment]")) {
+    button.addEventListener("click", () => {
+      state.homeSegment = button.dataset.homeSegment;
+      renderHomeContent();
+    });
+  }
+  q("#home-view-all").addEventListener("click", () => {
+    if (state.homeSegment === "latest") {
+      navigate("pool");
+      return;
+    }
+    navigate("discover", { discoverKind: state.homeSegment === "recommend" ? "recommend" : "hot_24h" });
   });
 
-  const searchMode = $("#search-mode");
-  searchMode.addEventListener("change", () => {
-    $("#enrich-wrap").hidden = searchMode.value !== "remote";
-  });
-  $("#search-form").addEventListener("submit", (event) => {
+  for (const button of qAll("#search-mode [data-search-mode]")) {
+    button.addEventListener("click", () => {
+      state.searchMode = button.dataset.searchMode;
+      state.discoverKind = state.searchMode === "remote" ? "search" : "local";
+      syncSearchModeUI();
+      if (state.searchMode === "local") {
+        q("#search-input").value = "";
+        loadSearch();
+      }
+    });
+  }
+  q("#search-form").addEventListener("submit", (event) => {
     event.preventDefault();
     runSearch();
   });
-
-  $("#sync-sehuatang").addEventListener("click", () => syncSehuatang(
-    $("#sehuatang-pages").value,
-    $("#sehuatang-forum").value,
-    $("#sehuatang-thread-type").value,
-    $("#sync-sehuatang"),
-  ));
-  $("#refresh-collect-results").addEventListener("click", () => withBusy(
-    $("#refresh-collect-results"),
-    () => loadCollectionResults(),
+  for (const button of qAll("#discover-kinds [data-kind]")) {
+    button.addEventListener("click", async () => {
+      state.discoverKind = button.dataset.kind;
+      syncDiscoverKindUI();
+      if (state.discoverKind === "local") q("#search-input").value = "";
+      if (state.discoverKind === "recommend") await loadRecommendations();
+      else if (state.discoverKind === "local") await loadSearch();
+      else {
+        state.rankingKind = state.discoverKind;
+        await loadRankings();
+      }
+    });
+  }
+  q("#ranking-pages").addEventListener("change", () => loadRankings());
+  q("#sync-ranking").addEventListener("click", () => syncRanking(
+    state.rankingKind,
+    q("#ranking-pages").value,
+    q("#ranking-enrich").checked,
+    q("#sync-ranking"),
   ).catch(reportError));
-  $("#sehuatang-forum").addEventListener("change", (event) => {
+  q("#sync-all-rankings").addEventListener("click", () => syncRanking(
+    "all",
+    1,
+    true,
+    q("#sync-all-rankings"),
+  ).catch(reportError));
+
+  q("#open-collect-drawer").addEventListener("click", () => openDrawer("collect"));
+  q("#open-import-drawer").addEventListener("click", () => openDrawer("import"));
+  for (const button of qAll("[data-close-drawer]")) {
+    button.addEventListener("click", () => closeDrawer(button.dataset.closeDrawer));
+  }
+  q("#operation-drawer-backdrop").addEventListener("click", closeAllDrawers);
+  q("#sync-sehuatang").addEventListener("click", () => syncSehuatang(
+    q("#sehuatang-pages").value,
+    q("#sehuatang-forum").value,
+    q("#sehuatang-thread-type").value,
+    q("#sync-sehuatang"),
+  ).catch(reportError));
+  q("#sehuatang-forum").addEventListener("change", (event) => {
     localStorage.setItem("sehuatang.forum_id", event.target.value);
     updateSehuatangThreadTypes();
   });
-  $("#sehuatang-thread-type").addEventListener("change", (event) => {
+  q("#sehuatang-thread-type").addEventListener("change", (event) => {
     const forum = selectedSehuatangForum();
     if (forum) localStorage.setItem(`sehuatang.type.${forum.id}`, event.target.value);
   });
+  q("#momo-upload-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    withBusy(q("#momo-upload"), () => uploadMomo()).catch(reportError);
+  });
+  q("#refresh-collect-results").addEventListener("click", () => withBusy(
+    q("#refresh-collect-results"),
+    () => loadCollectionResults(),
+  ).catch(reportError));
   const collectionFilters = {
     "#collect-search": "query",
     "#collect-forum-filter": "forum",
@@ -2386,98 +2938,167 @@ function bindEvents() {
     "#collect-sort": "sort",
   };
   for (const [selector, key] of Object.entries(collectionFilters)) {
-    const node = $(selector);
-    const eventName = selector === "#collect-search" ? "input" : "change";
-    node.addEventListener(eventName, (event) => {
+    const node = q(selector);
+    node.addEventListener(selector === "#collect-search" ? "input" : "change", (event) => {
       state.collection[key] = event.target.value;
       state.collection.page = 1;
       applyCollectionFilters();
     });
   }
-  $("#collect-page-size").addEventListener("change", (event) => {
+  q("#collect-page-size").addEventListener("change", (event) => {
     state.collection.pageSize = Number(event.target.value) || 12;
     state.collection.page = 1;
     applyCollectionFilters();
   });
-  $("#refresh-deliveries").addEventListener("click", () => loadDeliveries());
-  $("#refresh-tasks").addEventListener("click", () => loadTasks());
 
-  $("#settings-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    saveSettings(false, $("#save-settings")).catch(reportError);
-  });
-  for (const button of $all("[data-test-integration]")) {
-    button.addEventListener("click", () => testIntegration(
-      button.dataset.testIntegration,
-      button,
-    ).catch(reportError));
+  for (const button of qAll("#download-tabs [data-download-tab]")) {
+    button.addEventListener("click", () => {
+      state.downloadTab = button.dataset.downloadTab;
+      loadDownloads();
+    });
   }
-  $("#login-avfan").addEventListener("click", () => loginAVFan($("#login-avfan"))
-    .catch(reportError));
-  $("#setting-cd2-auth").addEventListener("change", syncCD2AuthFields);
+  for (const button of qAll("#delivery-filters [data-delivery-filter]")) {
+    button.addEventListener("click", () => {
+      state.deliveryFilter = button.dataset.deliveryFilter;
+      for (const item of qAll("#delivery-filters [data-delivery-filter]")) item.classList.toggle("is-active", item === button);
+      renderDeliveries();
+    });
+  }
+  q("#refresh-deliveries").addEventListener("click", () => loadDeliveries());
+  q("#refresh-tasks").addEventListener("click", () => loadTasks());
 
-  $("#dialog-close").addEventListener("click", closeMovie);
-  $("#movie-dialog").addEventListener("click", (event) => {
+  for (const button of qAll("#rule-tabs [data-rule-tab]")) {
+    button.addEventListener("click", async () => {
+      state.ruleTab = button.dataset.ruleTab;
+      await loadRules();
+    });
+  }
+  q("#new-subscription").addEventListener("click", () => openDrawer("subscription"));
+  q("#subscription-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    createSubscription(q("#subscription-create")).catch(reportError);
+  });
+  q("#new-push-rule").addEventListener("click", () => {
+    resetPushRuleForm();
+    openDrawer("push");
+  });
+  q("#push-rule-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    savePushRuleFromForm(q("#push-rule-save")).catch(reportError);
+  });
+  q("#push-rule-cancel").addEventListener("click", resetPushRuleForm);
+  q("#new-archive-rule").addEventListener("click", () => {
+    resetArchiveRuleForm();
+    openDrawer("archive");
+  });
+  q("#archive-rule-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveArchiveRuleFromForm(q("#archive-rule-save")).catch(reportError);
+  });
+  q("#archive-rule-cancel").addEventListener("click", resetArchiveRuleForm);
+  q("#archive-run").addEventListener("click", () => withBusy(q("#archive-run"), async () => {
+    const task = await api("/api/archive/extract", { method: "POST", body: {} });
+    toast("解压任务已启动");
+    await refreshTasks();
+    highlightTask(task.id);
+  }).catch(reportError));
+  q("#emby-sync").addEventListener("click", () => withBusy(q("#emby-sync"), async () => {
+    const task = await api("/api/emby/sync", { method: "POST", body: {} });
+    toast("Emby 同步已启动");
+    await refreshTasks();
+    highlightTask(task.id);
+  }).catch(reportError));
+  q("#repair-covers").addEventListener("click", () => withBusy(q("#repair-covers"), async () => {
+    const task = await api("/api/covers/repair", { method: "POST", body: {} });
+    toast("批量修复封面任务已启动");
+    await refreshTasks();
+    highlightTask(task.id);
+  }).catch(reportError));
+
+  for (const button of qAll("#settings-tabs [data-settings-tab]")) {
+    button.addEventListener("click", async () => {
+      state.settingsTab = button.dataset.settingsTab;
+      syncSettingsTabs();
+      if (state.settingsTab === "network") await loadProxySettings();
+    });
+  }
+  q("#settings-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveSettings(false, q("#save-settings")).catch(reportError);
+  });
+  q("#downloader-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveSettings(false, q("#save-downloader")).catch(reportError);
+  });
+  for (const button of qAll("[data-test-integration]")) {
+    button.addEventListener("click", () => testIntegration(button.dataset.testIntegration, button).catch(reportError));
+  }
+  q("#login-avfan").addEventListener("click", () => loginAVFan(q("#login-avfan")).catch(reportError));
+  q("#setting-cd2-auth").addEventListener("change", syncCD2AuthFields);
+  for (const button of qAll("#theme-choices [data-theme-mode]")) {
+    button.addEventListener("click", () => {
+      window.__secarTheme?.setMode(button.dataset.themeMode);
+      state.themeMode = button.dataset.themeMode;
+      initTheme();
+    });
+  }
+  q("#proxy-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveProxy(q("#proxy-save")).catch(reportError);
+  });
+  q("#proxy-test").addEventListener("click", () => testProxy(q("#proxy-test")).catch(reportError));
+  q("#proxy-reset").addEventListener("click", () => resetProxy(q("#proxy-reset")).catch(reportError));
+
+  q("#dialog-close").addEventListener("click", closeMovie);
+  q("#movie-dialog").addEventListener("click", (event) => {
     if (event.target.id === "movie-dialog") closeMovie();
   });
-  $("#collection-drawer-close").addEventListener("click", closeCollectionDrawer);
-  $("#collection-drawer-backdrop").addEventListener("click", closeCollectionDrawer);
+  q("#collection-drawer-close").addEventListener("click", closeCollectionDrawer);
+  q("#collection-drawer-backdrop").addEventListener("click", closeCollectionDrawer);
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    if (!$("#collection-drawer").hidden) {
-      closeCollectionDrawer();
-    } else if (!$("#movie-dialog").hidden) {
-      closeMovie();
-    }
+    const openSideDrawer = qAll(".side-drawer").some((node) => !node.hidden);
+    if (openSideDrawer) closeAllDrawers();
+    else if (!q("#collection-drawer").hidden) closeCollectionDrawer();
+    else if (!q("#movie-dialog").hidden) closeMovie();
+    else if (!q("#task-popover").hidden) q("#task-popover").hidden = true;
   });
   window.addEventListener("hashchange", () => {
-    const target = location.hash.slice(1);
-    if (loaders[target] && target !== state.view) navigate(target, false);
+    const target = normalizeView(location.hash.slice(1));
+    if (target !== state.view) navigate(target, { updateHash: false });
   });
-}
-
-async function pollRunningTasks() {
-  if (state.taskPollBusy) return;
-  state.taskPollBusy = true;
-  try {
-    const data = await api("/api/tasks?limit=30");
-    const tasks = data.tasks || [];
-    const running = tasks.filter((task) => task.state === "running");
-    const collectTasks = tasks.filter((task) => task.kind === "sehuatang_sync");
-    const collectRunning = collectTasks.filter((task) => task.state === "running").length;
-    const collectFinished = state.collectRunning > 0 && collectRunning === 0;
-    if (state.view === "dashboard") {
-      renderTaskList($("#dashboard-tasks"), tasks.slice(0, 6), true);
-    } else if (state.view === "collect") {
-      renderTaskList($("#collect-tasks"), collectTasks, true);
-    } else if (state.view === "tasks" && running.length) {
-      renderTaskList($("#task-list"), tasks, false);
-    }
-    if (collectFinished) loadCollectionResults();
-    state.collectRunning = collectRunning;
-    if (state.lastRunning > 0 && running.length === 0 && state.view === "dashboard") {
-      await loadDashboard();
-    }
-    state.lastRunning = running.length;
-  } catch {
-    // A transient poll failure should not interrupt the current page.
-  } finally {
-    state.taskPollBusy = false;
-  }
+  window.addEventListener("storage", (event) => {
+    if (event.key === "secar.theme") initTheme();
+  });
+  window.addEventListener("secar:theme", initTheme);
 }
 
 async function boot() {
   bindEvents();
+  initTheme();
   await checkHealth();
   const initial = location.hash.slice(1);
-  try {
-    await loadDashboard();
-  } catch (error) {
-    toast(error.message, true);
+  const view = normalizeView(initial);
+  const options = { updateHash: false, scroll: false };
+  if (initial === "tasks") {
+    options.downloadTab = "tasks";
   }
-  await navigate(loaders[initial] ? initial : "dashboard", false);
+  if (initial === "search") {
+    state.searchMode = "remote";
+    state.discoverKind = "search";
+    options.discoverKind = "search";
+  }
+  if (view !== "home" && view !== "settings") {
+    try {
+      const data = await api("/api/settings/integrations");
+      state.csrf = data.csrf_token || state.csrf;
+      state.settings = data.settings;
+    } catch {}
+  }
+  await navigate(view, options);
+  await refreshTasks();
   window.setInterval(pollRunningTasks, 5000);
   window.setInterval(checkHealth, 30000);
 }
 
-  boot().catch(reportError);
+boot().catch(reportError);

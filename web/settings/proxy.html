@@ -1,70 +1,73 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Proxy settings · mgb-light</title>
+  <meta name="theme-color" content="#F5F4F0">
+  <title>网络代理 · SECAR</title>
+  <script src="/console/theme.js"></script>
   <link rel="stylesheet" href="/settings/proxy.css">
 </head>
 <body>
   <main>
     <header>
       <div>
-        <p class="eyebrow">mgb-light</p>
-        <h1>Network proxy</h1>
-        <p class="muted">Runtime settings override YAML and environment bootstrap values. Credentials are encrypted at rest and never rendered back.</p>
+        <p class="eyebrow">SECAR</p>
+        <h1>网络代理</h1>
+        <span class="sr-only">Network proxy</span>
+        <p class="muted">运行时设置会覆盖 YAML 与环境变量中的引导值。凭据加密存储，页面不会回显。</p>
       </div>
-      <a class="quiet-link" href="/healthz">System health</a>
+      <a class="quiet-link" href="/">← 返回管理台</a>
     </header>
 
-    <section id="notice" class="notice" role="status" aria-live="polite">Loading current configuration…</section>
+    <section id="notice" class="notice" role="status" aria-live="polite">正在读取当前配置…</section>
 
     <form id="proxy-form">
       <fieldset id="main-fields">
-        <legend>Global proxy</legend>
+        <legend>全局代理</legend>
         <label class="row check">
           <input id="enabled" name="enabled" type="checkbox">
-          <span>Enable global proxy for sources using <code>inherit</code></span>
+          <span>为使用 <code>inherit</code> 的分源启用全局代理</span>
         </label>
         <label>
-          <span>Proxy URL</span>
+          <span>代理 URL</span>
           <input id="url" name="url" type="url" autocomplete="off" spellcheck="false" placeholder="http://host:port">
-          <small>Supported: http://, https://, socks5://, socks5h://. Leave the credential blank to retain the stored credential for the same endpoint.</small>
+          <small>支持 http://、https://、socks5://、socks5h://。同一端点留空凭据时保留已保存的凭据。</small>
         </label>
         <label>
           <span>no_proxy</span>
           <textarea id="no-proxy" name="no_proxy" rows="4" spellcheck="false"></textarea>
-          <small>Comma or newline separated. Domains, exact IPs, CIDR blocks, and host:port are supported.</small>
+          <small>用逗号或换行分隔。支持域名、精确 IP、CIDR 网段与 host:port。</small>
         </label>
         <div class="grid two">
           <label>
-            <span>Connect timeout</span>
+            <span>连接超时</span>
             <input id="connect-timeout" name="connect_timeout" type="text" placeholder="10s">
           </label>
           <label>
-            <span>Request timeout</span>
+            <span>请求超时</span>
             <input id="request-timeout" name="request_timeout" type="text" placeholder="30s">
           </label>
         </div>
       </fieldset>
 
       <fieldset>
-        <legend>Source routing</legend>
+        <legend>分源路由</legend>
         <div id="sources" class="sources"></div>
       </fieldset>
 
       <fieldset>
-        <legend>Apply</legend>
+        <legend>应用设置</legend>
         <label class="row check">
           <input id="test-before-apply" type="checkbox">
-          <span>Test the fixed AVFan probe target before saving</span>
+          <span>保存前先探测固定的 AVFan 目标</span>
         </label>
         <div class="actions">
-          <button id="save" type="submit" class="primary">Save and apply</button>
-          <button id="test" type="button">Test current draft</button>
-          <button id="reset" type="button" class="danger">Reset to bootstrap</button>
+          <button id="save" type="submit" class="primary">保存并应用</button>
+          <button id="test" type="button">测试当前草稿</button>
+          <button id="reset" type="button" class="danger">恢复引导配置</button>
         </div>
-        <p class="muted small">A proxy failure is reported as <code>network_error</code>. mgbd never silently falls back to direct connections.</p>
+        <p class="muted small">代理失败会返回 <code>network_error</code>。mgbd 不会静默回退到直连。</p>
       </fieldset>
     </form>
   </main>

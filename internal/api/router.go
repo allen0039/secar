@@ -145,6 +145,7 @@ func (s *Server) Router() http.Handler {
 	router.Get("/", s.consolePage)
 	router.Get("/console/app.css", s.consoleStyle)
 	router.Get("/console/app.js", s.consoleScript)
+	router.Get("/console/theme.js", s.consoleTheme)
 	router.Get("/settings/proxy", s.proxyPage)
 	router.Get("/settings/proxy.ts", s.proxyScript)
 	router.Get("/settings/proxy.css", s.proxyStyle)
@@ -347,6 +348,10 @@ func (s *Server) consolePage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) consoleScript(w http.ResponseWriter, r *http.Request) {
 	s.serveEmbedded(w, "console/app.js", "application/javascript; charset=utf-8")
+}
+
+func (s *Server) consoleTheme(w http.ResponseWriter, r *http.Request) {
+	s.serveEmbedded(w, "console/theme.js", "application/javascript; charset=utf-8")
 }
 
 func (s *Server) consoleStyle(w http.ResponseWriter, r *http.Request) {

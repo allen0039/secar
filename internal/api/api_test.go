@@ -757,6 +757,17 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 	if scriptResponse.StatusCode != http.StatusOK || !strings.Contains(scriptResponse.Header.Get("Content-Type"), "javascript") {
 		t.Fatalf("console script status=%d type=%q", scriptResponse.StatusCode, scriptResponse.Header.Get("Content-Type"))
 	}
+	themeResponse, err := env.client.Get(env.http.URL + "/console/theme.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	themeBody, _ := io.ReadAll(themeResponse.Body)
+	themeResponse.Body.Close()
+	if themeResponse.StatusCode != http.StatusOK ||
+		!strings.Contains(themeResponse.Header.Get("Content-Type"), "javascript") ||
+		!bytes.Contains(themeBody, []byte("secar.theme")) {
+		t.Fatalf("console theme status=%d type=%q body=%q", themeResponse.StatusCode, themeResponse.Header.Get("Content-Type"), themeBody)
+	}
 	proxyResponse, err := env.client.Get(env.http.URL + "/settings/proxy")
 	if err != nil {
 		t.Fatal(err)

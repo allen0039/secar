@@ -3,18 +3,39 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f0eadf">
+  <meta name="theme-color" content="#F5F4F0">
   <title>登录 · SECAR</title>
   <style>
     :root {
-      --ink: #29251f;
-      --muted: #716858;
-      --line: #d9d1c2;
-      --paper: #f8f4eb;
-      --paper-strong: #fffdf8;
-      --green: #1e6b55;
-      --green-deep: #14503f;
-      --red: #9a3d32;
+      color-scheme: light dark;
+      --bg: #F5F4F0;
+      --surface: #FFFFFF;
+      --field: #F0EEE8;
+      --ink: #1C1E1B;
+      --muted: #6F716A;
+      --line: #E6E3DC;
+      --accent: #1A6B54;
+      --accent-strong: #145542;
+      --danger: #B43C32;
+      --shadow: 0 18px 48px rgb(28 30 27 / 8%);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #131412;
+        --surface: #1C1E1B;
+        --field: #242723;
+        --ink: #EFECE6;
+        --muted: #9A9C94;
+        --line: #2E322C;
+        --accent: #34A885;
+        --accent-strong: #2A8C6E;
+        --danger: #E06B60;
+        --shadow: 0 18px 48px rgb(0 0 0 / 32%);
+      }
+      input:-webkit-autofill {
+        -webkit-text-fill-color: var(--ink);
+        -webkit-box-shadow: 0 0 0 40px var(--field) inset;
+      }
     }
     * { box-sizing: border-box; }
     body {
@@ -26,135 +47,129 @@
       overflow-x: hidden;
       color: var(--ink);
       background:
-        radial-gradient(circle at 12% 8%, rgb(178 205 190 / 48%), transparent 28rem),
-        radial-gradient(circle at 88% 92%, rgb(224 190 147 / 42%), transparent 30rem),
-        var(--paper);
-      font-family: "Avenir Next", "PingFang SC", "Hiragino Sans GB", sans-serif;
+        radial-gradient(circle at 18% 8%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 26rem),
+        var(--bg);
+      font-family: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
     }
-    .login-shell {
-      width: min(28rem, 100%);
-    }
+    .login-shell { width: min(27rem, 100%); }
     .login-card {
-      padding: clamp(1.5rem, 5vw, 2.6rem);
+      padding: clamp(1.5rem, 5vw, 2.2rem);
       border: 1px solid var(--line);
-      border-radius: 30px;
-      background: rgb(255 253 248 / 88%);
-      box-shadow: 0 24px 70px rgb(69 56 35 / 14%);
-      backdrop-filter: blur(18px);
+      border-radius: 20px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
     }
     .brand {
       display: inline-flex;
       align-items: center;
-      gap: .8rem;
-      margin-bottom: 2.2rem;
+      gap: .7rem;
+      margin-bottom: 1.9rem;
       text-decoration: none;
       color: inherit;
     }
     .brand-mark {
       display: grid;
       place-items: center;
-      width: 2.65rem;
-      height: 2.65rem;
-      border-radius: .85rem;
-      color: #f9f5eb;
-      background: var(--green-deep);
-      font-family: Georgia, "Songti SC", serif;
-      font-size: 1.45rem;
-      box-shadow: 0 8px 20px rgb(20 80 63 / 22%);
+      width: 2.35rem;
+      height: 2.35rem;
+      border-radius: .7rem;
+      color: #fff;
+      background: var(--accent);
+      font-size: 1.1rem;
+      font-weight: 800;
+      letter-spacing: -.02em;
     }
     .brand strong {
       display: block;
-      letter-spacing: .18em;
-      font-size: .92rem;
+      letter-spacing: .16em;
+      font-size: .9rem;
     }
     .brand small {
       display: block;
-      margin-top: .18rem;
+      margin-top: .12rem;
       color: var(--muted);
-      font-size: .75rem;
-      letter-spacing: .06em;
+      font-size: .72rem;
+      letter-spacing: .03em;
     }
     .eyebrow {
-      margin: 0 0 .55rem;
-      color: var(--green);
+      margin: 0 0 .5rem;
+      color: var(--accent);
       font-size: .68rem;
-      font-weight: 800;
-      letter-spacing: .19em;
+      font-weight: 750;
+      letter-spacing: .16em;
       text-transform: uppercase;
     }
     h1 {
-      margin: 0 0 .75rem;
-      font-family: Georgia, "Songti SC", "STSong", serif;
-      font-size: clamp(2.1rem, 9vw, 3rem);
-      font-weight: 600;
-      letter-spacing: -.04em;
-      line-height: 1;
+      margin: 0 0 .6rem;
+      font-size: clamp(1.65rem, 6vw, 2rem);
+      font-weight: 720;
+      letter-spacing: -.03em;
+      line-height: 1.15;
     }
     .lede {
-      margin: 0 0 1.6rem;
+      margin: 0 0 1.5rem;
       color: var(--muted);
-      font-size: .86rem;
-      line-height: 1.75;
+      font-size: .84rem;
+      line-height: 1.7;
     }
     .error {
       margin-bottom: 1rem;
-      padding: .75rem .9rem;
-      border: 1px solid rgb(154 61 50 / 28%);
-      border-radius: 14px;
-      color: var(--red);
-      background: rgb(154 61 50 / 7%);
+      padding: .7rem .85rem;
+      border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+      border-radius: 10px;
+      color: var(--danger);
+      background: color-mix(in srgb, var(--danger) 7%, var(--surface));
       font-size: .8rem;
-      font-weight: 700;
+      font-weight: 650;
     }
-    form { display: grid; gap: 1rem; }
+    form { display: grid; gap: .9rem; }
     label {
       display: grid;
-      gap: .42rem;
+      gap: .4rem;
       color: var(--muted);
       font-size: .75rem;
-      font-weight: 750;
-      letter-spacing: .04em;
+      font-weight: 600;
     }
     input {
       width: 100%;
-      min-height: 3rem;
-      padding: .7rem .9rem;
+      min-height: 2.85rem;
+      padding: .65rem .85rem;
       border: 1px solid var(--line);
-      border-radius: 14px;
+      border-radius: 10px;
       color: var(--ink);
-      background: var(--paper-strong);
+      background: var(--field);
       font: inherit;
       font-size: .92rem;
       letter-spacing: normal;
     }
     input:focus-visible,
     button:focus-visible {
-      outline: 3px solid rgb(30 107 85 / 24%);
+      outline: 3px solid color-mix(in srgb, var(--accent) 30%, transparent);
       outline-offset: 2px;
     }
     button {
-      min-height: 3rem;
+      min-height: 2.85rem;
       margin-top: .35rem;
-      border: 1px solid var(--green-deep);
-      border-radius: 999px;
-      color: #fffdf8;
-      background: var(--green-deep);
-      box-shadow: 0 12px 26px rgb(20 80 63 / 20%);
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      color: #fff;
+      background: var(--accent);
       font: inherit;
       font-size: .88rem;
-      font-weight: 800;
+      font-weight: 700;
       cursor: pointer;
     }
-    button:hover { background: #0f4334; }
+    button:hover { background: var(--accent-strong); }
     .note {
-      margin: 1.4rem 0 0;
+      margin: 1.2rem 0 0;
+      padding-top: 1rem;
+      border-top: 1px solid var(--line);
       color: var(--muted);
       font-size: .7rem;
-      line-height: 1.65;
+      line-height: 1.6;
     }
     @media (max-width: 480px) {
       body { align-items: start; padding-top: 1rem; }
-      .login-card { border-radius: 24px; }
     }
   </style>
 </head>
