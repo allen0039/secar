@@ -13,11 +13,16 @@ import (
 type stubDoer struct {
 	requests []fetch.Request
 	handler  func(fetch.Request) *fetch.Response
+	errFor   func(fetch.Request) error
 }
 
 func (s *stubDoer) Do(_ context.Context, request fetch.Request) (*fetch.Response, error) {
 	s.requests = append(s.requests, request)
-	return s.handler(request), nil
+	response := s.handler(request)
+	if s.errFor != nil {
+		return response, s.errFor(request)
+	}
+	return response, nil
 }
 
 func jsonResponse(body string) *fetch.Response {
@@ -143,6 +148,39 @@ func TestAuthenticated401RetryIsBoundedAndNeverCached(t *testing.T) {
 	}
 	if getRequests > 2 {
 		t.Fatalf("401 retry loop ran %d data requests, want at most 2", getRequests)
+	}
+}
+
+func TestAuthenticatedFetch401ErrorRefreshesToken(t *testing.T) {
+	logins := 0
+	dataRequests := 0
+	doer := &stubDoer{
+		handler: func(request fetch.Request) *fetch.Response {
+			if strings.Contains(request.URL, "/v1/sessions") {
+				logins++
+				return jsonResponse(`{"success":1,"data":{"token":"tok-` + string(rune('0'+logins)) + `"}}`)
+			}
+			dataRequests++
+			if request.Headers["Authorization"] == "Bearer tok-1" {
+				return &fetch.Response{Status: http.StatusUnauthorized, Kind: fetch.Unauthorized}
+			}
+			return jsonResponse(`{"success":1,"data":{"id":9,"number":"ABC-1","title":"ABC-1"}}`)
+		},
+		errFor: func(request fetch.Request) error {
+			if !strings.Contains(request.URL, "/v1/sessions") &&
+				request.Headers["Authorization"] == "Bearer tok-1" {
+				return &fetch.Error{Kind: fetch.Unauthorized, Status: http.StatusUnauthorized, Message: "token expired"}
+			}
+			return nil
+		},
+	}
+	client := New(doer, Options{Key: "KEY", Username: "u", Password: "p"})
+	movie, err := client.Detail(context.Background(), "9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if movie.NormalizedCode != "ABC-1" || logins != 2 || dataRequests != 2 {
+		t.Fatalf("movie=%#v logins=%d data_requests=%d", movie, logins, dataRequests)
 	}
 }
 

@@ -282,6 +282,13 @@ func (c *Client) Login(ctx context.Context) error {
 		NoCache: true,
 	})
 	if err != nil {
+		var fetchErr *fetch.Error
+		if errors.As(err, &fetchErr) {
+			switch fetchErr.Kind {
+			case fetch.Unauthorized, fetch.Forbidden, fetch.LoginRequired:
+				return ErrLoginRequired
+			}
+		}
 		return err
 	}
 	if response == nil || response.Status != http.StatusOK {
@@ -463,13 +470,12 @@ func (c *Client) get(ctx context.Context, path string, authenticated bool, purpo
 			// account; never let them enter the shared response cache.
 			NoCache: authenticated,
 		})
-		if err != nil {
-			return err
+		unauthorized := response != nil && response.Status == http.StatusUnauthorized
+		if !unauthorized && err != nil {
+			var fetchErr *fetch.Error
+			unauthorized = errors.As(err, &fetchErr) && fetchErr.Kind == fetch.Unauthorized
 		}
-		if response == nil {
-			return errors.New("JavDB App API returned no response")
-		}
-		if response.Status == http.StatusUnauthorized {
+		if unauthorized {
 			c.invalidate()
 			if !authenticated {
 				return ErrLoginRequired
@@ -481,6 +487,12 @@ func (c *Client) get(ctx context.Context, path string, authenticated bool, purpo
 				return loginErr
 			}
 			continue
+		}
+		if err != nil {
+			return err
+		}
+		if response == nil {
+			return errors.New("JavDB App API returned no response")
 		}
 		if response.Status != http.StatusOK {
 			return fmt.Errorf("JavDB App API status %d", response.Status)

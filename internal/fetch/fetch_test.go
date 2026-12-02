@@ -215,7 +215,7 @@ func TestETagCacheAnd304(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !second.FromCache || second.Status != http.StatusNotModified || string(second.Body) != "cached body" {
+	if !second.FromCache || second.Status != http.StatusOK || string(second.Body) != "cached body" {
 		t.Fatalf("cached response = %#v", second)
 	}
 	if requests.Load() != 2 {
@@ -490,6 +490,44 @@ func TestChallengePausesSource(t *testing.T) {
 	}
 	if response.Status != http.StatusOK || hits.Load() != 2 {
 		t.Fatalf("status=%d hits=%d", response.Status, hits.Load())
+	}
+}
+
+func TestChallengeCooldownIsRecheckedAfterLimiterWait(t *testing.T) {
+	var hits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("<html><body>content</body></html>"))
+	}))
+	defer server.Close()
+
+	fetcher := newTestFetcher(t, 0, 1<<20, 0)
+	fetcher.challengeCooldown = time.Hour
+	state := fetcher.state("avfan")
+
+	// Hold the source slot so the second request passes the initial cooldown
+	// check, then pause the source before releasing the slot.
+	state.limiter <- struct{}{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := fetcher.Get(context.Background(), Request{SourceID: "avfan", URL: server.URL})
+		done <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	state.pauseForChallenge(time.Hour)
+	<-state.limiter
+
+	select {
+	case err := <-done:
+		var fetchErr *Error
+		if !errors.As(err, &fetchErr) || fetchErr.Kind != Challenge {
+			t.Fatalf("cooldown error = %#v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("request did not return after limiter release")
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("paused request reached the server %d time(s)", hits.Load())
 	}
 }
 

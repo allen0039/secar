@@ -186,6 +186,9 @@ func (c *Client) Ranking(ctx context.Context, kind string, page int) (*domain.Ra
 	if err != nil {
 		return nil, fmt.Errorf("parse AVFan ranking: %w", err)
 	}
+	if len(entries) == 0 {
+		return nil, &fetch.Error{Kind: fetch.ParseError, Message: "AVFan ranking returned no entries"}
+	}
 	sum := sha256.Sum256(response.Body)
 	return &domain.Ranking{
 		SourceID:   SourceID,

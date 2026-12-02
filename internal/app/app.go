@@ -321,11 +321,11 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 			}
 			seenMovies[movie.ID] = true
 			outcome.Movies = append(outcome.Movies, *movie)
+			summary.MatchedMovies++
 		}
 		summary.Posts++
 		summary.Resources += len(parsed.Resources)
 		if movie != nil {
-			summary.MatchedMovies++
 			for resourceIndex := range parsed.Resources {
 				candidate := match.ScoreCandidate(*movie, parsed.Resources[resourceIndex], match.DefaultScoreOptions())
 				if candidate.Score == 0 && candidate.Reason == "no_match" {
@@ -746,9 +746,6 @@ func (a *App) javdbCandidate(ctx context.Context, local *domain.Movie, identifie
 						found = &results[index]
 						break
 					}
-				}
-				if found == nil && len(results) > 0 {
-					found = &results[0]
 				}
 			} else {
 				lastErr = searchErr

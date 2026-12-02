@@ -6,29 +6,48 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"mgb-light/internal/domain"
+	"mgb-light/internal/integrations"
 )
 
 func TestSehuatangCollectionImageProxy(t *testing.T) {
 	env := newEnvironment(t, nil)
 	imageBody := []byte("image-proxy-fixture")
+	var sameSiteReferer, sameSiteCookie string
 	imageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Referer") != "https://sehuatang.net/" {
-			t.Errorf("referer = %q", r.Header.Get("Referer"))
-		}
+		sameSiteReferer = r.Header.Get("Referer")
+		sameSiteCookie = r.Header.Get("Cookie")
 		w.Header().Set("Content-Type", "image/jpeg")
 		_, _ = w.Write(imageBody)
 	}))
 	t.Cleanup(imageServer.Close)
 
+	var externalCookie, externalReferer string
+	externalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		externalCookie = r.Header.Get("Cookie")
+		externalReferer = r.Header.Get("Referer")
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(imageBody)
+	}))
+	t.Cleanup(externalServer.Close)
+
+	if _, err := env.app.Integrations.Update(context.Background(), integrations.Update{
+		SehuatangBaseURL: imageServer.URL,
+		SehuatangCookie:  "fixture-cookie",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	imageURL := imageServer.URL + "/cover.jpg"
+	externalURL := strings.Replace(externalServer.URL, "127.0.0.1", "localhost", 1) + "/cover.jpg"
 	post := domain.ContentPost{
 		SourceID:   "sehuatang",
 		ExternalID: "image-proxy-post",
 		Title:      "image proxy fixture",
-		Images:     []string{imageURL},
+		Images:     []string{imageURL, externalURL},
 	}
 	if err := env.app.Store.SaveContentBundle(context.Background(), &post, nil); err != nil {
 		t.Fatal(err)
@@ -51,8 +70,20 @@ func TestSehuatangCollectionImageProxy(t *testing.T) {
 	if contentType := response.Header.Get("Content-Type"); contentType != "image/jpeg" {
 		t.Fatalf("image proxy content type = %q", contentType)
 	}
+	if sameSiteReferer != imageServer.URL+"/" || sameSiteCookie != "fixture-cookie" {
+		t.Fatalf("same-site headers = referer %q cookie %q", sameSiteReferer, sameSiteCookie)
+	}
 
 	status, _, _ := env.request(t, http.MethodGet,
+		"/api/sehuatang/image?url="+url.QueryEscape(externalURL), nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("external image status = %d", status)
+	}
+	if externalCookie != "" || externalReferer != "" {
+		t.Fatalf("cross-site headers leaked: referer %q cookie %q", externalReferer, externalCookie)
+	}
+
+	status, _, _ = env.request(t, http.MethodGet,
 		"/api/sehuatang/image?url="+url.QueryEscape(imageServer.URL+"/unknown.jpg"), nil, "")
 	if status != http.StatusNotFound {
 		t.Fatalf("unknown image status = %d", status)

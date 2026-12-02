@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -133,17 +134,22 @@ func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings := s.App.Integrations.Settings()
+	headers := map[string]string{
+		"User-Agent": "mgbd/0.1 (+local M1)",
+		"Accept":     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+	}
+	if sameSiteHost(rawURL, settings.SehuatangBaseURL) {
+		headers["Referer"] = strings.TrimRight(settings.SehuatangBaseURL, "/") + "/"
+		if strings.TrimSpace(settings.SehuatangCookie) != "" {
+			headers["Cookie"] = settings.SehuatangCookie
+		}
+	}
 	response, err := s.App.Fetcher.Get(r.Context(), fetch.Request{
 		SourceID: "cover",
 		URL:      rawURL,
-		Headers: map[string]string{
-			"User-Agent": "mgbd/0.1 (+local M1)",
-			"Referer":    strings.TrimRight(settings.SehuatangBaseURL, "/") + "/",
-			"Cookie":     settings.SehuatangCookie,
-			"Accept":     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-		},
-		Purpose: "sehuatang_image",
-		NoCache: true,
+		Headers:  headers,
+		Purpose:  "sehuatang_image",
+		NoCache:  true,
 	})
 	if err != nil {
 		s.fetchOrInternalError(w, err)
@@ -163,6 +169,30 @@ func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(response.Body)
+}
+
+func sameSiteHost(rawURL, baseURL string) bool {
+	target, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || target.Hostname() == "" {
+		return false
+	}
+	base, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || base.Hostname() == "" {
+		return false
+	}
+	canonical := func(host string) string {
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		return strings.TrimPrefix(host, "www.")
+	}
+	baseHost := canonical(base.Hostname())
+	targetHost := canonical(target.Hostname())
+	if targetHost == baseHost {
+		return true
+	}
+	if net.ParseIP(baseHost) != nil || !strings.Contains(baseHost, ".") {
+		return false
+	}
+	return strings.HasSuffix(targetHost, "."+baseHost)
 }
 
 func forumName(forumID string) string {

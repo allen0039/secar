@@ -39,8 +39,8 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        MGB_VERSION: ${MGB_VERSION:-0.2.0}
-    image: ${MGB_IMAGE:-ghcr.io/allen0039/secar:0.2.0}
+        MGB_VERSION: ${MGB_VERSION:-0.2.1}
+    image: ${MGB_IMAGE:-ghcr.io/allen0039/secar:0.2.1}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s

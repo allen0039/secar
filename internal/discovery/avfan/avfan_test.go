@@ -2,6 +2,7 @@ package avfan
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -109,6 +110,19 @@ func TestSearchRequestAndFixtureParsing(t *testing.T) {
 	}
 	if !strings.Contains(fetcher.calls[0].URL, "/search?q=EBWH-361") {
 		t.Fatalf("search URL = %q", fetcher.calls[0].URL)
+	}
+}
+
+func TestEmptyRankingIsNotSavedAsSuccessfulSync(t *testing.T) {
+	fetcher := &mockFetcher{body: []byte("<html><body>changed layout</body></html>")}
+	client := New(fetcher, "https://avfan.example")
+	ranking, err := client.Ranking(context.Background(), "hot_24h", 1)
+	if err == nil {
+		t.Fatalf("empty ranking was accepted: %#v", ranking)
+	}
+	var fetchErr *fetch.Error
+	if !errors.As(err, &fetchErr) || fetchErr.Kind != fetch.ParseError {
+		t.Fatalf("empty ranking error = %#v", err)
 	}
 }
 

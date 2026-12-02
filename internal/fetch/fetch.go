@@ -198,12 +198,19 @@ func (f *Fetcher) Do(ctx context.Context, req Request) (*Response, error) {
 	if state == nil {
 		return nil, &Error{Kind: NetworkError, Message: "source is not configured"}
 	}
-	if err := state.challengeBlockError(time.Now()); err != nil {
+	paused := func() *Error {
+		err := state.challengeBlockError(time.Now())
+		if err == nil {
+			return nil
+		}
 		f.logger.Warn("source paused after challenge page",
 			"source", req.SourceID,
 			"purpose", req.Purpose,
 			"kind", err.Kind,
 		)
+		return err
+	}
+	if err := paused(); err != nil {
 		return nil, err
 	}
 	select {
@@ -211,6 +218,12 @@ func (f *Fetcher) Do(ctx context.Context, req Request) (*Response, error) {
 		defer func() { <-state.limiter }()
 	case <-ctx.Done():
 		return nil, &Error{Kind: NetworkError, Message: "request canceled while waiting for source rate limit", Err: ctx.Err()}
+	}
+	// Another in-flight request may have hit a challenge while this request was
+	// waiting for the source limiter. Re-check after acquiring the slot so the
+	// cooldown cannot be bypassed by requests that already passed the first gate.
+	if err := paused(); err != nil {
+		return nil, err
 	}
 	lease, err := f.transportLease(req.SourceID, state)
 	if err != nil {
@@ -241,6 +254,10 @@ func (f *Fetcher) Do(ctx context.Context, req Request) (*Response, error) {
 				response.Body = append([]byte(nil), cached.Body...)
 				response.Header = cached.Header.Clone()
 				response.FinalURL = cached.FinalURL
+				// The caller receives a complete cached representation, so expose
+				// the logical successful status. Keeping 304 here made callers
+				// that require a 2xx response reject valid cached bodies.
+				response.Status = http.StatusOK
 				response.FromCache = true
 				response.Kind = OK
 			} else if response.Kind == OK && cacheable {
