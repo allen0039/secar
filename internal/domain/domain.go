@@ -87,18 +87,27 @@ type TorrentPayload struct {
 }
 
 type ContentPost struct {
-	ID            string    `json:"id"`
-	SourceID      string    `json:"source_id"`
-	ExternalID    string    `json:"external_id"`
-	ForumID       string    `json:"forum_id,omitempty"`
-	Title         string    `json:"title"`
-	URL           string    `json:"url,omitempty"`
-	Author        string    `json:"author,omitempty"`
-	PublishedAt   string    `json:"published_at,omitempty"`
-	BodyText      string    `json:"-"`
-	ContentHash   string    `json:"content_hash"`
-	ParseWarnings []string  `json:"parse_warnings,omitempty"`
-	FetchedAt     time.Time `json:"fetched_at,omitempty"`
+	ID            string         `json:"id"`
+	SourceID      string         `json:"source_id"`
+	ExternalID    string         `json:"external_id"`
+	ForumID       string         `json:"forum_id,omitempty"`
+	Title         string         `json:"title"`
+	URL           string         `json:"url,omitempty"`
+	Author        string         `json:"author,omitempty"`
+	PublishedAt   string         `json:"published_at,omitempty"`
+	Images        []string       `json:"images,omitempty"`
+	BodyText      string         `json:"-"`
+	ContentHash   string         `json:"content_hash"`
+	ParseWarnings []string       `json:"parse_warnings,omitempty"`
+	Metadata      map[string]any `json:"metadata,omitempty"`
+	FetchedAt     time.Time      `json:"fetched_at,omitempty"`
+}
+
+type CollectionStats struct {
+	Posts          int        `json:"posts"`
+	Resources      int        `json:"resources"`
+	Movies         int        `json:"movies"`
+	LastCapturedAt *time.Time `json:"last_captured_at,omitempty"`
 }
 
 type DeliveryState string

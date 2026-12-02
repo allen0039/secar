@@ -136,10 +136,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.1.4
+docker pull ghcr.io/allen0039/secar:0.1.5
 ```
 
-`0.1.4` is the current public test release. Pin an exact version in production;
+`0.1.5` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -238,6 +238,9 @@ job or call a delivery target. ED2K is never submitted to qBittorrent.
 The management console selects one Sehuatang forum per crawl and reports list
 page and per-thread progress. Requests stay serialized at the source's 2-second
 minimum interval, so a one-page run can still take over a minute.
+Captured posts are shown in a dedicated result gallery on the same console
+page, with forum, post time, detected code, image count, resource types, total
+size and a detail view for every magnet, torrent or ED2K link.
 
 `import momo` supports MOMO CSV exports with magnet and ED2K links. Dry-run mode
 streams the file twice, reports link/degraded statistics, and never needs a
@@ -414,6 +417,7 @@ Key API groups:
   preview/apply/audit;
 - `/api/emby/*`, `/api/stats/scrape`, `/api/movies/unscraped` for library
   coverage and metadata health;
+- `/api/sehuatang/results` for the captured-post gallery and its source stats;
 - `/api/archive/rules`, `/api/archive/runs`, `/api/archive/extract` for
   automatic archive extraction;
 - `/api/exchange/export|import|import/upload` for JSON/ZIP exchange;

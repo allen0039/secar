@@ -111,14 +111,15 @@ func (s *Store) ExportExchange(ctx context.Context, movieID string, limit int, i
 
 func (s *Store) contentPostByID(ctx context.Context, id string) (*domain.ContentPost, error) {
 	var post domain.ContentPost
-	var forumID, author, published, body, warningsJSON string
+	var forumID, author, published, body, warningsJSON, metadataJSON string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, source_id, external_id, coalesce(forum_id,''), title, url,
 			coalesce(author,''), coalesce(published_at,''), coalesce(body_text,''),
-			content_hash, coalesce(parse_warnings_json,'[]'::jsonb)::text, fetched_at
+			content_hash, coalesce(parse_warnings_json,'[]'::jsonb)::text,
+			coalesce(metadata_json,'{}'::jsonb)::text, fetched_at
 		FROM content_posts WHERE id = $1`, id,
 	).Scan(&post.ID, &post.SourceID, &post.ExternalID, &forumID, &post.Title, &post.URL,
-		&author, &published, &body, &post.ContentHash, &warningsJSON, &post.FetchedAt)
+		&author, &published, &body, &post.ContentHash, &warningsJSON, &metadataJSON, &post.FetchedAt)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -127,6 +128,7 @@ func (s *Store) contentPostByID(ctx context.Context, id string) (*domain.Content
 	post.PublishedAt = published
 	post.BodyText = body
 	_ = json.Unmarshal([]byte(warningsJSON), &post.ParseWarnings)
+	decodeContentPostMetadata(metadataJSON, &post)
 	return &post, nil
 }
 

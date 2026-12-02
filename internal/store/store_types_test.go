@@ -45,7 +45,9 @@ func TestJSONBRoundTrip(t *testing.T) {
 	post := domain.ContentPost{
 		SourceID: "sehuatang", ExternalID: "jsonb-post", Title: "jsonb post",
 		URL: "https://example.invalid/jsonb", ContentHash: "jsonb-hash",
+		Images:        []string{"https://example.invalid/cover.jpg"},
 		ParseWarnings: []string{},
+		Metadata:      map[string]any{"resolution": "1080p"},
 	}
 	if err := st.UpsertContentPostRecord(ctx, &post); err != nil {
 		t.Fatal(err)
@@ -56,6 +58,12 @@ func TestJSONBRoundTrip(t *testing.T) {
 	}
 	if stored.ParseWarnings == nil || len(stored.ParseWarnings) != 0 {
 		t.Fatalf("empty parse warnings round trip = %#v", stored.ParseWarnings)
+	}
+	if len(stored.Images) != 1 || stored.Images[0] != "https://example.invalid/cover.jpg" {
+		t.Fatalf("images round trip = %#v", stored.Images)
+	}
+	if stored.Metadata["resolution"] != "1080p" {
+		t.Fatalf("metadata round trip = %#v", stored.Metadata)
 	}
 
 	resource := domain.Resource{

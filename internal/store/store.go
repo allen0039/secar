@@ -1072,25 +1072,57 @@ func upsertContentPostTx(ctx context.Context, tx *sql.Tx, post *domain.ContentPo
 		warnings = []string{}
 	}
 	warningsJSON, _ := json.Marshal(warnings)
+	metadataJSON := contentPostMetadataJSON(post)
 	t := now()
 	var created bool
 	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO content_posts(id, source_id, external_id, forum_id, title, url, author,
-			published_at, body_text, content_hash, parse_warnings_json, fetched_at)
-		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)
+			published_at, body_text, content_hash, parse_warnings_json, metadata_json, fetched_at)
+		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13)
 		ON CONFLICT(source_id, external_id) DO UPDATE SET forum_id=excluded.forum_id,
 			title=excluded.title, url=excluded.url, author=excluded.author,
 			published_at=excluded.published_at, body_text=excluded.body_text,
 			content_hash=excluded.content_hash, parse_warnings_json=excluded.parse_warnings_json,
+			metadata_json=content_posts.metadata_json || excluded.metadata_json,
 			fetched_at=excluded.fetched_at
 		RETURNING id, (xmax = 0)
 	`, post.ID, post.SourceID, post.ExternalID, nullable(post.ForumID), post.Title,
 		post.URL, nullable(post.Author), nullable(post.PublishedAt), nullable(post.BodyText),
-		post.ContentHash, string(warningsJSON), t).Scan(&post.ID, &created); err != nil {
+		post.ContentHash, string(warningsJSON), metadataJSON, t).Scan(&post.ID, &created); err != nil {
 		return false, mapError(err)
 	}
 	post.FetchedAt = t
 	return created, nil
+}
+
+func contentPostMetadataJSON(post *domain.ContentPost) string {
+	metadata := make(map[string]any, len(post.Metadata)+1)
+	for key, value := range post.Metadata {
+		if strings.TrimSpace(key) != "" {
+			metadata[key] = value
+		}
+	}
+	if len(post.Images) > 0 {
+		metadata["images"] = post.Images
+	}
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		return "{}"
+	}
+	return string(encoded)
+}
+
+func decodeContentPostMetadata(raw string, post *domain.ContentPost) {
+	if strings.TrimSpace(raw) == "" {
+		return
+	}
+	if json.Unmarshal([]byte(raw), &post.Metadata) != nil {
+		return
+	}
+	if value, ok := post.Metadata["images"]; ok {
+		encoded, _ := json.Marshal(value)
+		_ = json.Unmarshal(encoded, &post.Images)
+	}
 }
 
 func (s *Store) SaveContentBundle(ctx context.Context, post *domain.ContentPost, resources []domain.Resource) error {
@@ -1118,16 +1150,17 @@ func (s *Store) SaveContentBundle(ctx context.Context, post *domain.ContentPost,
 
 func (s *Store) ContentPostByExternalID(ctx context.Context, sourceID, externalID string) (*domain.ContentPost, error) {
 	var post domain.ContentPost
-	var forumID, author, published, body, warningsJSON string
+	var forumID, author, published, body, warningsJSON, metadataJSON string
 	var fetched time.Time
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, source_id, external_id, coalesce(forum_id,''), title, url,
 			coalesce(author,''), coalesce(published_at,''), coalesce(body_text,''),
-			content_hash, coalesce(parse_warnings_json,'[]'::jsonb)::text, fetched_at
+			content_hash, coalesce(parse_warnings_json,'[]'::jsonb)::text,
+			coalesce(metadata_json,'{}'::jsonb)::text, fetched_at
 		FROM content_posts WHERE source_id = $1 AND external_id = $2`,
 		sourceID, externalID,
 	).Scan(&post.ID, &post.SourceID, &post.ExternalID, &forumID, &post.Title, &post.URL,
-		&author, &published, &body, &post.ContentHash, &warningsJSON, &fetched)
+		&author, &published, &body, &post.ContentHash, &warningsJSON, &metadataJSON, &fetched)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -1137,6 +1170,7 @@ func (s *Store) ContentPostByExternalID(ctx context.Context, sourceID, externalI
 	post.BodyText = body
 	post.FetchedAt = fetched
 	_ = json.Unmarshal([]byte(warningsJSON), &post.ParseWarnings)
+	decodeContentPostMetadata(metadataJSON, &post)
 	return &post, nil
 }
 

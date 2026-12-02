@@ -1,6 +1,7 @@
 package sehuatang
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/PuerkitoBio/goquery"
 
 	"mgb-light/internal/fetch"
 	"mgb-light/internal/torrentmeta"
@@ -53,6 +56,41 @@ func TestParseListDeduplicatesAndFindsPagination(t *testing.T) {
 	}
 	if page.Role != "list" {
 		t.Fatalf("page role = %q", page.Role)
+	}
+}
+
+func TestParseDetailCollectsSafePostImages(t *testing.T) {
+	body := []byte(`<!doctype html><html><body>
+	<h1 class="ts"><span id="thread_subject">EBWH-361 image fixture</span></h1>
+	<div id="postlist"><div id="post_1">
+		<div class="authi"><a class="xw1">author</a><em id="authorposton1"><span title="2026-01-02 03:04:05">date</span></em></div>
+		<table><tr><td class="t_f" id="postmessage_1">
+			<img src="static/image/smiley/default/smile.gif">
+			<img src="attachments/day_1/cover.jpg">
+			<img file="attachments/day_1/cover-hd.jpg" src="attachments/day_1/thumb.jpg">
+			<img zoomfile="attachments/day_1/cover-hd.jpg" file="attachments/day_1/cover-hd.jpg">
+			<img src="https://elsewhere.invalid/not-allowed.jpg">
+		</td></tr></table>
+	</div></div>
+	</body></html>`)
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, _, err := parseDetailDocument(
+		doc,
+		"https://sehuatang.invalid/thread-1-1-1.html",
+		"https://sehuatang.invalid/",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"https://sehuatang.invalid/attachments/day_1/cover.jpg",
+		"https://sehuatang.invalid/attachments/day_1/cover-hd.jpg",
+	}
+	if strings.Join(parsed.Post.Images, "|") != strings.Join(want, "|") {
+		t.Fatalf("images = %#v, want %#v", parsed.Post.Images, want)
 	}
 }
 

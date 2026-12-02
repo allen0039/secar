@@ -534,6 +534,7 @@ func parseDetailDocument(doc *goquery.Document, threadURL, baseURL string) (Pars
 	if post.BodyText == "" {
 		post.ParseWarnings = append(post.ParseWarnings, "missing_body")
 	}
+	post.Images = postImages(bodySelection, baseURL)
 
 	var resources []domain.Resource
 	bodySelection.Find("div.blockcode > div[id^=code_] > ol > li").Each(func(_ int, item *goquery.Selection) {
@@ -587,6 +588,36 @@ func parseDetailDocument(doc *goquery.Document, threadURL, baseURL string) (Pars
 		resources[index].BodyText = post.BodyText
 	}
 	return ParsedPost{Post: post, Resources: resources, ParseWarnings: post.ParseWarnings}, attachments, nil
+}
+
+func postImages(body *goquery.Selection, baseURL string) []string {
+	const maximum = 24
+	seen := map[string]bool{}
+	images := make([]string, 0, 8)
+	body.Find("img").EachWithBreak(func(_ int, image *goquery.Selection) bool {
+		raw := strings.TrimSpace(image.AttrOr("zoomfile", ""))
+		if raw == "" {
+			raw = strings.TrimSpace(image.AttrOr("file", ""))
+		}
+		if raw == "" {
+			raw = strings.TrimSpace(image.AttrOr("data-src", ""))
+		}
+		if raw == "" {
+			raw = strings.TrimSpace(image.AttrOr("src", ""))
+		}
+		resolved := resolveURLValue(baseURL, raw)
+		lower := strings.ToLower(resolved)
+		if resolved == "" ||
+			strings.Contains(lower, "/static/image/smiley/") ||
+			strings.Contains(lower, "/static/image/common/") ||
+			seen[resolved] {
+			return true
+		}
+		seen[resolved] = true
+		images = append(images, resolved)
+		return len(images) < maximum
+	})
+	return images
 }
 
 func postCodes(title, body string, resources []domain.Resource) []string {
