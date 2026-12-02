@@ -213,8 +213,9 @@ func (s *Server) syncSehuatang(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listSehuatangForums(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"forums":           sehuatang.Forums(),
-		"default_forum_id": sehuatang.DefaultForumID,
+		"forums":            sehuatang.Forums(),
+		"collection_forums": sehuatang.CollectionForums(),
+		"default_forum_id":  sehuatang.DefaultForumID,
 	})
 }
 

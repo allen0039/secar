@@ -167,6 +167,40 @@ func TestForumCatalogIncludesComprehensiveBoardTypes(t *testing.T) {
 	}
 }
 
+func TestCollectionForumsExcludeUnsupportedGroups(t *testing.T) {
+	excludedGroups := map[string]bool{
+		"在线视频区": true,
+		"色花文学":  true,
+		"色花图片":  true,
+		"原档收藏":  true,
+	}
+	seen := map[string]string{}
+	for _, forum := range CollectionForums() {
+		if excludedGroups[forum.Group] {
+			t.Fatalf("collection catalog includes excluded group %q forum %#v", forum.Group, forum)
+		}
+		seen[forum.ID] = forum.Group
+	}
+	for _, forum := range Forums() {
+		if forum.Group == "在线视频区" || forum.Group == "色花文学" ||
+			forum.Group == "色花图片" || forum.Group == "原档收藏" {
+			if _, ok := seen[forum.ID]; ok {
+				t.Fatalf("excluded forum %s (%s) appears in collection catalog", forum.ID, forum.Group)
+			}
+		}
+	}
+	if IsCollectionForum("41") || IsCollectionForum("154") ||
+		IsCollectionForum("155") || IsCollectionForum("145") {
+		t.Fatal("excluded forum was accepted for collection")
+	}
+	if !IsCollectionForum("103") || !IsCollectionForum("95") {
+		t.Fatal("supported forum was rejected for collection")
+	}
+	if IsCollectionForum("99999") {
+		t.Fatal("unknown forum was accepted for collection")
+	}
+}
+
 func TestParseListCapturesThreadType(t *testing.T) {
 	body := []byte(`<!doctype html><html><body><table>
 	<tbody id="normalthread_3954600">

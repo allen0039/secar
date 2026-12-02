@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"mgb-light/internal/config"
+	"mgb-light/internal/discovery/sehuatang"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/integrations"
 	"mgb-light/internal/store"
@@ -140,6 +141,18 @@ func TestCollectionPlanUpdateRequiresExistingPlan(t *testing.T) {
 	})
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("update missing plan error = %v", err)
+	}
+}
+
+func TestCollectionPlanRejectsExcludedForumGroups(t *testing.T) {
+	for _, forumID := range []string{"41", "154", "155", "145"} {
+		plan := &domain.CollectionPlan{
+			Name: "不支持的定时采集", SourceID: sehuatang.SourceID, ForumID: forumID,
+			StartPage: 1, EndPage: 1, IntervalMinutes: 60,
+		}
+		if err := normalizeCollectionPlan(plan); err == nil {
+			t.Fatalf("excluded forum %s was accepted", forumID)
+		}
 	}
 }
 

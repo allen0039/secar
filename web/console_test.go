@@ -84,4 +84,16 @@ func TestConsoleSeparatesCollectionWorkspace(t *testing.T) {
 	if !strings.Contains(pool, `id="collect-results"`) {
 		t.Fatal("resource pool no longer shows collected results")
 	}
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`state.collectionForums = collectionForums;`,
+		`for (const forum of collectionForums)`,
+	} {
+		if !strings.Contains(string(script), want) {
+			t.Fatalf("console collection forum filtering is missing %q", want)
+		}
+	}
 }

@@ -104,6 +104,9 @@ func normalizeCollectionPlan(plan *domain.CollectionPlan) error {
 	if _, err := sehuatang.ForumListURL(plan.ForumID); err != nil {
 		return errors.New("请选择有效的论坛分区")
 	}
+	if !sehuatang.IsCollectionForum(plan.ForumID) {
+		return errors.New("该论坛分区不在定时采集范围内")
+	}
 	if plan.TypeID != "" && !strings.EqualFold(plan.TypeID, "all") {
 		if _, ok := sehuatang.ForumThreadType(plan.ForumID, plan.TypeID); !ok {
 			return errors.New("所选内容类型不属于该分区")
@@ -164,6 +167,9 @@ func (a *App) StartCollectionPlan(id string) (*tasks.Operation, error) {
 	if !plan.Enabled {
 		return nil, errors.New("采集计划已暂停，请先启用")
 	}
+	if !sehuatang.IsCollectionForum(plan.ForumID) {
+		return nil, errors.New("该论坛分区不在定时采集范围内")
+	}
 	if err := a.checkCollectionReady(); err != nil {
 		return nil, err
 	}
@@ -210,6 +216,13 @@ func (a *App) runScheduledCollectionPlan(ctx context.Context, planID string) (*d
 		// record the reason and wait for the plan's own cadence.
 		return a.deferCollectionPlan(ctx, planID, err)
 	}
+	plan, err := a.Store.CollectionPlanByID(ctx, planID)
+	if err != nil {
+		return nil, err
+	}
+	if !sehuatang.IsCollectionForum(plan.ForumID) {
+		return a.deferCollectionPlan(ctx, planID, errors.New("该论坛分区不在定时采集范围内"))
+	}
 	value, err := a.RunTaskSerialized(ctx, "sehuatang", "sehuatang_sync",
 		"Scheduled collection plan", 30*time.Minute, func(ctx context.Context) (any, error) {
 			return a.runCollectionPlan(ctx, planID, nil)
@@ -232,6 +245,9 @@ func (a *App) runCollectionPlan(ctx context.Context, planID string, progress fun
 	}
 	if !plan.Enabled {
 		return nil, errors.New("采集计划已暂停")
+	}
+	if !sehuatang.IsCollectionForum(plan.ForumID) {
+		return nil, errors.New("该论坛分区不在定时采集范围内")
 	}
 	run := &domain.CollectionPlanRun{
 		PlanID: plan.ID, Status: "running", ForumID: plan.ForumID, TypeID: plan.TypeID,

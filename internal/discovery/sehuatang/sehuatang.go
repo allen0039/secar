@@ -70,6 +70,13 @@ var comprehensiveThreadTypes = []ThreadType{
 	{ID: "662", Name: "版务"},
 }
 
+var collectionExcludedGroups = map[string]struct{}{
+	"在线视频区": {},
+	"色花文学":  {},
+	"色花图片":  {},
+	"原档收藏":  {},
+}
+
 var forums = []Forum{
 	{ID: "2", Name: "国产原创", Group: "原创BT电影", Kind: ForumKindMedia},
 	{ID: "36", Name: "亚洲无码", Group: "原创BT电影", Kind: ForumKindMedia},
@@ -463,10 +470,34 @@ func (c *Client) report(progress SyncProgress) {
 func Forums() []Forum {
 	out := make([]Forum, len(forums))
 	for index, forum := range forums {
-		out[index] = forum
-		out[index].ThreadTypes = append([]ThreadType(nil), forum.ThreadTypes...)
+		out[index] = cloneForum(forum)
 	}
 	return out
+}
+
+func CollectionForums() []Forum {
+	out := make([]Forum, 0, len(forums))
+	for _, forum := range forums {
+		if _, excluded := collectionExcludedGroups[forum.Group]; excluded {
+			continue
+		}
+		out = append(out, cloneForum(forum))
+	}
+	return out
+}
+
+func IsCollectionForum(forumID string) bool {
+	forum, ok := ForumByID(forumID)
+	if !ok {
+		return false
+	}
+	_, excluded := collectionExcludedGroups[forum.Group]
+	return !excluded
+}
+
+func cloneForum(forum Forum) Forum {
+	forum.ThreadTypes = append([]ThreadType(nil), forum.ThreadTypes...)
+	return forum
 }
 
 func ForumByID(forumID string) (Forum, bool) {

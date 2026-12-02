@@ -204,6 +204,9 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 	if _, err := sehuatang.ForumListURL(forumID); err != nil {
 		return nil, err
 	}
+	if !sehuatang.IsCollectionForum(forumID) {
+		return nil, errors.New("该论坛分区不在采集范围内")
+	}
 	allThreadTypes := strings.EqualFold(strings.TrimSpace(typeID), "all")
 	typeID = strings.TrimSpace(typeID)
 	if allThreadTypes {
@@ -976,6 +979,9 @@ func (a *App) StartSehuatangSync(options SehuatangSyncOptions) (*tasks.Operation
 	}
 	if _, err := sehuatang.ForumListURL(forumID); err != nil {
 		return nil, err
+	}
+	if !sehuatang.IsCollectionForum(forumID) {
+		return nil, errors.New("该论坛分区不在采集范围内")
 	}
 	typeID := strings.TrimSpace(options.TypeID)
 	if !strings.EqualFold(typeID, "all") && typeID == "" {

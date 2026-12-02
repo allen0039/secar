@@ -26,6 +26,7 @@ const state = {
     pageSize: 12,
   },
   forums: [],
+  collectionForums: [],
   tasks: [],
   lastRunning: 0,
   lastRunningKinds: new Set(),
@@ -2294,6 +2295,10 @@ function collectionForumLabel(plan) {
   return `${name} · ${type?.name || plan.type_id}`;
 }
 
+function collectionForumAllowed(forumID) {
+  return (state.collectionForums || []).some((forum) => forum.id === String(forumID || ""));
+}
+
 function collectionIntervalLabel(minutes) {
   return collectionIntervalLabels[Number(minutes)] || `每 ${Number(minutes) || 0} 分钟`;
 }
@@ -2335,9 +2340,10 @@ function renderCollectionPlans() {
 }
 
 function createCollectionPlanCard(plan) {
-  const statusClass = !plan.enabled ? "pending" : plan.last_status === "failed" ? "failed" :
+  const forumAvailable = collectionForumAllowed(plan.forum_id);
+  const statusClass = !forumAvailable ? "failed" : !plan.enabled ? "pending" : plan.last_status === "failed" ? "failed" :
     plan.last_status === "running" ? "running" : plan.last_status === "completed" ? "succeeded" : "pending";
-  const statusText = !plan.enabled ? "已暂停" : plan.last_status === "failed" ? "上次失败" :
+  const statusText = !forumAvailable ? "分区已停用" : !plan.enabled ? "已暂停" : plan.last_status === "failed" ? "上次失败" :
     plan.last_status === "running" ? "运行中" : "正常";
   const card = el("article", { className: `collection-plan-card${plan.enabled ? "" : " is-paused"}` });
   const head = el("div", { className: "collection-plan-head" },
@@ -2353,6 +2359,9 @@ function createCollectionPlanCard(plan) {
   if ((plan.exclude_keywords || []).length) {
     tags.append(el("span", { className: "tag", text: `排除 ${(plan.exclude_keywords || []).join(" / ")}` }));
   }
+  if (!forumAvailable) {
+    tags.append(el("span", { className: "tag", text: "原分区已不在定时采集范围，请编辑并重新选择" }));
+  }
   const times = el("div", { className: "collection-plan-times" },
     el("span", {}, "上次 ", el("b", { text: plan.last_run_at ? formatTime(plan.last_run_at) : "尚未执行" })),
     el("span", {}, "下次 ", el("b", { text: plan.enabled ? formatTime(plan.next_run_at) : "已暂停" })));
@@ -2361,7 +2370,7 @@ function createCollectionPlanCard(plan) {
     collectionPlanStat("资源", plan.last_resources),
     collectionPlanStat("上次", plan.last_status === "completed" ? "完成" : plan.last_status === "failed" ? "失败" : "—"));
   const run = el("button", { className: "button subtle small-button", type: "button", text: "立即运行" });
-  run.disabled = !plan.enabled;
+  run.disabled = !plan.enabled || !forumAvailable;
   run.addEventListener("click", () => withBusy(run, async () => {
     const task = await api(`/api/collection-plans/${encodeURIComponent(plan.id)}/run`, { method: "POST", body: {} });
     toast("采集计划已开始运行");
@@ -2373,6 +2382,7 @@ function createCollectionPlanCard(plan) {
     className: "button ghost small-button", type: "button",
     text: plan.enabled ? "暂停" : "启用",
   });
+  toggle.disabled = !forumAvailable;
   toggle.addEventListener("click", () => withBusy(toggle, async () => {
     await saveCollectionPlanPayload(plan.id, collectionPlanPayloadFromPlan(plan, { enabled: !plan.enabled }));
     toast(plan.enabled ? "采集计划已暂停" : "采集计划已启用");
@@ -2413,15 +2423,17 @@ function collectionPlanPayloadFromPlan(plan, overrides = {}) {
 }
 
 async function loadSehuatangForums() {
-  const select = q("#sehuatang-forum");
-  if (!select) return;
   const data = await api("/api/sehuatang/forums");
   const forums = Array.isArray(data.forums) ? data.forums : [];
+  const collectionForums = Array.isArray(data.collection_forums) ? data.collection_forums : forums;
   state.forums = forums;
+  state.collectionForums = collectionForums;
+  const select = q("#sehuatang-forum");
+  if (!select) return;
   const previous = localStorage.getItem("sehuatang.forum_id") || data.default_forum_id || "103";
   clear(select);
   const groups = new Map();
-  for (const forum of forums) {
+  for (const forum of collectionForums) {
     const group = forum.group || "其他";
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(forum);
@@ -2433,7 +2445,9 @@ async function loadSehuatangForums() {
   }
   select.value = Array.from(select.options).some((option) => option.value === previous)
     ? previous
-    : (data.default_forum_id || "103");
+    : (collectionForums.some((forum) => forum.id === String(data.default_forum_id || "103"))
+      ? String(data.default_forum_id || "103")
+      : (collectionForums[0]?.id || ""));
   updateSehuatangThreadTypes();
 }
 
@@ -2922,22 +2936,35 @@ function fillCollectionPlanForums(plan = null, preserveSelection = false) {
   const previousType = q("#collection-plan-type")?.value || "";
   clear(select);
   select.append(el("option", { value: "", text: "正在读取分区…" }));
-  if (!(state.forums || []).length) return;
+  const forums = state.collectionForums || [];
+  if (!forums.length) return;
+  const planForumID = String(plan?.forum_id || "");
+  const planForumAvailable = !planForumID || collectionForumAllowed(planForumID);
   const groups = new Map();
-  for (const forum of state.forums) {
+  for (const forum of forums) {
     const group = forum.group || "其他";
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(forum);
   }
   clear(select);
-  select.append(el("option", { value: "", text: "请选择分区" }));
+  select.append(el("option", {
+    value: "",
+    text: planForumAvailable ? "请选择分区" : "原分区已不在定时采集范围，请重新选择",
+  }));
   for (const [group, forums] of groups) {
     const optgroup = el("optgroup", { label: group });
     for (const forum of forums) optgroup.append(el("option", { value: forum.id, text: forum.name }));
     select.append(optgroup);
   }
-  select.value = String(plan?.forum_id || (preserveSelection ? previousForum : "") ||
-    localStorage.getItem("sehuatang.forum_id") || "103");
+  let selectedForum = "";
+  if (planForumID) {
+    selectedForum = planForumAvailable ? planForumID : "";
+  } else {
+    const candidate = (preserveSelection ? previousForum : "") ||
+      localStorage.getItem("sehuatang.forum_id") || "103";
+    selectedForum = collectionForumAllowed(candidate) ? candidate : (forums[0]?.id || "");
+  }
+  select.value = String(selectedForum);
   if (!Array.from(select.options).some((option) => option.value === select.value)) select.value = "";
   updateCollectionPlanThreadTypes(plan?.type_id || (preserveSelection ? previousType : "") || "");
 }
@@ -2953,7 +2980,7 @@ function setCollectionInterval(minutes) {
 
 function updateCollectionPlanThreadTypes(preferred = "") {
   const forumID = q("#collection-plan-forum")?.value || "";
-  const forum = (state.forums || []).find((item) => item.id === forumID);
+  const forum = (state.collectionForums || []).find((item) => item.id === forumID);
   const wrap = q("#collection-plan-type-wrap");
   const select = q("#collection-plan-type");
   if (!wrap || !select) return;

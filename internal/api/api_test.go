@@ -804,6 +804,22 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 	if status != http.StatusOK || len(forumsBody["forums"].([]any)) < 6 || forumsBody["default_forum_id"] != "103" {
 		t.Fatalf("forum catalog status=%d body=%#v", status, forumsBody)
 	}
+	collectionForums, ok := forumsBody["collection_forums"].([]any)
+	if !ok || len(collectionForums) == 0 {
+		t.Fatalf("collection forum catalog missing: %#v", forumsBody)
+	}
+	excludedGroups := map[string]bool{
+		"在线视频区": true,
+		"色花文学":  true,
+		"色花图片":  true,
+		"原档收藏":  true,
+	}
+	for _, raw := range collectionForums {
+		forum := raw.(map[string]any)
+		if excludedGroups[forum["group"].(string)] {
+			t.Fatalf("collection forum catalog includes %#v", forum)
+		}
+	}
 
 	cookieSecret := "cookie-" + randomHex(t)
 	avfanCookieSecret := "sess_af=avfan-" + randomHex(t)
@@ -831,6 +847,11 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 		"max_pages": 1, "forum_id": "not-a-forum",
 	}, token); status != http.StatusBadRequest {
 		t.Fatalf("invalid forum sync status=%d", status)
+	}
+	if status, _, _ := env.request(t, http.MethodPost, "/api/sehuatang/sync", map[string]any{
+		"max_pages": 1, "forum_id": "41",
+	}, token); status != http.StatusBadRequest {
+		t.Fatalf("excluded forum sync status=%d", status)
 	}
 	status, planBody, _ := env.request(t, http.MethodPost, "/api/collection-plans", map[string]any{
 		"name":             "SeHuaTang 每日采集",
@@ -870,6 +891,11 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 		"name": "invalid pages", "forum_id": "95", "start_page": 3, "end_page": 2,
 	}, token); status != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid collection plan status=%d", status)
+	}
+	if status, _, _ := env.request(t, http.MethodPost, "/api/collection-plans", map[string]any{
+		"name": "excluded forum", "forum_id": "41", "start_page": 1, "end_page": 1,
+	}, token); status != http.StatusUnprocessableEntity {
+		t.Fatalf("excluded forum collection plan status=%d", status)
 	}
 	if status, _, _ := env.request(t, http.MethodDelete,
 		"/api/collection-plans/"+planID, nil, token); status != http.StatusNoContent {
