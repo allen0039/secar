@@ -333,6 +333,13 @@ func TestDetailJSONLDAndInfoRows(t *testing.T) {
 	if !strings.Contains(movie.Description, "歯医者さん") {
 		t.Fatalf("description = %q", movie.Description)
 	}
+	if trailer, _ := movie.Metadata["trailer_url"].(string); trailer != "https://media.invalid/fixture/ebwh00361mmb.mp4" {
+		t.Fatalf("trailer = %q", trailer)
+	}
+	screenshots, _ := movie.Metadata["screenshots"].([]string)
+	if len(screenshots) != 15 || !strings.Contains(screenshots[0], "/samples/hm/HMaatV/l_1.jpg") {
+		t.Fatalf("screenshots = %#v", screenshots)
+	}
 	if len(movie.ParseWarnings) != 0 {
 		t.Fatalf("unexpected warnings = %#v", movie.ParseWarnings)
 	}

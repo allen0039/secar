@@ -805,14 +805,6 @@ input[type="checkbox"] { width: 1rem; min-height: 0; height: 1rem; padding: 0; a
 }
 .collection-card:hover, .collection-card:focus-visible { transform: translateY(-2px); box-shadow: var(--shadow-lift); border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
 .collection-cover { aspect-ratio: 16 / 10; }
-.collection-collage-grid { position: absolute; inset: 0; display: grid; gap: 1px; }
-.collection-collage-grid.is-one { grid-template-columns: 1fr; }
-.collection-collage-grid.is-two { grid-template-columns: repeat(2, 1fr); }
-.collection-collage-grid.is-three { grid-template-columns: 1.4fr 1fr; grid-template-rows: repeat(2, 1fr); }
-.collection-collage-grid.is-three img:first-child { grid-row: 1 / 3; }
-.collection-collage-grid.is-four { grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(2, 1fr); }
-.collection-collage-grid img { width: 100%; height: 100%; object-fit: cover; min-height: 0; }
-.collection-collage .cover-placeholder { opacity: .25; }
 .collection-image-count {
   position: absolute;
   right: .4rem;
@@ -1103,9 +1095,10 @@ td small { display: block; color: var(--muted); font-size: .66rem; max-width: 34
   float: right;
   margin: .8rem .8rem 0 0;
 }
-.collection-gallery { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .4rem; }
-.collection-shot { display: block; aspect-ratio: 1; overflow: hidden; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); }
-.collection-shot img { width: 100%; height: 100%; object-fit: cover; }
+.collection-gallery, .detail-gallery { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .4rem; }
+.collection-shot, .detail-shot { display: block; aspect-ratio: 1; overflow: hidden; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); }
+.collection-shot img, .detail-shot img { width: 100%; height: 100%; object-fit: cover; }
+.detail-trailer { display: block; width: 100%; max-height: 28rem; border: 1px solid var(--line); border-radius: 12px; background: #000; }
 .resource-list { display: grid; gap: .4rem; }
 .resource-card {
   display: grid;

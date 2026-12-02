@@ -1186,6 +1186,39 @@ func mergeMovie(destination *domain.Movie, source *domain.Movie) {
 	if len(source.ParseWarnings) > 0 {
 		destination.ParseWarnings = source.ParseWarnings
 	}
+	mergeMovieMetadata(destination, source.Metadata)
+}
+
+func mergeMovieMetadata(destination *domain.Movie, source map[string]any) {
+	if len(source) == 0 {
+		return
+	}
+	if destination.Metadata == nil {
+		destination.Metadata = map[string]any{}
+	}
+	for key, value := range source {
+		if key == "field_authorship" {
+			continue
+		}
+		if !hasMetadataValue(destination.Metadata[key]) {
+			destination.Metadata[key] = value
+		}
+	}
+}
+
+func hasMetadataValue(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(typed) != ""
+	case []string:
+		return len(typed) > 0
+	case []any:
+		return len(typed) > 0
+	default:
+		return true
+	}
 }
 
 // ProbeSettings tests a candidate proxy snapshot against a fixed, non-secret

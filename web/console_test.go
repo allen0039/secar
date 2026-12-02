@@ -54,6 +54,28 @@ func TestConsoleAssetKeepsSecurityFixes(t *testing.T) {
 	}
 }
 
+func TestConsoleShowsSingleCollectionCoverAndMovieMedia(t *testing.T) {
+	data, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(data)
+	for _, want := range []string{
+		`const coverURL = safeImageURL(movie.cover_url) || images[0] || "";`,
+		`function movieScreenshots(movie)`,
+		`function movieTrailerURL(movie)`,
+		`className: "detail-trailer"`,
+		`className: "detail-gallery"`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("console media rendering is missing %q", want)
+		}
+	}
+	if strings.Contains(source, `for (const url of images.slice(0, 4))`) {
+		t.Fatal("resource pool still renders a four-image collage")
+	}
+}
+
 func TestConsoleSeparatesCollectionWorkspace(t *testing.T) {
 	page, err := Files.ReadFile("console/index.html")
 	if err != nil {

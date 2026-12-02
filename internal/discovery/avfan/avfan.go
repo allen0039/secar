@@ -279,6 +279,7 @@ type videoObject struct {
 	Name         string `json:"name"`
 	Description  string `json:"description"`
 	ThumbnailURL string `json:"thumbnailUrl"`
+	ContentURL   string `json:"contentUrl"`
 	URL          string `json:"url"`
 	UploadDate   string `json:"uploadDate"`
 	Duration     string `json:"duration"`
@@ -293,12 +294,18 @@ func parseDetail(body []byte, baseURL string) (*domain.Movie, error) {
 	if err != nil {
 		return nil, err
 	}
-	movie := &domain.Movie{SourceID: SourceID}
+	movie := &domain.Movie{
+		SourceID: SourceID,
+		Metadata: map[string]any{},
+	}
 	video, foundVideo := findVideoObject(doc)
 	if foundVideo {
 		movie.Title = strings.TrimSpace(video.Name)
 		movie.Description = htmlText(video.Description)
 		movie.CoverURL = strings.TrimSpace(video.ThumbnailURL)
+		if strings.TrimSpace(video.ContentURL) != "" {
+			movie.Metadata["trailer_url"] = strings.TrimSpace(video.ContentURL)
+		}
 		if movie.CoverURL == "" {
 			movie.CoverURL = strings.TrimSpace(doc.Find(`meta[property="og:image"]`).AttrOr("content", ""))
 		}
@@ -325,6 +332,9 @@ func parseDetail(body []byte, baseURL string) (*domain.Movie, error) {
 	}
 	if movie.CoverURL == "" {
 		movie.CoverURL = strings.TrimSpace(doc.Find(`meta[property="og:image"]`).AttrOr("content", ""))
+	}
+	if images := sampleImages(doc, baseURL); len(images) > 0 {
+		movie.Metadata["screenshots"] = images
 	}
 
 	info, cast, tags, _ := parseInfo(doc)
@@ -405,6 +415,31 @@ func parseDetail(body []byte, baseURL string) (*domain.Movie, error) {
 		movie.ParseWarnings = append(movie.ParseWarnings, "missing_description")
 	}
 	return movie, nil
+}
+
+func sampleImages(doc *goquery.Document, baseURL string) []string {
+	seen := map[string]bool{}
+	images := make([]string, 0, 8)
+	doc.Find(`a[data-fancybox="gallery"][data-caption], a[data-fancybox="gallery"]`).Each(func(_ int, item *goquery.Selection) {
+		caption := strings.ToLower(strings.TrimSpace(item.AttrOr("data-caption", "")))
+		if caption == "cover" || caption == "trailer" {
+			return
+		}
+		raw := strings.TrimSpace(item.AttrOr("href", ""))
+		if raw == "" {
+			raw = imageSource(item.Find("img").First())
+		}
+		resolved := absoluteURL(baseURL, raw)
+		lower := strings.ToLower(resolved)
+		if resolved == "" ||
+			(!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) ||
+			seen[resolved] {
+			return
+		}
+		seen[resolved] = true
+		images = append(images, resolved)
+	})
+	return images
 }
 
 func findVideoObject(doc *goquery.Document) (videoObject, bool) {

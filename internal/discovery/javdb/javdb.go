@@ -276,6 +276,12 @@ func parseDetail(doc *goquery.Document, pageURL string) *domain.Movie {
 	movie.Rating, movie.RatingCount = parseRating(panelValue(doc, "Rating", "評分", "评分"))
 	movie.Tags = uniqueTexts(doc.Find(".movie-tags a, .tags a"))
 	movie.Performers = performerList(doc)
+	if images := previewImages(doc, pageURL); len(images) > 0 {
+		movie.Metadata["screenshots"] = images
+	}
+	if trailer := previewTrailer(doc, pageURL); trailer != "" {
+		movie.Metadata["trailer_url"] = trailer
+	}
 	authorship := map[string]string{}
 	for field, value := range map[string]string{
 		"title":        movie.Title,
@@ -293,6 +299,48 @@ func parseDetail(doc *goquery.Document, pageURL string) *domain.Movie {
 	}
 	movie.Metadata["field_authorship"] = authorship
 	return movie
+}
+
+func previewImages(doc *goquery.Document, pageURL string) []string {
+	seen := map[string]bool{}
+	images := make([]string, 0, 8)
+	doc.Find(".preview-images a[href], .preview-images img, .movie-preview a[href], .movie-preview img").Each(func(_ int, item *goquery.Selection) {
+		raw := strings.TrimSpace(item.AttrOr("href", ""))
+		if raw == "" {
+			raw = imageSource(item)
+		}
+		resolved := absoluteURL(pageURL, raw)
+		lower := strings.ToLower(resolved)
+		if resolved == "" ||
+			(!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) ||
+			seen[resolved] {
+			return
+		}
+		seen[resolved] = true
+		images = append(images, resolved)
+	})
+	return images
+}
+
+func previewTrailer(doc *goquery.Document, pageURL string) string {
+	var result string
+	doc.Find("video[src], video source[src], a[href]").EachWithBreak(func(_ int, item *goquery.Selection) bool {
+		raw := strings.TrimSpace(item.AttrOr("src", ""))
+		if raw == "" {
+			raw = strings.TrimSpace(item.AttrOr("href", ""))
+		}
+		lower := strings.ToLower(raw)
+		fancybox := strings.ToLower(item.AttrOr("data-fancybox", ""))
+		if !strings.Contains(lower, ".mp4") &&
+			!strings.Contains(lower, ".m3u8") &&
+			!strings.Contains(fancybox, "trailer") &&
+			!strings.Contains(fancybox, "video") {
+			return true
+		}
+		result = absoluteURL(pageURL, raw)
+		return result == ""
+	})
+	return result
 }
 
 func panelValue(doc *goquery.Document, labels ...string) string {

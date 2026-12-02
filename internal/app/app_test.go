@@ -115,3 +115,30 @@ func TestInitialAVFanSyncAtWaitsForConfiguredInterval(t *testing.T) {
 		t.Fatalf("initial sync with recent snapshots = %s, want %s", got, want)
 	}
 }
+
+func TestMergeMoviePreservesDetailMetadata(t *testing.T) {
+	destination := domain.Movie{
+		Title: "listing",
+		Metadata: map[string]any{
+			"screenshots": []string{},
+		},
+	}
+	source := domain.Movie{
+		Description: "detail",
+		Metadata: map[string]any{
+			"screenshots": []string{"https://img.test/sample-1.jpg"},
+			"trailer_url": "https://media.test/trailer.mp4",
+		},
+	}
+	mergeMovie(&destination, &source)
+	if destination.Description != "detail" {
+		t.Fatalf("description = %q", destination.Description)
+	}
+	screenshots, _ := destination.Metadata["screenshots"].([]string)
+	if len(screenshots) != 1 || screenshots[0] != "https://img.test/sample-1.jpg" {
+		t.Fatalf("screenshots = %#v", screenshots)
+	}
+	if trailer, _ := destination.Metadata["trailer_url"].(string); trailer != "https://media.test/trailer.mp4" {
+		t.Fatalf("trailer = %q", trailer)
+	}
+}

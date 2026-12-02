@@ -381,6 +381,22 @@ function normalizePerformers(movie) {
   return movie.performers.map((item) => item?.name || "").filter(Boolean);
 }
 
+function movieMetadataList(movie, key) {
+  const value = movie?.metadata?.[key];
+  return Array.isArray(value) ? value : [];
+}
+
+function movieScreenshots(movie) {
+  return movieMetadataList(movie, "screenshots")
+    .map((value) => safeImageURL(value))
+    .filter((value, index, values) => value && values.indexOf(value) === index);
+}
+
+function movieTrailerURL(movie) {
+  const value = String(movie?.metadata?.trailer_url || "").trim();
+  return /^https:\/\/[^/]/i.test(value) ? value : "";
+}
+
 function safeImageURL(url) {
   const value = String(url || "").trim();
   if (/^\/covers\/[^/]+$/i.test(value)) return value;
@@ -543,8 +559,8 @@ function collectionImages(item) {
 function collectionCover(item, code) {
   const images = collectionImages(item);
   const movie = item.movie || {};
-  if (!images.length) {
-    if (movie.cover_url) return createCover("", code, "cover collection-cover", movie.cover_url);
+  const coverURL = safeImageURL(movie.cover_url) || images[0] || "";
+  if (!coverURL) {
     const cover = el("div", { className: "cover collection-cover collection-cover-empty" });
     const kinds = (item.resource_types || []).map(collectionAssetLabel).join(" · ") ||
       (Number(item.image_count || 0) > 0 ? "图片帖" : "无资源");
@@ -556,29 +572,15 @@ function collectionCover(item, code) {
     ));
     return cover;
   }
-  const cover = el("div", { className: "cover collection-cover collection-collage" });
-  cover.append(el("span", { className: "cover-placeholder", text: code }));
-  const grid = el("div", { className: "collection-collage-grid" });
-  const updateGridLayout = () => {
-    const count = Math.min(grid.childElementCount, 4);
-    grid.classList.remove("is-one", "is-two", "is-three", "is-four");
-    if (count) grid.classList.add(["is-one", "is-two", "is-three", "is-four"][count - 1]);
-  };
-  const pendingImages = [];
-  for (const url of images.slice(0, 4)) {
-    const image = el("img", { alt: "", loading: "eager" });
-    image.referrerPolicy = "no-referrer";
-    image.addEventListener("error", () => {
-      image.remove();
-      updateGridLayout();
-    });
-    grid.append(image);
-    pendingImages.push([image, url]);
+  const cover = createCover(
+    coverURL,
+    code,
+    "cover collection-cover",
+    images.find((url) => url !== coverURL) || "",
+  );
+  if (images.length) {
+    cover.append(el("span", { className: "collection-image-count", text: `${images.length} 图` }));
   }
-  updateGridLayout();
-  for (const [image, url] of pendingImages) image.src = url;
-  cover.append(grid);
-  cover.append(el("span", { className: "collection-image-count", text: `${images.length} 图` }));
   return cover;
 }
 
@@ -1283,6 +1285,37 @@ function renderMovieDetail(movie, resources, embyItems = []) {
   copy.append(actions);
   hero.append(copy);
   content.append(hero);
+  const trailerURL = movieTrailerURL(movie);
+  if (trailerURL) {
+    const trailerSection = el("section", { className: "detail-section" }, el("h3", { text: "预告片" }));
+    const player = el("video", {
+      className: "detail-trailer",
+      attrs: { controls: "", preload: "metadata", playsinline: "" },
+    });
+    player.src = trailerURL;
+    if (movie.cover_url) player.poster = safeImageURL(movie.cover_url);
+    player.referrerPolicy = "no-referrer";
+    trailerSection.append(player);
+    content.append(trailerSection);
+  }
+  const screenshots = movieScreenshots(movie);
+  if (screenshots.length) {
+    const gallery = el(
+      "section",
+      { className: "detail-section" },
+      el("h3", { text: `剧照预览（${screenshots.length}）` }),
+    );
+    const grid = el("div", { className: "detail-gallery" });
+    for (const url of screenshots) {
+      const shot = el("a", { className: "detail-shot", href: url, target: "_blank", rel: "noreferrer" });
+      const image = el("img", { src: url, alt: "", loading: "lazy" });
+      image.referrerPolicy = "no-referrer";
+      shot.append(image);
+      grid.append(shot);
+    }
+    gallery.append(grid);
+    content.append(gallery);
+  }
   const section = el("section", { className: "detail-section" }, el("h3", { text: `关联资源（${resources.length}）` }));
   if (resources.length === 0) {
     const goPool = el("button", { className: "button subtle", type: "button", text: "去资源池按此番号筛选" });
