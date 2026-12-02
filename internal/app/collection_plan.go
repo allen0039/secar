@@ -94,28 +94,10 @@ func (a *App) SaveCollectionPlan(ctx context.Context, id string, input Collectio
 	now := time.Now().UTC()
 	var scheduleErr error
 	if plan.Enabled {
-		switch {
-		case existing == nil:
-			if plan.ScheduleType == collectionScheduleCron {
-				plan.NextRunAt, scheduleErr = nextCollectionPlanRunAt(*plan, now)
-				if scheduleErr != nil {
-					return nil, scheduleErr
-				}
-			} else {
-				plan.NextRunAt = now
-			}
-		case !existing.Enabled || existing.NextRunAt.IsZero():
-			if plan.ScheduleType == collectionScheduleCron {
-				plan.NextRunAt, scheduleErr = nextCollectionPlanRunAt(*plan, now)
-				if scheduleErr != nil {
-					return nil, scheduleErr
-				}
-			} else {
-				plan.NextRunAt = now
-			}
-		case previousScope != collectionPlanScope(*plan):
-			plan.NextRunAt = now
-		case previousSchedule != collectionPlanScheduleKey(*plan):
+		needsSchedule := existing == nil || !existing.Enabled || existing.NextRunAt.IsZero() ||
+			previousScope != collectionPlanScope(*plan) ||
+			previousSchedule != collectionPlanScheduleKey(*plan)
+		if needsSchedule {
 			if plan.ScheduleType == collectionScheduleCron {
 				plan.NextRunAt, scheduleErr = nextCollectionPlanRunAt(*plan, now)
 				if scheduleErr != nil {
