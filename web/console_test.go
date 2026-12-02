@@ -62,6 +62,10 @@ func TestConsoleShowsSingleCollectionCoverAndMovieMedia(t *testing.T) {
 	source := string(data)
 	for _, want := range []string{
 		`const coverURL = safeImageURL(movie.cover_url) || images[0] || "";`,
+		`function collectionIsDecorativeImage(url)`,
+		`function collectionCoverImageScore(image, url)`,
+		`function selectCollectionCover(images)`,
+		`scheduleCollectionCoverSelection(item, cover, images)`,
 		`function movieScreenshots(movie)`,
 		`function movieTrailerURL(movie)`,
 		`className: "detail-trailer"`,
@@ -73,6 +77,10 @@ func TestConsoleShowsSingleCollectionCoverAndMovieMedia(t *testing.T) {
 	}
 	if strings.Contains(source, `for (const url of images.slice(0, 4))`) {
 		t.Fatal("resource pool still renders a four-image collage")
+	}
+	if strings.Contains(source, `const coverURL = safeImageURL(movie.cover_url) || images[0] || "";`) &&
+		!strings.Contains(source, `scheduleCollectionCoverSelection(item, cover, images)`) {
+		t.Fatal("resource pool does not refine the first collected image as a cover")
 	}
 }
 

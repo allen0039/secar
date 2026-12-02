@@ -2,7 +2,7 @@
 
 FROM golang:1.25-alpine AS build
 
-ARG MGB_VERSION=0.2.8
+ARG MGB_VERSION=0.2.9
 
 WORKDIR /src
 
@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 go build \
 
 FROM alpine:3.22
 
-ARG MGB_VERSION=0.2.8
+ARG MGB_VERSION=0.2.9
 
 LABEL org.opencontainers.image.title="SECAR" \
       org.opencontainers.image.description="Self-hosted media discovery and delivery service" \

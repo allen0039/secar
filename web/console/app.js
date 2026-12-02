@@ -407,7 +407,8 @@ function safeImageURL(url) {
 
 function createCover(url, label, className = "cover", fallbackURL = "") {
   const cover = el("div", { className });
-  const candidates = [safeImageURL(url), safeImageURL(fallbackURL)]
+  const fallbackURLs = Array.isArray(fallbackURL) ? fallbackURL : [fallbackURL];
+  const candidates = [safeImageURL(url), ...fallbackURLs.map((value) => safeImageURL(value))]
     .filter((value, index, values) => value && values.indexOf(value) === index);
   if (!candidates.length) {
     cover.append(el("span", { className: "cover-placeholder", text: label || "SECAR" }));
@@ -552,8 +553,180 @@ function collectionImages(item) {
       if (!safe || safe.startsWith("/")) return safe;
       return `/api/sehuatang/image?url=${encodeURIComponent(safe)}`;
     })
-    .filter(Boolean);
+    .filter((value) => value && !collectionIsDecorativeImage(value));
   return images.filter((value, index, values) => values.indexOf(value) === index);
+}
+
+function collectionSourceURL(url) {
+  const value = String(url || "").trim();
+  if (!value.startsWith("/api/sehuatang/image?")) return value;
+  try {
+    return new URL(value, window.location.origin).searchParams.get("url") || value;
+  } catch {
+    return value;
+  }
+}
+
+function collectionIsDecorativeImage(url) {
+  const source = collectionSourceURL(url).toLowerCase();
+  return source.includes("/static/image/");
+}
+
+const collectionCoverCache = new Map();
+const collectionCoverPending = new Map();
+
+function collectionCoverKey(item, images) {
+  const post = item.post || {};
+  return String(post.id || post.external_id || post.url || images[0] || "");
+}
+
+function rememberCollectionCover(key, url) {
+  if (!key || !url) return;
+  if (!collectionCoverCache.has(key) && collectionCoverCache.size >= 200) {
+    collectionCoverCache.delete(collectionCoverCache.keys().next().value);
+  }
+  collectionCoverCache.set(key, url);
+}
+
+function applyCollectionCover(cover, url) {
+  const image = cover.querySelector("img");
+  if (!image || !url || image.getAttribute("src") === url) return;
+  image.src = url;
+}
+
+function loadCollectionCoverImage(url) {
+  return new Promise((resolve) => {
+    const image = new Image();
+    let timer = 0;
+    const finish = (value) => {
+      if (timer) clearTimeout(timer);
+      image.onload = null;
+      image.onerror = null;
+      resolve(value);
+    };
+    timer = setTimeout(() => finish(null), 7000);
+    image.decoding = "async";
+    image.onload = () => finish(image);
+    image.onerror = () => finish(null);
+    image.src = url;
+  });
+}
+
+function collectionCoverPixelStats(image) {
+  const size = 80;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return { flat: false, grid: false };
+  context.drawImage(image, 0, 0, size, size);
+  let pixels;
+  try {
+    pixels = context.getImageData(0, 0, size, size).data;
+  } catch {
+    return { flat: false, grid: false };
+  }
+  const luminance = new Float32Array(size * size);
+  let sum = 0;
+  let sumSquares = 0;
+  for (let index = 0; index < luminance.length; index += 1) {
+    const offset = index * 4;
+    const value = pixels[offset] * 0.2126 + pixels[offset + 1] * 0.7152 + pixels[offset + 2] * 0.0722;
+    luminance[index] = value;
+    sum += value;
+    sumSquares += value * value;
+  }
+  const mean = sum / luminance.length;
+  const deviation = Math.sqrt(Math.max(0, sumSquares / luminance.length - mean * mean));
+  let verticalLines = 0;
+  for (let x = 1; x < size; x += 1) {
+    let strong = 0;
+    for (let y = 0; y < size; y += 1) {
+      const index = y * size + x;
+      if (Math.abs(luminance[index] - luminance[index - 1]) > 32) strong += 1;
+    }
+    if (strong >= size * 0.58) verticalLines += 1;
+  }
+  let horizontalLines = 0;
+  for (let y = 1; y < size; y += 1) {
+    let strong = 0;
+    for (let x = 0; x < size; x += 1) {
+      const index = y * size + x;
+      if (Math.abs(luminance[index] - luminance[index - size]) > 32) strong += 1;
+    }
+    if (strong >= size * 0.58) horizontalLines += 1;
+  }
+  return {
+    flat: deviation < 14,
+    grid: (verticalLines >= 2 && horizontalLines >= 2) ||
+      verticalLines >= 5 || horizontalLines >= 5,
+  };
+}
+
+function collectionCoverImageScore(image, url) {
+  const width = Number(image?.naturalWidth || 0);
+  const height = Number(image?.naturalHeight || 0);
+  if (!width || !height) return { score: -Infinity, acceptable: false };
+  const ratio = width / height;
+  const source = collectionSourceURL(url).toLowerCase();
+  const stats = collectionCoverPixelStats(image);
+  let score = Math.log2(width * height);
+  if (ratio >= 0.45 && ratio <= 2.5) score += 4;
+  else score -= 6;
+  if (width >= 640 && height >= 420) score += 2;
+  else if (width < 400 || height < 300) score -= 8;
+  if (stats.flat) score -= 14;
+  if (stats.grid) score -= 20;
+  if (/\.gif(?:$|[?#])/i.test(source)) score -= 1;
+  return {
+    score,
+    acceptable: !stats.flat && !stats.grid &&
+      width >= 480 && height >= 300 && ratio >= 0.42 && ratio <= 2.8,
+  };
+}
+
+async function selectCollectionCover(images) {
+  let bestURL = images[0] || "";
+  let bestScore = -Infinity;
+  for (const url of images.slice(0, 6)) {
+    const image = await loadCollectionCoverImage(url);
+    if (!image) continue;
+    const result = collectionCoverImageScore(image, url);
+    if (result.score > bestScore) {
+      bestScore = result.score;
+      bestURL = url;
+    }
+    if (result.acceptable) return url;
+  }
+  return bestURL;
+}
+
+function scheduleCollectionCoverSelection(item, cover, images) {
+  if (images.length < 2) return;
+  const key = collectionCoverKey(item, images);
+  if (!key) return;
+  const cached = collectionCoverCache.get(key);
+  if (cached) {
+    applyCollectionCover(cover, cached);
+    return;
+  }
+  const pending = collectionCoverPending.get(key);
+  if (pending) {
+    pending.then((url) => applyCollectionCover(cover, url)).catch(() => {});
+    return;
+  }
+  const task = new Promise((resolve) => {
+    const start = () => resolve(selectCollectionCover(images));
+    if ("requestIdleCallback" in window) window.requestIdleCallback(start, { timeout: 1200 });
+    else setTimeout(start, 100);
+  })
+    .then((url) => {
+      rememberCollectionCover(key, url);
+      return url;
+    })
+    .finally(() => collectionCoverPending.delete(key));
+  collectionCoverPending.set(key, task);
+  task.then((url) => applyCollectionCover(cover, url)).catch(() => {});
 }
 
 function collectionCover(item, code) {
@@ -576,8 +749,9 @@ function collectionCover(item, code) {
     coverURL,
     code,
     "cover collection-cover",
-    images.find((url) => url !== coverURL) || "",
+    images.filter((url) => url !== coverURL).slice(0, 4),
   );
+  if (!safeImageURL(movie.cover_url)) scheduleCollectionCoverSelection(item, cover, images);
   if (images.length) {
     cover.append(el("span", { className: "collection-image-count", text: `${images.length} 图` }));
   }

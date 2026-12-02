@@ -1056,8 +1056,7 @@ func postImages(body *goquery.Selection, baseURL string) []string {
 		resolved := resolveImageURL(baseURL, raw)
 		lower := strings.ToLower(resolved)
 		if resolved == "" ||
-			strings.Contains(lower, "/static/image/smiley/") ||
-			strings.Contains(lower, "/static/image/common/") ||
+			strings.Contains(lower, "/static/image/") ||
 			seen[resolved] {
 			return true
 		}

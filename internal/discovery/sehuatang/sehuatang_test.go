@@ -67,6 +67,8 @@ func TestParseDetailCollectsSafePostImages(t *testing.T) {
 		<div class="authi"><a class="xw1">author</a><em id="authorposton1"><span title="2026-01-02 03:04:05">date</span></em></div>
 		<table><tr><td class="t_f" id="postmessage_1">
 			<img src="static/image/smiley/default/smile.gif">
+			<img src="static/image/hrline/2.gif">
+			<img src="static/image/filetype/image.gif">
 			<img src="attachments/day_1/cover.jpg">
 			<img file="attachments/day_1/cover-hd.jpg" src="attachments/day_1/thumb.jpg">
 			<img zoomfile="attachments/day_1/cover-hd.jpg" file="attachments/day_1/cover-hd.jpg">
