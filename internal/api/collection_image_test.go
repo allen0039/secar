@@ -16,19 +16,21 @@ import (
 func TestSehuatangCollectionImageProxy(t *testing.T) {
 	env := newEnvironment(t, nil)
 	imageBody := []byte("image-proxy-fixture")
-	var sameSiteReferer, sameSiteCookie string
+	var sameSiteReferer, sameSiteCookie, sameSiteUserAgent string
 	imageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sameSiteReferer = r.Header.Get("Referer")
 		sameSiteCookie = r.Header.Get("Cookie")
+		sameSiteUserAgent = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "image/jpeg")
 		_, _ = w.Write(imageBody)
 	}))
 	t.Cleanup(imageServer.Close)
 
-	var externalCookie, externalReferer string
+	var externalCookie, externalReferer, externalUserAgent string
 	externalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		externalCookie = r.Header.Get("Cookie")
 		externalReferer = r.Header.Get("Referer")
+		externalUserAgent = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "image/jpeg")
 		_, _ = w.Write(imageBody)
 	}))
@@ -73,14 +75,20 @@ func TestSehuatangCollectionImageProxy(t *testing.T) {
 	if sameSiteReferer != imageServer.URL+"/" || sameSiteCookie != "fixture-cookie" {
 		t.Fatalf("same-site headers = referer %q cookie %q", sameSiteReferer, sameSiteCookie)
 	}
+	if !strings.Contains(sameSiteUserAgent, "Mozilla/5.0") {
+		t.Fatalf("same-site user agent = %q", sameSiteUserAgent)
+	}
 
 	status, _, _ := env.request(t, http.MethodGet,
 		"/api/sehuatang/image?url="+url.QueryEscape(externalURL), nil, "")
 	if status != http.StatusOK {
 		t.Fatalf("external image status = %d", status)
 	}
-	if externalCookie != "" || externalReferer != "" {
+	if externalCookie != "" || externalReferer != imageServer.URL+"/" {
 		t.Fatalf("cross-site headers leaked: referer %q cookie %q", externalReferer, externalCookie)
+	}
+	if !strings.Contains(externalUserAgent, "Mozilla/5.0") {
+		t.Fatalf("cross-site user agent = %q", externalUserAgent)
 	}
 
 	status, _, _ = env.request(t, http.MethodGet,

@@ -135,11 +135,13 @@ func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 	}
 	settings := s.App.Integrations.Settings()
 	headers := map[string]string{
-		"User-Agent": "mgbd/0.1 (+local M1)",
+		"User-Agent": collectionImageUserAgent,
 		"Accept":     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 	}
-	if sameSiteHost(rawURL, settings.SehuatangBaseURL) {
+	if strings.TrimSpace(settings.SehuatangBaseURL) != "" {
 		headers["Referer"] = strings.TrimRight(settings.SehuatangBaseURL, "/") + "/"
+	}
+	if sameSiteHost(rawURL, settings.SehuatangBaseURL) {
 		if strings.TrimSpace(settings.SehuatangCookie) != "" {
 			headers["Cookie"] = settings.SehuatangCookie
 		}
@@ -170,6 +172,9 @@ func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(response.Body)
 }
+
+const collectionImageUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 func sameSiteHost(rawURL, baseURL string) bool {
 	target, err := url.Parse(strings.TrimSpace(rawURL))
