@@ -39,6 +39,13 @@ func TestSearchAndDetail(t *testing.T) {
 <div class="panel-block"><strong>Actor(s):</strong><span class="value"><a>Actor One</a></span></div>
 </div><div class="movie-tags"><a>Tag A</a><a>Tag B</a></div>
 <div class="movie-description">Description text</div>
+<div class="tile-images preview-images">
+<a class="preview-video-container" data-auth-open="signin" href="/login"><span>預告片</span><img src="https://img.test/cover.jpg"></a>
+<a class="tile-item" href="https://img.test/samples/l_1.jpg" data-fancybox="gallery"><img src="https://img.test/samples/s_1.jpg"></a>
+<a class="tile-item" href="https://img.test/samples/l_2.jpg" data-fancybox="gallery"><img src="https://img.test/samples/s_2.jpg"></a>
+</div>
+<video src="https://media.test/trailer.mp4"></video>
+<a href="https://keepshare.org/aa36p03v/ed2k%3A%2F%2F%7Cfile%7CABC-123-LTX.mp4%7C8341834243">download</a>
 <a href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567">magnet</a></html>`,
 	}
 	client := New(fetcher, base)
@@ -58,6 +65,13 @@ func TestSearchAndDetail(t *testing.T) {
 		detail.CoverURL != "https://img.test/cover.jpg" || len(detail.Tags) != 2 ||
 		len(detail.Performers) != 1 || detail.Rating != 4.5 {
 		t.Fatalf("detail=%#v", detail)
+	}
+	screenshots, _ := detail.Metadata["screenshots"].([]string)
+	if len(screenshots) != 2 || screenshots[0] != "https://img.test/samples/l_1.jpg" {
+		t.Fatalf("screenshots=%#v", screenshots)
+	}
+	if trailer, _ := detail.Metadata["trailer_url"].(string); trailer != "https://media.test/trailer.mp4" {
+		t.Fatalf("trailer=%q", trailer)
 	}
 	magnets, err := client.Magnets(context.Background(), "abc123")
 	if err != nil || len(magnets) != 1 || !strings.Contains(magnets[0], "0123456789abcdef") {

@@ -304,7 +304,7 @@ func parseDetail(doc *goquery.Document, pageURL string) *domain.Movie {
 func previewImages(doc *goquery.Document, pageURL string) []string {
 	seen := map[string]bool{}
 	images := make([]string, 0, 8)
-	doc.Find(".preview-images a[href], .preview-images img, .movie-preview a[href], .movie-preview img").Each(func(_ int, item *goquery.Selection) {
+	doc.Find(".preview-images a.tile-item, .movie-preview a.tile-item, .preview-images a[data-fancybox]").Each(func(_ int, item *goquery.Selection) {
 		raw := strings.TrimSpace(item.AttrOr("href", ""))
 		if raw == "" {
 			raw = imageSource(item)
@@ -313,13 +313,34 @@ func previewImages(doc *goquery.Document, pageURL string) []string {
 		lower := strings.ToLower(resolved)
 		if resolved == "" ||
 			(!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) ||
-			seen[resolved] {
+			!looksLikeImage(resolved) ||
+			seen[imageKey(resolved)] {
 			return
 		}
-		seen[resolved] = true
+		seen[imageKey(resolved)] = true
 		images = append(images, resolved)
 	})
 	return images
+}
+
+func imageKey(raw string) string {
+	if index := strings.IndexAny(raw, "?#"); index >= 0 {
+		return raw[:index]
+	}
+	return raw
+}
+
+func looksLikeImage(raw string) bool {
+	raw = strings.ToLower(raw)
+	if index := strings.IndexAny(raw, "?#"); index >= 0 {
+		raw = raw[:index]
+	}
+	for _, suffix := range []string{".jpg", ".jpeg", ".png", ".webp", ".avif"} {
+		if strings.HasSuffix(raw, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func previewTrailer(doc *goquery.Document, pageURL string) string {
@@ -330,17 +351,21 @@ func previewTrailer(doc *goquery.Document, pageURL string) string {
 			raw = strings.TrimSpace(item.AttrOr("href", ""))
 		}
 		lower := strings.ToLower(raw)
-		fancybox := strings.ToLower(item.AttrOr("data-fancybox", ""))
-		if !strings.Contains(lower, ".mp4") &&
-			!strings.Contains(lower, ".m3u8") &&
-			!strings.Contains(fancybox, "trailer") &&
-			!strings.Contains(fancybox, "video") {
+		if !looksLikeVideo(lower) {
 			return true
 		}
 		result = absoluteURL(pageURL, raw)
 		return result == ""
 	})
 	return result
+}
+
+func looksLikeVideo(raw string) bool {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if index := strings.IndexAny(raw, "?#"); index >= 0 {
+		raw = raw[:index]
+	}
+	return strings.HasSuffix(raw, ".mp4") || strings.HasSuffix(raw, ".m3u8") || strings.HasSuffix(raw, ".webm")
 }
 
 func panelValue(doc *goquery.Document, labels ...string) string {
