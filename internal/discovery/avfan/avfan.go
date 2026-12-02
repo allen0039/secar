@@ -427,7 +427,13 @@ func sampleImages(doc *goquery.Document, baseURL string) []string {
 		}
 		raw := strings.TrimSpace(item.AttrOr("href", ""))
 		if raw == "" {
-			raw = imageSource(item.Find("img").First())
+			image := item.Find("img").First()
+			for _, attribute := range []string{"data-src", "data-original", "src"} {
+				if value := strings.TrimSpace(image.AttrOr(attribute, "")); value != "" {
+					raw = value
+					break
+				}
+			}
 		}
 		resolved := absoluteURL(baseURL, raw)
 		lower := strings.ToLower(resolved)
