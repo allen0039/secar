@@ -748,6 +748,9 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 	if csp := pageResponse.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "img-src 'self' data: https:") {
 		t.Fatalf("console CSP = %q", csp)
 	}
+	if csp := pageResponse.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "media-src 'self' https:") {
+		t.Fatalf("console CSP missing media-src: %q", csp)
+	}
 
 	scriptResponse, err := env.client.Get(env.http.URL + "/console/app.js")
 	if err != nil {
