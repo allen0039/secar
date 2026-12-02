@@ -181,7 +181,7 @@
         <div>
           <p class="eyebrow">SEHUATANG</p>
           <h1 id="collect-title">采集资源，进入可投递状态</h1>
-          <p>抓取论坛列表与帖子详情，识别番号、磁力、ED2K 和种子附件。没有本地影片时会先建立待补全条目，后续由 AVFan 同步补全资料。</p>
+          <p>抓取论坛列表与帖子详情，识别番号、磁力、ED2K、种子、字幕、压缩包和云盘外链。图片帖、文学帖和讨论帖也会保留；没有本地影片时会先建立“资料待补全”条目，后续由 AVFan 同步补全影片资料。</p>
         </div>
       </div>
       <section class="panel collection-panel">
@@ -194,7 +194,54 @@
           <button id="refresh-collect-results" class="button ghost" type="button">刷新结果</button>
         </div>
         <div id="collect-results-stats" class="collection-kpis loading-block">正在统计…</div>
+        <div class="collection-toolbar">
+          <label class="collection-search">
+            <span class="sr-only">搜索采集结果</span>
+            <input id="collect-search" type="search" placeholder="搜索标题、番号、作者或主题类型…">
+          </label>
+          <label>
+            <span class="sr-only">板块筛选</span>
+            <select id="collect-forum-filter"><option value="">全部板块</option></select>
+          </label>
+          <label>
+            <span class="sr-only">资源类型筛选</span>
+            <select id="collect-type-filter"><option value="">全部资源</option></select>
+          </label>
+          <label>
+            <span class="sr-only">状态筛选</span>
+            <select id="collect-status-filter">
+              <option value="">全部状态</option>
+              <option value="resources">有下载资源</option>
+              <option value="no-resources">无下载资源</option>
+              <option value="image">图文帖</option>
+              <option value="external">仅外链</option>
+              <option value="matched">已匹配影片</option>
+              <option value="incomplete">资料待补全</option>
+              <option value="unmatched">未匹配影片</option>
+            </select>
+          </label>
+          <label>
+            <span class="sr-only">排序方式</span>
+            <select id="collect-sort">
+              <option value="recent">最新采集</option>
+              <option value="published">最新发帖</option>
+              <option value="resources">资源最多</option>
+              <option value="images">图片最多</option>
+              <option value="title">标题顺序</option>
+            </select>
+          </label>
+          <label>
+            <span class="sr-only">每页数量</span>
+            <select id="collect-page-size">
+              <option value="12">12 / 页</option>
+              <option value="24">24 / 页</option>
+              <option value="48">48 / 页</option>
+            </select>
+          </label>
+        </div>
+        <div id="collect-filter-summary" class="collection-filter-summary"></div>
         <div id="collect-results" class="collection-grid loading-block">正在读取采集结果…</div>
+        <div id="collect-pagination" class="collection-pagination"></div>
       </section>
       <div class="collect-grid">
         <section class="panel collect-panel">
@@ -205,6 +252,9 @@
               <option value="">正在读取分区…</option>
             </select>
           </label>
+          <label id="sehuatang-thread-type-wrap" hidden>内容类型
+            <select id="sehuatang-thread-type"></select>
+          </label>
           <label>最大页数
             <select id="sehuatang-pages">
               <option value="1">1 页（推荐先试）</option>
@@ -214,7 +264,7 @@
               <option value="10">10 页</option>
             </select>
           </label>
-          <p class="fine-print">按分区单独采集，固定串行请求并由源站限速（默认 2 秒/次），不要同时开多个采集任务。</p>
+          <p id="sehuatang-forum-note" class="fine-print">按分区单独采集，固定串行请求并由源站限速（默认 2 秒/次），不要同时开多个采集任务。</p>
           <button id="sync-sehuatang" class="button primary full" type="button">开始采集</button>
           <p id="sehuatang-status" class="fine-print"></p>
         </section>
@@ -488,6 +538,12 @@
       <div id="movie-detail" class="movie-detail">正在读取详情…</div>
     </section>
   </div>
+
+  <div id="collection-drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="collection-drawer" class="collection-drawer" aria-label="采集结果详情" hidden>
+    <button id="collection-drawer-close" class="dialog-close collection-drawer-close" type="button" aria-label="关闭详情">×</button>
+    <div id="collection-drawer-content" class="collection-drawer-content"></div>
+  </aside>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="/console/app.js" type="module"></script>

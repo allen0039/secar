@@ -14,6 +14,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
+	"mgb-light/internal/domain"
 	"mgb-light/internal/fetch"
 	"mgb-light/internal/torrentmeta"
 )
@@ -133,6 +134,127 @@ func TestForumCatalogAndListURL(t *testing.T) {
 		if _, err := ForumListURL(invalid); err == nil {
 			t.Fatalf("invalid forum id %q was accepted", invalid)
 		}
+	}
+}
+
+func TestForumCatalogIncludesComprehensiveBoardTypes(t *testing.T) {
+	if len(Forums()) < 40 {
+		t.Fatalf("forum catalog = %d, want grouped Sehuatang catalog", len(Forums()))
+	}
+	forum, ok := ForumByID("95")
+	if !ok || forum.Group != "综合讨论区" || forum.Kind != ForumKindDiscussion {
+		t.Fatalf("comprehensive board = %#v", forum)
+	}
+	if forum.DefaultThreadTypeID != "716" || len(forum.ThreadTypes) < 8 {
+		t.Fatalf("comprehensive thread types = %#v", forum.ThreadTypes)
+	}
+	threadType, ok := ForumThreadType("95", "716")
+	if !ok || threadType.Name != "情色分享" || !threadType.Recommended {
+		t.Fatalf("thread type 716 = %#v", threadType)
+	}
+	listURL, err := ForumListURLForType("95", "716")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listURL != "/forum.php?mod=forumdisplay&fid=95&filter=typeid&typeid=716&page=1" {
+		t.Fatalf("type list URL = %q", listURL)
+	}
+	if _, err := ForumListURLForType("95", "999999"); err == nil {
+		t.Fatal("unknown thread type was accepted")
+	}
+	if _, err := ForumListURLForType("103", "716"); err == nil {
+		t.Fatal("thread type from another board was accepted")
+	}
+}
+
+func TestParseListCapturesThreadType(t *testing.T) {
+	body := []byte(`<!doctype html><html><body><table>
+	<tbody id="normalthread_3954600">
+		<tr><th>
+			<em>[<a href="forum.php?mod=forumdisplay&fid=95&filter=typeid&typeid=713">图文故事</a>]</em>
+			<a class="s xst" href="thread-3954600-1-1.html">MIDA-729 fixture</a>
+		</th>
+		<td class="by"><cite><a>author</a></cite><em><span title="2026-12-02 08:00">date</span></em></td></tr>
+	</tbody></table></body></html>`)
+	page, err := ParseList(body, "https://sehuatang.invalid/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Threads) != 1 {
+		t.Fatalf("threads = %#v", page.Threads)
+	}
+	thread := page.Threads[0]
+	if thread.ThreadTypeID != "713" || thread.ThreadTypeName != "图文故事" {
+		t.Fatalf("thread type = %#v", thread)
+	}
+}
+
+func TestThreadKeepsSubtitleArchiveExternalLinkAndImageOnlyPost(t *testing.T) {
+	detailURL := "https://sehuatang.invalid/thread-3954600-1-1.html"
+	body := []byte(`<!doctype html><html><body>
+		<h1 class="ts"><span id="thread_subject">MIDA-729 图文故事</span></h1>
+		<div id="postlist"><div id="post_1">
+			<div class="authi"><a class="xw1">author</a><em id="authorposton1"><span title="2026-12-02 08:00">date</span></em></div>
+			<table><tr><td class="t_f" id="postmessage_1">
+				<img src="attachments/cover.jpg">
+				<div class="blockcode"><div id="code_1"><ol><li>https://pan.quark.cn/s/fixture-link</li></ol></div></div>
+				<dl class="tattl"><dd><p class="attnm"><a id="aid1" href="forum.php?mod=attachment&aid=1">subtitle.ass</a></p><p>文件大小: 12.5 KB</p></dd>
+				<dd><p class="attnm"><a id="aid2" href="forum.php?mod=attachment&aid=2">gallery.zip</a></p><p>文件大小: 2.5 MB</p></dd>
+				<dd><p class="attnm"><a id="aid3" href="forum.php?mod=attachment&aid=3">preview.jpg</a></p><p>文件大小: 300 KB</p></dd></dl>
+			</td></tr></table>
+		</div></div></body></html>`)
+	fetcher := &scriptedFetcher{responses: map[string]*fetch.Response{
+		detailURL: {
+			Status: http.StatusOK, Body: body, FinalURL: detailURL,
+			Header: http.Header{"Content-Type": []string{"text/html"}}, Kind: fetch.OK,
+		},
+	}}
+	client := New(fetcher, "https://sehuatang.invalid/", "")
+	parsed, err := client.fetchThread(context.Background(), ThreadSummary{
+		ExternalID: "3954600", URL: detailURL, ForumID: "95",
+		ThreadTypeID: "713", ThreadTypeName: "图文故事",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Post.ForumID != "95" || parsed.Post.Metadata["thread_type"] != "图文故事" {
+		t.Fatalf("post metadata = %#v", parsed.Post.Metadata)
+	}
+	types := map[string]domain.Resource{}
+	for _, resource := range parsed.Resources {
+		types[resource.AssetType] = resource
+	}
+	for _, assetType := range []string{"external_link", "subtitle_file", "archive_file", "image_file"} {
+		if _, ok := types[assetType]; !ok {
+			t.Fatalf("missing %s resource: %#v", assetType, parsed.Resources)
+		}
+	}
+	if types["subtitle_file"].SizeBytes != 12800 || types["archive_file"].SizeBytes != 2621440 {
+		t.Fatalf("attachment sizes = %#v", types)
+	}
+
+	imageOnlyURL := "https://sehuatang.invalid/thread-3954601-1-1.html"
+	imageOnly := []byte(`<!doctype html><html><body>
+		<h1 class="ts"><span id="thread_subject">MIDA-730 图片帖</span></h1>
+		<div id="postlist"><div id="post_2">
+			<div class="authi"><a class="xw1">author</a></div>
+			<table><tr><td class="t_f" id="postmessage_2"><img src="attachments/a.jpg"><img src="attachments/b.jpg"></td></tr></table>
+		</div></div></body></html>`)
+	fetcher.responses[imageOnlyURL] = &fetch.Response{
+		Status: http.StatusOK, Body: imageOnly, FinalURL: imageOnlyURL,
+		Header: http.Header{"Content-Type": []string{"text/html"}}, Kind: fetch.OK,
+	}
+	imageParsed, err := client.fetchThread(context.Background(), ThreadSummary{
+		ExternalID: "3954601", URL: imageOnlyURL, ForumID: "95",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(imageParsed.Resources) != 0 || !containsString(imageParsed.ParseWarnings, "missing_resource") {
+		t.Fatalf("image-only post = %#v", imageParsed)
+	}
+	if len(imageParsed.Post.Images) != 2 || imageParsed.Post.Metadata["image_count"] != 2 {
+		t.Fatalf("image-only images = %#v metadata=%#v", imageParsed.Post.Images, imageParsed.Post.Metadata)
 	}
 }
 

@@ -186,6 +186,7 @@ func (s *Server) syncRanking(w http.ResponseWriter, r *http.Request) {
 type sehuatangSyncRequest struct {
 	MaxPages int    `json:"max_pages"`
 	ForumID  string `json:"forum_id"`
+	TypeID   string `json:"type_id"`
 }
 
 func (s *Server) syncSehuatang(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +198,7 @@ func (s *Server) syncSehuatang(w http.ResponseWriter, r *http.Request) {
 	operation, err := s.App.StartSehuatangSync(app.SehuatangSyncOptions{
 		MaxPages: request.MaxPages,
 		ForumID:  request.ForumID,
+		TypeID:   request.TypeID,
 	})
 	if err != nil {
 		if errors.Is(err, tasks.ErrAlreadyRunning) {

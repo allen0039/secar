@@ -39,6 +39,16 @@ func TestSehuatangCollectionResults(t *testing.T) {
 			if post["title"] == "" || item["forum_name"] != "高清中文字幕" {
 				t.Fatalf("matched collection item = %#v", item)
 			}
+			if item["forum_group"] != "原创BT电影" || item["forum_kind"] != "media" {
+				t.Fatalf("matched forum metadata = %#v", item)
+			}
+			if item["movie_status"] != "incomplete" {
+				t.Fatalf("matched movie status = %#v", item["movie_status"])
+			}
+			missing, _ := item["movie_missing_fields"].([]any)
+			if len(missing) == 0 {
+				t.Fatalf("matched movie missing fields = %#v", item["movie_missing_fields"])
+			}
 			break
 		}
 	}

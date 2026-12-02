@@ -8,6 +8,18 @@ const state = {
   taskPollBusy: false,
   lastRunning: 0,
   collectRunning: 0,
+  collection: {
+    items: [],
+    stats: {},
+    query: "",
+    forum: "",
+    type: "",
+    status: "",
+    sort: "recent",
+    page: 1,
+    pageSize: 12,
+  },
+  forums: [],
   editingPushRuleId: "",
   editingArchiveRuleId: "",
 };
@@ -23,6 +35,11 @@ const assetTypeLabels = {
   magnet: "磁力",
   torrent_file: "种子",
   ed2k: "ED2K",
+  subtitle_file: "字幕",
+  archive_file: "压缩包",
+  image_file: "图片附件",
+  attachment_file: "附件",
+  external_link: "外链",
 };
 
 const taskStateLabels = {
@@ -398,6 +415,40 @@ function collectionTypeText(item) {
   return types.length ? types.join(" / ") : "无资源";
 }
 
+function collectionMovieStatus(item) {
+  const movie = item?.movie || null;
+  const status = String(item?.movie_status || "");
+  if (status === "matched") return { label: "已匹配", className: "succeeded", missing: [] };
+  if (status === "incomplete") {
+    return {
+      label: "资料待补全",
+      className: "running",
+      missing: Array.isArray(item?.movie_missing_fields) ? item.movie_missing_fields : [],
+    };
+  }
+  if (!movie) return { label: "未匹配", className: "failed", missing: [] };
+  const missing = [];
+  if (!movie.cover_url) missing.push("封面");
+  if (!movie.description) missing.push("简介");
+  if (!(movie.performers || []).length) missing.push("女优");
+  if (missing.length) return { label: "资料待补全", className: "running", missing };
+  return { label: "已匹配", className: "succeeded", missing: [] };
+}
+
+function collectionResourceStatus(item) {
+  const resources = item?.resources || [];
+  const types = item?.resource_types || [];
+  if (!resources.length) {
+    return (item?.image_count || 0) > 0
+      ? { label: "图文 · 无下载", className: "warning" }
+      : { label: "无资源帖", className: "failed" };
+  }
+  if (types.length === 1 && types[0] === "external_link") {
+    return { label: "仅外链", className: "running" };
+  }
+  return null;
+}
+
 function collectionResolution(item) {
   const movie = item.movie || {};
   const resources = item.resources || [];
@@ -411,8 +462,11 @@ function collectionResolution(item) {
 }
 
 function collectionSizeText(item) {
-  if (!item.total_size) return "未知";
-  return `${item.size_complete ? "" : "≥ "}${formatBytes(item.total_size)}`;
+  const total = Number(item.total_size || 0);
+  const hint = Number(item.size_hint || 0);
+  if (hint && (!total || hint > total)) return `约 ${formatBytes(hint)}`;
+  if (!total) return "未知";
+  return `${item.size_complete ? "" : "≥ "}${formatBytes(total)}`;
 }
 
 function collectionImages(item) {
@@ -426,14 +480,6 @@ function collectionImages(item) {
   return images.filter((value, index, values) => values.indexOf(value) === index);
 }
 
-function collectionStatus(movie) {
-  if (!movie) return { label: "未匹配", className: "failed" };
-  if (!movie.cover_url || !movie.description || !(movie.performers || []).length) {
-    return { label: "待补全", className: "running" };
-  }
-  return { label: "已匹配", className: "succeeded" };
-}
-
 function collectionFact(label, value) {
   return el(
     "div",
@@ -443,105 +489,373 @@ function collectionFact(label, value) {
   );
 }
 
+function collectionCover(item, code) {
+  const images = collectionImages(item);
+  const movie = item.movie || {};
+  if (!images.length) {
+    if (movie.cover_url) {
+      return createCover("", code, "cover collection-cover", movie.cover_url);
+    }
+    const cover = el("div", { className: "cover collection-cover collection-cover-empty" });
+    const kinds = (item.resource_types || []).map(collectionAssetLabel).join(" · ") ||
+      (Number(item.image_count || 0) > 0 ? "图片帖" : "无资源");
+    cover.append(el(
+      "div",
+      { className: "collection-empty-cover" },
+      el("span", { text: code || "无番号" }),
+      el("small", { text: kinds }),
+    ));
+    return cover;
+  }
+  const cover = el("div", { className: "cover collection-cover collection-collage" });
+  cover.append(el("span", { className: "cover-placeholder", text: code }));
+  const grid = el("div", {
+    className: `collection-collage-grid${images.length === 1 ? " is-single" : ""}`,
+  });
+  for (const url of images.slice(0, 4)) {
+    const image = el("img", { src: url, alt: "", loading: "eager" });
+    image.referrerPolicy = "no-referrer";
+    image.addEventListener("error", () => image.remove());
+    grid.append(image);
+  }
+  cover.append(grid);
+  cover.append(el("span", { className: "collection-image-count", text: `${images.length} 图` }));
+  return cover;
+}
+
+function collectionTypeChips(item) {
+  const row = el("div", { className: "collection-resource-chips" });
+  const counts = new Map();
+  for (const type of item.resource_types || []) {
+    counts.set(type, (counts.get(type) || 0) + 1);
+  }
+  for (const [type, count] of counts) {
+    row.append(el("span", {
+      className: `resource-chip resource-chip-${String(type).replace(/[^a-z_]/gi, "")}`,
+      text: `${collectionAssetLabel(type)}${count > 1 ? ` ×${count}` : ""}`,
+    }));
+  }
+  const imageCount = Number(item.image_count || 0);
+  if (imageCount > 0) {
+    row.append(el("span", { className: "resource-chip image-chip", text: `图片 ${imageCount}` }));
+  }
+  if (!row.childElementCount) {
+    row.append(el("span", { className: "resource-chip is-empty", text: "无下载资源" }));
+  }
+  return row;
+}
+
+function collectionCopyButton(resource, label = "复制") {
+  const button = el("button", { className: "button ghost", type: "button", text: label });
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    withBusy(button, () => copyResourceLink(resource.id)).catch(reportError);
+  });
+  return button;
+}
+
+function collectionDeliveryButton(item, resource, target) {
+  const movie = item.movie;
+  const capability = target === "qbittorrent"
+    ? resource.qbittorrent_capability
+    : resource.cd2_capability;
+  const label = target === "qbittorrent" ? "QB" : "CD2";
+  const button = el("button", {
+    className: "button subtle", type: "button", text: label,
+    title: capability?.supported ? "" : capability?.reason || "不支持",
+  });
+  button.disabled = !movie?.id || capability?.supported !== true;
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    withBusy(button, () => deliverResource(movie, resource, target)).catch(reportError);
+  });
+  return button;
+}
+
 function createCollectionCard(item) {
   const post = item.post || {};
   const movie = item.movie || null;
   const resources = item.resources || [];
-  const images = collectionImages(item);
   const code = movie?.normalized_code || "NO CODE";
-  const status = collectionStatus(movie);
-  const cover = createCover(images[0], code, "cover collection-cover", movie?.cover_url);
-  if (images.length) {
-    cover.append(el("span", { className: "collection-image-count", text: `${images.length} 图` }));
-  }
+  const status = collectionMovieStatus(item);
+  const resourceStatus = collectionResourceStatus(item);
+  const cover = collectionCover(item, code);
   const card = el(
     "article",
     {
       className: "collection-card",
+      tabIndex: 0,
+      role: "button",
+      attrs: { "aria-label": `查看 ${post.title || "采集结果"} 详情` },
     },
     cover,
   );
-  const facts = el(
+  const badges = el(
     "div",
-    { className: "collection-facts" },
-    collectionFact("板块", item.forum_name || post.forum_id || "未标注"),
-    collectionFact("发帖", formatShortTime(post.published_at || post.fetched_at)),
-    collectionFact("资源", `${resources.length} 个 · ${collectionTypeText(item)}`),
-    collectionFact("大小", collectionSizeText(item)),
+    { className: "collection-card-badges" },
+    el("span", { className: `status-badge ${status.className}`, text: status.label }),
+    resourceStatus ? el("span", { className: `status-badge ${resourceStatus.className}`, text: resourceStatus.label }) : false,
   );
-  const tags = el("div", { className: "tag-row collection-tags" });
-  tags.append(el("span", { className: "tag", text: collectionResolution(item) }));
-  if (post.author) tags.append(el("span", { className: "tag", text: post.author }));
+  const metaLine = [
+    item.forum_name || post.forum_id || "未标注板块",
+    item.thread_type || "",
+    post.author || "",
+    post.published_at ? formatShortTime(post.published_at) : formatShortTime(post.fetched_at),
+  ].filter(Boolean).join(" · ");
 
-  const detailButton = el("button", { className: "button subtle", type: "button", text: "查看详情" });
+  const detailButton = el("button", { className: "button subtle", type: "button", text: "详情" });
   detailButton.addEventListener("click", (event) => {
     event.stopPropagation();
     openCollection(item);
   });
-  const copyButton = el("button", { className: "button ghost", type: "button", text: "复制链接" });
-  copyButton.disabled = !resources.length;
-  copyButton.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (resources[0]?.id) withBusy(copyButton, () => copyResourceLink(resources[0].id)).catch(reportError);
-  });
+  const actions = el("div", { className: "collection-card-actions" }, detailButton);
+  if (resources[0]?.id) {
+    actions.append(collectionCopyButton(resources[0], "复制"));
+    if (movie?.id) {
+      if (resources[0].qbittorrent_capability?.supported) {
+        actions.append(collectionDeliveryButton(item, resources[0], "qbittorrent"));
+      }
+      if (resources[0].cd2_capability?.supported) {
+        actions.append(collectionDeliveryButton(item, resources[0], "cd2"));
+      }
+    }
+  }
 
   card.append(el(
     "div",
     { className: "collection-card-body" },
-    el("div", { className: "collection-card-kicker" },
-      el("span", { className: `status-badge ${status.className}`, text: status.label }),
-      el("span", { className: "movie-code", text: code }),
-    ),
-    el("h3", { className: "collection-title", text: post.title || movie?.title || "未命名采集结果" }),
-    facts,
-    tags,
-    el("div", { className: "collection-card-actions" }, detailButton, copyButton),
+    badges,
+    el("div", { className: "collection-card-kicker" }, el("span", { className: "movie-code", text: code })),
+    el("h3", { className: "collection-title", text: post.title || movie?.title || "未命名采集结果", title: post.title || "" }),
+    el("p", { className: "collection-card-meta", text: metaLine }),
+    collectionTypeChips(item),
+    actions,
   ));
   card.addEventListener("click", () => openCollection(item));
+  card.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openCollection(item);
+    }
+  });
   return card;
 }
 
-function renderCollectionResults(data) {
+function renderCollectionStats(stats, items) {
   const statsNode = $("#collect-results-stats");
-  const list = $("#collect-results");
-  const stats = data?.stats || {};
   clear(statsNode);
   statsNode.className = "collection-kpis";
+  const imagePosts = items.filter((item) => Number(item.image_count || 0) > 0).length;
   const kpis = [
-    ["采集帖子", Number(stats.posts || 0).toLocaleString("zh-CN"), "已落库"],
-    ["资源", Number(stats.resources || 0).toLocaleString("zh-CN"), "磁力 / 种子 / ED2K"],
+    ["采集帖子", Number(stats.posts || 0).toLocaleString("zh-CN"), "全部已落库"],
+    ["下载资源", Number(stats.resources || 0).toLocaleString("zh-CN"), "磁力 / 种子 / ED2K / 附件"],
+    ["图文帖", imagePosts.toLocaleString("zh-CN"), "含原帖图片"],
     ["匹配影片", Number(stats.movies || 0).toLocaleString("zh-CN"), "可查看详情与推送"],
-    ["最近采集", stats.last_captured_at ? formatShortTime(stats.last_captured_at) : "—", "最新入库时间"],
   ];
-  for (const [index, [label, value, note]] of kpis.entries()) {
+  for (const [label, value, note] of kpis) {
     statsNode.append(el(
       "article",
-      { className: index === kpis.length - 1 ? "collection-kpi is-time" : "collection-kpi" },
+      { className: "collection-kpi" },
       el("span", { text: label }),
       el("strong", { text: String(value) }),
       el("small", { text: note }),
     ));
   }
+}
 
+function fillCollectionSelect(node, options, selected) {
+  if (!node) return "";
+  clear(node);
+  for (const option of options) {
+    node.append(el("option", { value: option.value, text: option.label }));
+  }
+  node.value = Array.from(node.options).some((option) => option.value === selected) ? selected : "";
+  return node.value;
+}
+
+function renderCollectionFilterOptions(items) {
+  const forumNode = $("#collect-forum-filter");
+  if (forumNode) {
+    const previous = state.collection.forum;
+    clear(forumNode);
+    forumNode.append(el("option", { value: "", text: "全部板块" }));
+    const groups = new Map();
+    for (const item of items) {
+      const id = item.post?.forum_id || "";
+      if (!id) continue;
+      const group = item.forum_group || "其他";
+      if (!groups.has(group)) groups.set(group, new Map());
+      groups.get(group).set(id, item.forum_name || id);
+    }
+    for (const [group, forums] of groups) {
+      const optgroup = el("optgroup", { label: group });
+      for (const [id, name] of forums) {
+        optgroup.append(el("option", { value: id, text: name }));
+      }
+      forumNode.append(optgroup);
+    }
+    forumNode.value = Array.from(forumNode.options).some((option) => option.value === previous) ? previous : "";
+    state.collection.forum = forumNode.value;
+  }
+
+  const typeNode = $("#collect-type-filter");
+  if (typeNode) {
+    const types = new Set();
+    for (const item of items) for (const type of item.resource_types || []) types.add(type);
+    const options = [
+      { value: "", label: "全部资源" },
+      ...[...types].sort().map((type) => ({ value: type, label: collectionAssetLabel(type) })),
+      { value: "none", label: "无下载资源" },
+      { value: "image", label: "有图片" },
+    ];
+    state.collection.type = fillCollectionSelect(typeNode, options, state.collection.type);
+  }
+}
+
+function collectionTimestamp(value) {
+  const text = String(value || "").trim();
+  if (!text) return 0;
+  const parsed = Date.parse(text.includes("T") ? text : text.replace(/-/g, "/"));
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function filteredCollectionItems() {
+  const filters = state.collection;
+  const query = filters.query.trim().toLowerCase();
+  let items = state.collection.items.slice();
+  if (query) {
+    items = items.filter((item) => {
+      const text = [
+        item.search_text,
+        item.post?.title,
+        item.post?.author,
+        item.movie?.normalized_code,
+        item.forum_name,
+        item.thread_type,
+      ].filter(Boolean).join(" ").toLowerCase();
+      return text.includes(query);
+    });
+  }
+  if (filters.forum) {
+    items = items.filter((item) => String(item.post?.forum_id || "") === filters.forum);
+  }
+  if (filters.type === "none") {
+    items = items.filter((item) => !(item.resources || []).length);
+  } else if (filters.type === "image") {
+    items = items.filter((item) => Number(item.image_count || 0) > 0);
+  } else if (filters.type) {
+    items = items.filter((item) => (item.resource_types || []).includes(filters.type));
+  }
+  if (filters.status === "resources") {
+    items = items.filter((item) => (item.resources || []).length > 0);
+  } else if (filters.status === "no-resources") {
+    items = items.filter((item) => !(item.resources || []).length);
+  } else if (filters.status === "image") {
+    items = items.filter((item) => Number(item.image_count || 0) > 0);
+  } else if (filters.status === "external") {
+    items = items.filter((item) => {
+      const types = item.resource_types || [];
+      return types.length === 1 && types[0] === "external_link";
+    });
+  } else if (filters.status) {
+    items = items.filter((item) => (item.movie_status || "unmatched") === filters.status);
+  }
+  const sorters = {
+    recent: (a, b) => collectionTimestamp(b.post?.fetched_at) - collectionTimestamp(a.post?.fetched_at),
+    published: (a, b) => collectionTimestamp(b.post?.published_at) - collectionTimestamp(a.post?.published_at),
+    resources: (a, b) => (b.resources || []).length - (a.resources || []).length,
+    images: (a, b) => Number(b.image_count || 0) - Number(a.image_count || 0),
+    title: (a, b) => String(a.post?.title || "").localeCompare(String(b.post?.title || ""), "zh-CN"),
+  };
+  items.sort(sorters[filters.sort] || sorters.recent);
+  return items;
+}
+
+function renderCollectionPagination(total, pages) {
+  const node = $("#collect-pagination");
+  if (!node) return;
+  clear(node);
+  node.hidden = total === 0;
+  if (!total) return;
+  const filters = state.collection;
+  const previous = el("button", { className: "button ghost", type: "button", text: "上一页" });
+  previous.disabled = filters.page <= 1;
+  previous.addEventListener("click", () => {
+    filters.page = Math.max(1, filters.page - 1);
+    applyCollectionFilters();
+  });
+  node.append(previous);
+
+  const start = Math.max(1, Math.min(filters.page - 2, pages - 4));
+  const end = Math.min(pages, start + 4);
+  for (let page = start; page <= end; page++) {
+    const button = el("button", {
+      className: page === filters.page ? "button primary" : "button ghost",
+      type: "button", text: String(page),
+    });
+    button.addEventListener("click", () => {
+      filters.page = page;
+      applyCollectionFilters();
+    });
+    node.append(button);
+  }
+  const next = el("button", { className: "button ghost", type: "button", text: "下一页" });
+  next.disabled = filters.page >= pages;
+  next.addEventListener("click", () => {
+    filters.page = Math.min(pages, filters.page + 1);
+    applyCollectionFilters();
+  });
+  node.append(next);
+  node.append(el("span", {
+    className: "collection-page-meta",
+    text: `第 ${filters.page} / ${pages} 页 · 共 ${total.toLocaleString("zh-CN")} 帖`,
+  }));
+}
+
+function applyCollectionFilters() {
+  const list = $("#collect-results");
+  if (!list) return;
+  const items = filteredCollectionItems();
+  const filters = state.collection;
+  const pages = Math.max(1, Math.ceil(items.length / filters.pageSize));
+  if (filters.page > pages) filters.page = pages;
+  const start = (filters.page - 1) * filters.pageSize;
+  list.className = "collection-grid";
+  clear(list);
+  if (!items.length) {
+    list.append(emptyState(state.collection.items.length
+      ? "当前筛选条件下没有结果，试试放宽关键词或切换板块。"
+      : "还没有采集结果。先选择分区并开始采集，下方会自动刷新。"));
+  } else {
+    for (const item of items.slice(start, start + filters.pageSize)) {
+      list.append(createCollectionCard(item));
+    }
+  }
+  $("#collect-filter-summary").textContent = state.collection.items.length
+    ? `显示 ${items.length.toLocaleString("zh-CN")} / ${state.collection.items.length.toLocaleString("zh-CN")} 帖`
+    : "";
+  renderCollectionPagination(items.length, pages);
+}
+
+function renderCollectionResults(data) {
+  const stats = data?.stats || {};
   const items = Array.isArray(data?.items) ? data.items : [];
+  state.collection.stats = stats;
+  state.collection.items = items;
+  renderCollectionStats(stats, items);
+  renderCollectionFilterOptions(items);
   const meta = $("#collect-results-meta");
   meta.textContent = items.length
     ? `共 ${Number(stats.posts || 0).toLocaleString("zh-CN")} 个帖子 · ${Number(stats.resources || 0).toLocaleString("zh-CN")} 个资源，最近采集 ${formatTime(stats.last_captured_at)}`
     : "采集完成后，帖子、番号、图片和资源会直接显示在这里。";
-  clear(list);
-  list.className = "collection-grid";
-  if (!items.length) {
-    list.append(emptyState("还没有采集结果。先选择分区并开始采集，下方会自动刷新。"));
-    return;
-  }
-  for (const item of items) list.append(createCollectionCard(item));
+  applyCollectionFilters();
 }
 
 async function loadCollectionResults() {
   const list = $("#collect-results");
   showLoading(list, "正在读取采集结果…");
   try {
-    const data = await api("/api/sehuatang/results?limit=60");
+    const data = await api("/api/sehuatang/results?limit=500");
     renderCollectionResults(data);
   } catch (error) {
     const statsNode = $("#collect-results-stats");
@@ -552,42 +866,61 @@ async function loadCollectionResults() {
     clear(list);
     list.className = "collection-grid";
     list.append(emptyState(error.message));
+    $("#collect-pagination").hidden = true;
   }
 }
 
 function openCollection(item) {
   detailMovieId = "";
-  const backdrop = $("#movie-dialog");
-  backdrop.hidden = false;
+  $("#collection-drawer-backdrop").hidden = false;
+  $("#collection-drawer").hidden = false;
   document.body.style.overflow = "hidden";
   renderCollectionDetail(item);
+  $("#collection-drawer").scrollTop = 0;
+}
+
+function closeCollectionDrawer() {
+  $("#collection-drawer").hidden = true;
+  $("#collection-drawer-backdrop").hidden = true;
+  if ($("#movie-dialog").hidden) document.body.style.overflow = "";
 }
 
 function renderCollectionDetail(item) {
-  const content = $("#movie-detail");
+  const content = $("#collection-drawer-content");
   clear(content);
   const post = item.post || {};
   const movie = item.movie || null;
   const resources = item.resources || [];
   const images = collectionImages(item);
-  const status = collectionStatus(movie);
+  const status = collectionMovieStatus(item);
+  const resourceStatus = collectionResourceStatus(item);
   const code = movie?.normalized_code || "NO CODE";
 
-  const hero = el("div", { className: "detail-hero" });
-  hero.append(createCover(images[0], code, "detail-cover", movie?.cover_url));
+  const hero = el("div", { className: "collection-detail-hero" });
+  hero.append(collectionCover(item, code));
   const copy = el("div", { className: "detail-copy" });
   copy.append(el(
     "div",
     { className: "collection-detail-flags" },
     el("span", { className: `status-badge ${status.className}`, text: status.label }),
+    resourceStatus ? el("span", { className: `status-badge ${resourceStatus.className}`, text: resourceStatus.label }) : false,
     el("span", { className: "tag", text: item.forum_name || post.forum_id || "未标注板块" }),
+    item.thread_type ? el("span", { className: "tag", text: item.thread_type }) : false,
   ));
   copy.append(el("span", { className: "detail-code", text: code }));
-  copy.append(el("h2", { id: "dialog-title", text: post.title || movie?.title || "未命名采集结果" }));
+  copy.append(el("h2", { text: post.title || movie?.title || "未命名采集结果" }));
   if (movie?.title && movie.title !== post.title) {
     copy.append(el("p", { className: "detail-description", text: movie.title }));
   }
   if (item.excerpt) copy.append(el("p", { className: "detail-description", text: item.excerpt }));
+
+  if (status.missing.length) {
+    copy.append(el(
+      "p",
+      { className: "notice is-warn collection-missing-notice" },
+      `影片资料待补全：缺少${status.missing.join("、")}。帖子、图片和资源已经采集完成。`,
+    ));
+  }
 
   const meta = el("div", { className: "meta-grid" });
   const metaRows = [
@@ -595,9 +928,12 @@ function renderCollectionDetail(item) {
     ["分辨率", collectionResolution(item)],
     ["类型", collectionTypeText(item)],
     ["板块", item.forum_name || post.forum_id],
+    ["主题", item.thread_type],
+    ["作者", post.author],
     ["发帖时间", post.published_at ? formatTime(post.published_at) : ""],
     ["采集时间", post.fetched_at ? formatTime(post.fetched_at) : ""],
     ["资源数量", `${resources.length}`],
+    ["图片数量", item.image_count ? `${item.image_count} 张` : ""],
     ["片商", movie?.maker || movie?.publisher || ""],
     ["女优", normalizePerformers(movie).join("、")],
   ];
@@ -619,21 +955,29 @@ function renderCollectionDetail(item) {
   }
   if (movie?.id) {
     const movieButton = el("button", { className: "button primary", type: "button", text: "查看影片资料" });
-    movieButton.addEventListener("click", () => openMovie(movie.id));
+    movieButton.addEventListener("click", () => {
+      closeCollectionDrawer();
+      openMovie(movie.id);
+    });
     actions.append(movieButton);
+  }
+  if (resources.length) {
+    const copyAll = el("button", { className: "button subtle", type: "button", text: "复制全部链接" });
+    copyAll.addEventListener("click", () => withBusy(copyAll, () => copyAllCollectionLinks(resources)).catch(reportError));
+    actions.append(copyAll);
   }
   if (actions.childElementCount) copy.append(actions);
   hero.append(copy);
   content.append(hero);
 
-  if (images.length > 1) {
+  if (images.length) {
     const gallery = el(
       "section",
       { className: "detail-section" },
       el("h3", { text: `原帖图片（${images.length}）` }),
     );
     const shots = el("div", { className: "collection-gallery" });
-    for (const url of images.slice(0, 12)) {
+    for (const url of images) {
       const shot = el("a", { className: "collection-shot", href: url, target: "_blank", rel: "noreferrer" });
       const image = el("img", { src: url, alt: "", loading: "lazy" });
       image.referrerPolicy = "no-referrer";
@@ -650,7 +994,7 @@ function renderCollectionDetail(item) {
     el("h3", { text: `采集到的资源（${resources.length}）` }),
   );
   if (!resources.length) {
-    section.append(el("p", { className: "notice is-warn", text: "这个帖子没有解析到可用的磁力、种子或 ED2K 资源。" }));
+    section.append(el("p", { className: "notice is-warn", text: collectionEmptyResourceText(item) }));
   } else {
     const list = el("div", { className: "resource-list" });
     for (const resource of resources) {
@@ -661,17 +1005,46 @@ function renderCollectionDetail(item) {
   content.append(section);
 }
 
+function collectionEmptyResourceText(item) {
+  const images = Number(item.image_count || 0);
+  switch (item.forum_kind) {
+    case "image":
+      return `这是图片帖，已采集 ${images} 张图片，没有可推送的下载资源。`;
+    case "literature":
+      return "这是文学/文本帖，已保留标题、正文摘要和附件信息，没有磁力或 ED2K 资源。";
+    case "discussion":
+      return images
+        ? `这是讨论/图文帖，已采集 ${images} 张图片，没有可推送的下载资源。`
+        : "这是讨论帖，已保留标题、作者和正文摘要，没有可推送的下载资源。";
+    default:
+      return images
+        ? `这个帖子没有解析到可下载资源，但已采集 ${images} 张图片。`
+        : "这个帖子没有解析到可用的磁力、种子、ED2K 或附件资源。";
+  }
+}
+
+async function copyAllCollectionLinks(resources) {
+  const links = [];
+  for (const resource of resources) {
+    const payload = await api(`/api/resources/${encodeURIComponent(resource.id)}/link`);
+    if (payload?.link) links.push(payload.link);
+  }
+  if (!links.length) throw new Error("没有可复制的链接");
+  await copyText(links.join("\n"));
+  toast(`已复制 ${links.length} 条链接`);
+}
+
 function createStandaloneResourceCard(resource) {
   const type = String(resource.asset_type || "").toLowerCase();
-  const typeLabel = type === "torrent_file" ? "TORRENT" : type.toUpperCase();
+  const typeLabel = collectionAssetLabel(type);
   const details = [
     resource.quality?.length ? resource.quality.join(" / ") : "",
     formatBytes(resource.size_bytes) || "大小未知",
     resource.published_at,
+    resource.metadata?.provider || "",
     resource.infohash ? `BTIH ${resource.infohash.slice(0, 12)}…` : "",
   ].filter(Boolean).join(" · ");
-  const copyButton = el("button", { className: "button subtle", type: "button", text: "复制链接" });
-  copyButton.addEventListener("click", () => withBusy(copyButton, () => copyResourceLink(resource.id)).catch(reportError));
+  const copyButton = collectionCopyButton(resource, "复制链接");
   return el(
     "div",
     { className: "resource-card" },
@@ -1665,23 +2038,66 @@ async function loadCollect() {
 async function loadSehuatangForums() {
   const select = $("#sehuatang-forum");
   const data = await api("/api/sehuatang/forums");
+  const forums = Array.isArray(data.forums) ? data.forums : [];
+  state.forums = forums;
   const previous = localStorage.getItem("sehuatang.forum_id") || data.default_forum_id || "103";
   clear(select);
-  for (const forum of data.forums || []) {
-    select.append(el("option", { value: forum.id, text: forum.name }));
+  const groups = new Map();
+  for (const forum of forums) {
+    const group = forum.group || "其他";
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(forum);
+  }
+  for (const [group, entries] of groups) {
+    const optgroup = el("optgroup", { label: group });
+    for (const forum of entries) {
+      optgroup.append(el("option", { value: forum.id, text: forum.name }));
+    }
+    select.append(optgroup);
   }
   select.value = Array.from(select.options).some((option) => option.value === previous)
     ? previous
     : (data.default_forum_id || "103");
+  updateSehuatangThreadTypes();
 }
 
-async function syncSehuatang(pages, forumId, button) {
+function selectedSehuatangForum() {
+  const forumId = $("#sehuatang-forum").value;
+  return (state.forums || []).find((forum) => forum.id === forumId) || null;
+}
+
+function updateSehuatangThreadTypes() {
+  const forum = selectedSehuatangForum();
+  const wrap = $("#sehuatang-thread-type-wrap");
+  const select = $("#sehuatang-thread-type");
+  const note = $("#sehuatang-forum-note");
+  const types = Array.isArray(forum?.thread_types) ? forum.thread_types : [];
+  clear(select);
+  wrap.hidden = !types.length;
+  if (!types.length) {
+    note.textContent = forum?.note || "按分区单独采集，固定串行请求并由源站限速（默认 2 秒/次），不要同时开多个采集任务。";
+    return;
+  }
+  for (const threadType of types) {
+    select.append(el("option", {
+      value: threadType.id,
+      text: `${threadType.name}${threadType.recommended ? "（推荐）" : ""}`,
+    }));
+  }
+  select.append(el("option", { value: "all", text: "全部类型（可能含版务 / 新闻）" }));
+  const saved = localStorage.getItem(`sehuatang.type.${forum.id}`) || forum.default_thread_type_id || "";
+  select.value = Array.from(select.options).some((option) => option.value === saved) ? saved : "all";
+  note.textContent = forum.note || "该板块包含多种主题，默认只采内容主题，避免把版务和新闻当资源。";
+}
+
+async function syncSehuatang(pages, forumId, typeId, button) {
   await withBusy(button, async () => {
     const task = await api("/api/sehuatang/sync", {
       method: "POST",
       body: {
         max_pages: Number(pages) || 1,
         forum_id: String(forumId || ""),
+        type_id: String(typeId || ""),
       },
     });
     toast("SeHuaTang 采集任务已启动");
@@ -1937,6 +2353,7 @@ function bindEvents() {
   $("#sync-sehuatang").addEventListener("click", () => syncSehuatang(
     $("#sehuatang-pages").value,
     $("#sehuatang-forum").value,
+    $("#sehuatang-thread-type").value,
     $("#sync-sehuatang"),
   ));
   $("#refresh-collect-results").addEventListener("click", () => withBusy(
@@ -1945,6 +2362,32 @@ function bindEvents() {
   ).catch(reportError));
   $("#sehuatang-forum").addEventListener("change", (event) => {
     localStorage.setItem("sehuatang.forum_id", event.target.value);
+    updateSehuatangThreadTypes();
+  });
+  $("#sehuatang-thread-type").addEventListener("change", (event) => {
+    const forum = selectedSehuatangForum();
+    if (forum) localStorage.setItem(`sehuatang.type.${forum.id}`, event.target.value);
+  });
+  const collectionFilters = {
+    "#collect-search": "query",
+    "#collect-forum-filter": "forum",
+    "#collect-type-filter": "type",
+    "#collect-status-filter": "status",
+    "#collect-sort": "sort",
+  };
+  for (const [selector, key] of Object.entries(collectionFilters)) {
+    const node = $(selector);
+    const eventName = selector === "#collect-search" ? "input" : "change";
+    node.addEventListener(eventName, (event) => {
+      state.collection[key] = event.target.value;
+      state.collection.page = 1;
+      applyCollectionFilters();
+    });
+  }
+  $("#collect-page-size").addEventListener("change", (event) => {
+    state.collection.pageSize = Number(event.target.value) || 12;
+    state.collection.page = 1;
+    applyCollectionFilters();
   });
   $("#refresh-deliveries").addEventListener("click", () => loadDeliveries());
   $("#refresh-tasks").addEventListener("click", () => loadTasks());
@@ -1967,8 +2410,15 @@ function bindEvents() {
   $("#movie-dialog").addEventListener("click", (event) => {
     if (event.target.id === "movie-dialog") closeMovie();
   });
+  $("#collection-drawer-close").addEventListener("click", closeCollectionDrawer);
+  $("#collection-drawer-backdrop").addEventListener("click", closeCollectionDrawer);
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !$("#movie-dialog").hidden) closeMovie();
+    if (event.key !== "Escape") return;
+    if (!$("#collection-drawer").hidden) {
+      closeCollectionDrawer();
+    } else if (!$("#movie-dialog").hidden) {
+      closeMovie();
+    }
   });
   window.addEventListener("hashchange", () => {
     const target = location.hash.slice(1);

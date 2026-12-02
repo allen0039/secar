@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"mgb-light/internal/delivery"
@@ -12,19 +14,27 @@ import (
 )
 
 type collectionItemView struct {
-	Post          domain.ContentPost `json:"post"`
-	ForumName     string             `json:"forum_name,omitempty"`
-	Excerpt       string             `json:"excerpt,omitempty"`
-	Movie         *domain.Movie      `json:"movie,omitempty"`
-	Resources     []resourceView     `json:"resources"`
-	ResourceTypes []string           `json:"resource_types"`
-	TotalSize     int64              `json:"total_size"`
-	SizeComplete  bool               `json:"size_complete"`
+	Post               domain.ContentPost `json:"post"`
+	ForumName          string             `json:"forum_name,omitempty"`
+	ForumGroup         string             `json:"forum_group,omitempty"`
+	ForumKind          string             `json:"forum_kind,omitempty"`
+	ThreadType         string             `json:"thread_type,omitempty"`
+	Excerpt            string             `json:"excerpt,omitempty"`
+	Movie              *domain.Movie      `json:"movie,omitempty"`
+	MovieStatus        string             `json:"movie_status"`
+	MovieMissingFields []string           `json:"movie_missing_fields,omitempty"`
+	Resources          []resourceView     `json:"resources"`
+	ResourceTypes      []string           `json:"resource_types"`
+	ImageCount         int                `json:"image_count"`
+	TotalSize          int64              `json:"total_size"`
+	SizeHint           int64              `json:"size_hint,omitempty"`
+	SizeComplete       bool               `json:"size_complete"`
+	SearchText         string             `json:"search_text,omitempty"`
 }
 
 func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 	const sourceID = sehuatang.SourceID
-	limit := parseLimit(r.URL.Query().Get("limit"), 30, 100)
+	limit := parseLimit(r.URL.Query().Get("limit"), 100, 500)
 	posts, err := s.App.Store.RecentContentPosts(r.Context(), sourceID, limit)
 	if err != nil {
 		s.internalError(w, err)
@@ -44,14 +54,23 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, err)
 			return
 		}
+		forum, _ := sehuatang.ForumByID(post.ForumID)
 		item := collectionItemView{
 			Post:          post,
 			ForumName:     forumName(post.ForumID),
 			Excerpt:       textExcerpt(post.BodyText, 280),
+			ForumGroup:    forum.Group,
+			ForumKind:     forum.Kind,
+			ThreadType:    metadataString(post.Metadata, "thread_type"),
 			Resources:     make([]resourceView, 0, len(resources)),
 			ResourceTypes: []string{},
+			ImageCount:    len(post.Images),
 			SizeComplete:  len(resources) > 0,
 		}
+		item.SizeHint = sizeHintFromText(post.Title + " " + item.Excerpt)
+		item.SearchText = strings.Join([]string{
+			post.Title, post.Author, item.ForumName, item.ThreadType, item.Excerpt,
+		}, " ")
 		typeSet := map[string]bool{}
 		var movieID string
 		for _, resource := range resources {
@@ -85,6 +104,7 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 			}
 			item.Movie = movie
 		}
+		item.MovieStatus, item.MovieMissingFields = collectionMovieState(item.Movie)
 		items = append(items, item)
 	}
 
@@ -163,4 +183,53 @@ func textExcerpt(value string, limit int) string {
 		return value
 	}
 	return string(runes[:limit]) + "…"
+}
+
+func metadataString(metadata map[string]any, key string) string {
+	if metadata == nil {
+		return ""
+	}
+	value, _ := metadata[key].(string)
+	return strings.TrimSpace(value)
+}
+
+func collectionMovieState(movie *domain.Movie) (string, []string) {
+	if movie == nil {
+		return "unmatched", nil
+	}
+	missing := make([]string, 0, 3)
+	if strings.TrimSpace(movie.CoverURL) == "" {
+		missing = append(missing, "封面")
+	}
+	if strings.TrimSpace(movie.Description) == "" {
+		missing = append(missing, "简介")
+	}
+	if len(movie.Performers) == 0 {
+		missing = append(missing, "女优")
+	}
+	if len(missing) > 0 {
+		return "incomplete", missing
+	}
+	return "matched", nil
+}
+
+var collectionSizeHintPattern = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|MB|G|M)\b`)
+
+func sizeHintFromText(value string) int64 {
+	captures := collectionSizeHintPattern.FindStringSubmatch(value)
+	if len(captures) != 3 {
+		return 0
+	}
+	amount, err := strconv.ParseFloat(captures[1], 64)
+	if err != nil || amount <= 0 {
+		return 0
+	}
+	multipliers := map[string]float64{
+		"B": 1, "M": 1 << 20, "MB": 1 << 20, "G": 1 << 30, "GB": 1 << 30, "TB": 1 << 40,
+	}
+	multiplier := multipliers[strings.ToUpper(captures[2])]
+	if multiplier == 0 {
+		return 0
+	}
+	return int64(amount * multiplier)
 }

@@ -124,6 +124,8 @@ type SehuatangSyncSummary struct {
 	Fixture        bool   `json:"fixture"`
 	ForumID        string `json:"forum_id,omitempty"`
 	ForumName      string `json:"forum_name,omitempty"`
+	ThreadTypeID   string `json:"thread_type_id,omitempty"`
+	ThreadTypeName string `json:"thread_type_name,omitempty"`
 	Posts          int    `json:"posts"`
 	Resources      int    `json:"resources"`
 	MatchedMovies  int    `json:"matched_movies"`
@@ -136,7 +138,7 @@ func (a *App) SyncSehuatang(ctx context.Context, fixtureManifest string) (*Sehua
 }
 
 func (a *App) SyncSehuatangPages(ctx context.Context, fixtureManifest string, maxPages int) (*SehuatangSyncSummary, error) {
-	outcome, err := a.syncSehuatangPages(ctx, fixtureManifest, maxPages, "", nil)
+	outcome, err := a.syncSehuatangPages(ctx, fixtureManifest, maxPages, "", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -146,6 +148,15 @@ func (a *App) SyncSehuatangPages(ctx context.Context, fixtureManifest string, ma
 type SehuatangSyncOptions struct {
 	MaxPages int
 	ForumID  string
+	TypeID   string
+}
+
+func threadTypeLabel(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	return " · " + name
 }
 
 type sehuatangSyncOutcome struct {
@@ -153,7 +164,7 @@ type sehuatangSyncOutcome struct {
 	Movies  []domain.Movie
 }
 
-func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, maxPages int, forumID string, progress func(int, string)) (*sehuatangSyncOutcome, error) {
+func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, maxPages int, forumID, typeID string, progress func(int, string)) (*sehuatangSyncOutcome, error) {
 	forumID = strings.TrimSpace(forumID)
 	if forumID == "" {
 		forumID = sehuatang.DefaultForumID
@@ -161,16 +172,39 @@ func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, ma
 	if _, err := sehuatang.ForumListURL(forumID); err != nil {
 		return nil, err
 	}
+	allThreadTypes := strings.EqualFold(strings.TrimSpace(typeID), "all")
+	typeID = strings.TrimSpace(typeID)
+	if allThreadTypes {
+		typeID = ""
+	} else if typeID == "" {
+		if forum, ok := sehuatang.ForumByID(forumID); ok {
+			typeID = forum.DefaultThreadTypeID
+		}
+	}
+	if typeID != "" {
+		if _, ok := sehuatang.ForumThreadType(forumID, typeID); !ok {
+			return nil, errors.New("sehuatang thread type is not available for this forum")
+		}
+	}
 	forumName := sehuatang.ForumName(forumID)
+	threadTypeName := ""
+	if typeID != "" {
+		if threadType, ok := sehuatang.ForumThreadType(forumID, typeID); ok {
+			threadTypeName = threadType.Name
+		}
+	}
 	settings := a.Integrations.Settings()
 	client := sehuatang.New(a.Fetcher, settings.SehuatangBaseURL, settings.SehuatangCookie).
 		WithMaxPages(maxPages).
 		WithForum(forumID)
+	if typeID != "" {
+		client = client.WithThreadType(typeID)
+	}
 	if progress != nil {
 		client = client.WithProgress(func(value sehuatang.SyncProgress) {
 			switch value.Stage {
 			case "list":
-				progress(8, fmt.Sprintf("正在读取%s第 %d 页", forumName, value.Page))
+				progress(8, fmt.Sprintf("正在读取%s%s第 %d 页", forumName, threadTypeLabel(threadTypeName), value.Page))
 			case "thread":
 				percent := 15
 				if value.ThreadsTotal > 0 {
@@ -199,6 +233,7 @@ func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, ma
 	summary := &SehuatangSyncSummary{
 		Source: sehuatang.SourceID, Fixture: fixtureMode,
 		ForumID: forumID, ForumName: forumName,
+		ThreadTypeID: typeID, ThreadTypeName: threadTypeName,
 	}
 	outcome := &sehuatangSyncOutcome{Summary: summary, Movies: []domain.Movie{}}
 	seenMovies := map[string]bool{}
@@ -869,6 +904,17 @@ func (a *App) StartSehuatangSync(options SehuatangSyncOptions) (*tasks.Operation
 	if _, err := sehuatang.ForumListURL(forumID); err != nil {
 		return nil, err
 	}
+	typeID := strings.TrimSpace(options.TypeID)
+	if !strings.EqualFold(typeID, "all") && typeID == "" {
+		if forum, ok := sehuatang.ForumByID(forumID); ok {
+			typeID = forum.DefaultThreadTypeID
+		}
+	}
+	if typeID != "" && !strings.EqualFold(typeID, "all") {
+		if _, ok := sehuatang.ForumThreadType(forumID, typeID); !ok {
+			return nil, errors.New("sehuatang thread type is not available for this forum")
+		}
+	}
 	maxPages := options.MaxPages
 	if maxPages <= 0 {
 		maxPages = 1
@@ -877,10 +923,16 @@ func (a *App) StartSehuatangSync(options SehuatangSyncOptions) (*tasks.Operation
 		maxPages = 20
 	}
 	forumName := sehuatang.ForumName(forumID)
-	return a.Tasks.Start("sehuatang", "sehuatang_sync", "SeHuaTang · "+forumName, 30*time.Minute,
+	threadTypeName := ""
+	if typeID != "" && !strings.EqualFold(typeID, "all") {
+		if threadType, ok := sehuatang.ForumThreadType(forumID, typeID); ok {
+			threadTypeName = threadType.Name
+		}
+	}
+	return a.Tasks.Start("sehuatang", "sehuatang_sync", "SeHuaTang · "+forumName+threadTypeLabel(threadTypeName), 30*time.Minute,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
-			progress(5, fmt.Sprintf("准备采集%s，最多 %d 页", forumName, maxPages))
-			outcome, err := a.syncSehuatangPages(ctx, "", maxPages, forumID, progress)
+			progress(5, fmt.Sprintf("准备采集%s%s，最多 %d 页", forumName, threadTypeLabel(threadTypeName), maxPages))
+			outcome, err := a.syncSehuatangPages(ctx, "", maxPages, forumID, typeID, progress)
 			if err != nil {
 				return nil, err
 			}

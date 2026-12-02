@@ -14,7 +14,7 @@ func (s *Store) RecentContentPosts(ctx context.Context, sourceID string, limit i
 	if sourceID == "" {
 		return []domain.ContentPost{}, nil
 	}
-	if limit <= 0 || limit > 100 {
+	if limit <= 0 || limit > 500 {
 		limit = 30
 	}
 	rows, err := s.db.QueryContext(ctx, `

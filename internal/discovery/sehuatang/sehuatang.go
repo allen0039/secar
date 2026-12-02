@@ -32,22 +32,102 @@ const (
 )
 
 type Forum struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID                  string       `json:"id"`
+	Name                string       `json:"name"`
+	Group               string       `json:"group,omitempty"`
+	Kind                string       `json:"kind,omitempty"`
+	Note                string       `json:"note,omitempty"`
+	ThreadTypes         []ThreadType `json:"thread_types,omitempty"`
+	DefaultThreadTypeID string       `json:"default_thread_type_id,omitempty"`
+}
+
+type ThreadType struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+const (
+	ForumKindMedia      = "media"
+	ForumKindVideo      = "video"
+	ForumKindSubtitle   = "subtitle"
+	ForumKindImage      = "image"
+	ForumKindLiterature = "literature"
+	ForumKindDiscussion = "discussion"
+	ForumKindAI         = "ai"
+)
+
+var comprehensiveThreadTypes = []ThreadType{
+	{ID: "716", Name: "情色分享", Recommended: true},
+	{ID: "713", Name: "图文故事", Recommended: true},
+	{ID: "714", Name: "盘点推荐", Recommended: true},
+	{ID: "715", Name: "今日话题"},
+	{ID: "711", Name: "心情感悟"},
+	{ID: "709", Name: "困惑求助"},
+	{ID: "710", Name: "技术交流"},
+	{ID: "712", Name: "AV新闻"},
+	{ID: "843", Name: "投稿"},
+	{ID: "662", Name: "版务"},
 }
 
 var forums = []Forum{
-	{ID: "36", Name: "亚洲无码"},
-	{ID: "37", Name: "亚洲有码"},
-	{ID: "38", Name: "欧美无码"},
-	{ID: "39", Name: "动漫原创"},
-	{ID: "103", Name: "高清中文字幕"},
-	{ID: "104", Name: "素人有码"},
-	{ID: "106", Name: "每日合集"},
-	{ID: "107", Name: "三级写真"},
-	{ID: "151", Name: "4K原版"},
-	{ID: "152", Name: "韩国主播"},
-	{ID: "160", Name: "VR视频"},
+	{ID: "2", Name: "国产原创", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "36", Name: "亚洲无码", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "37", Name: "亚洲有码", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "103", Name: "高清中文字幕", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "107", Name: "三级写真", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "160", Name: "VR视频", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "104", Name: "素人有码", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "38", Name: "欧美无码", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "151", Name: "4K原版", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "152", Name: "韩国主播", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "39", Name: "动漫原创", Group: "原创BT电影", Kind: ForumKindMedia},
+	{ID: "106", Name: "每日合集", Group: "原创BT电影", Kind: ForumKindMedia},
+
+	{ID: "41", Name: "国产自拍", Group: "在线视频区", Kind: ForumKindVideo},
+	{ID: "109", Name: "中文字幕", Group: "在线视频区", Kind: ForumKindVideo},
+	{ID: "42", Name: "日韩无码", Group: "在线视频区", Kind: ForumKindVideo},
+	{ID: "43", Name: "日韩有码", Group: "在线视频区", Kind: ForumKindVideo},
+	{ID: "44", Name: "欧美风情", Group: "在线视频区", Kind: ForumKindVideo},
+	{ID: "45", Name: "卡通动漫", Group: "在线视频区", Kind: ForumKindVideo},
+	{ID: "46", Name: "剧情三级", Group: "在线视频区", Kind: ForumKindVideo},
+
+	{ID: "145", Name: "自提字幕区", Group: "原档收藏", Kind: ForumKindSubtitle},
+	{ID: "146", Name: "自译字幕区", Group: "原档收藏", Kind: ForumKindSubtitle},
+	{ID: "121", Name: "字幕分享区", Group: "原档收藏", Kind: ForumKindSubtitle},
+	{ID: "159", Name: "新作区", Group: "原档收藏", Kind: ForumKindMedia},
+
+	{ID: "155", Name: "原创自拍区", Group: "色花图片", Kind: ForumKindImage},
+	{ID: "125", Name: "转贴自拍", Group: "色花图片", Kind: ForumKindImage},
+	{ID: "50", Name: "华人街拍区", Group: "色花图片", Kind: ForumKindImage},
+	{ID: "48", Name: "亚洲性爱", Group: "色花图片", Kind: ForumKindImage},
+	{ID: "49", Name: "欧美性爱", Group: "色花图片", Kind: ForumKindImage},
+	{ID: "117", Name: "卡通动漫", Group: "色花图片", Kind: ForumKindImage},
+	{ID: "165", Name: "套图下载", Group: "色花图片", Kind: ForumKindImage},
+
+	{ID: "154", Name: "原创小说", Group: "色花文学", Kind: ForumKindLiterature},
+	{ID: "135", Name: "乱伦人妻", Group: "色花文学", Kind: ForumKindLiterature},
+	{ID: "137", Name: "青春校园", Group: "色花文学", Kind: ForumKindLiterature},
+	{ID: "138", Name: "武侠虚幻", Group: "色花文学", Kind: ForumKindLiterature},
+	{ID: "136", Name: "激情都市", Group: "色花文学", Kind: ForumKindLiterature},
+	{ID: "139", Name: "TXT小说下载", Group: "色花文学", Kind: ForumKindLiterature},
+
+	{ID: "172", Name: "AI短剧", Group: "AI综合区", Kind: ForumKindAI},
+	{ID: "166", Name: "AI专区", Group: "AI综合区", Kind: ForumKindAI},
+	{ID: "174", Name: "AI交流", Group: "AI综合区", Kind: ForumKindDiscussion},
+
+	{
+		ID: "95", Name: "综合讨论区", Group: "综合讨论区", Kind: ForumKindDiscussion,
+		Note:        "综合区主题很杂，默认只采集情色分享；图文故事、盘点推荐可按需切换，避免把版务和 AV 新闻当资源抓取。",
+		ThreadTypes: comprehensiveThreadTypes, DefaultThreadTypeID: "716",
+	},
+	{ID: "141", Name: "网友原创区", Group: "综合讨论区", Kind: ForumKindDiscussion},
+	{ID: "142", Name: "转帖交流区", Group: "综合讨论区", Kind: ForumKindDiscussion},
+	{ID: "143", Name: "求片问答悬赏区", Group: "综合讨论区", Kind: ForumKindDiscussion},
+	{ID: "96", Name: "投诉建议区", Group: "综合讨论区", Kind: ForumKindDiscussion},
+	{ID: "150", Name: "禁言申诉区", Group: "综合讨论区", Kind: ForumKindDiscussion},
+	{ID: "97", Name: "资源出售区", Group: "综合讨论区", Kind: ForumKindDiscussion},
+	{ID: "157", Name: "投稿送邀请码", Group: "综合讨论区", Kind: ForumKindDiscussion},
 }
 
 type Fetcher interface {
@@ -66,17 +146,21 @@ type Client struct {
 	baseURL  string
 	cookie   string
 	listURL  string
+	typeID   string
 	maxPages int
 	progress func(SyncProgress)
 }
 
 type ThreadSummary struct {
-	ExternalID  string   `json:"external_id"`
-	URL         string   `json:"url,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	Author      string   `json:"author,omitempty"`
-	PublishedAt string   `json:"published_at,omitempty"`
-	Warnings    []string `json:"parse_warnings,omitempty"`
+	ExternalID     string   `json:"external_id"`
+	ForumID        string   `json:"forum_id,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	Author         string   `json:"author,omitempty"`
+	PublishedAt    string   `json:"published_at,omitempty"`
+	ThreadTypeID   string   `json:"thread_type_id,omitempty"`
+	ThreadTypeName string   `json:"thread_type_name,omitempty"`
+	Warnings       []string `json:"parse_warnings,omitempty"`
 }
 
 type ListPage struct {
@@ -141,8 +225,22 @@ func (c *Client) WithForum(forumID string) *Client {
 		return nil
 	}
 	clone := *c
-	if listURL, err := ForumListURL(forumID); err == nil {
+	if listURL, err := ForumListURLForType(forumID, clone.typeID); err == nil {
 		clone.listURL = listURL
+	}
+	return &clone
+}
+
+func (c *Client) WithThreadType(typeID string) *Client {
+	if c == nil {
+		return nil
+	}
+	clone := *c
+	typeID = strings.TrimSpace(typeID)
+	forumID := forumIDFromListURL(clone.listURL)
+	if listURL, err := ForumListURLForType(forumID, typeID); err == nil {
+		clone.listURL = listURL
+		clone.typeID = typeID
 	}
 	return &clone
 }
@@ -200,10 +298,14 @@ func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, 
 		}
 		forumID := forumIDFromListURL(currentURL)
 		for _, thread := range page.Threads {
+			if skipThreadSummary(thread) {
+				continue
+			}
 			if seenThreads[thread.ExternalID] {
 				continue
 			}
 			seenThreads[thread.ExternalID] = true
+			thread.ForumID = forumID
 			result.Page.Threads = append(result.Page.Threads, thread)
 			pending = append(pending, pendingThread{summary: thread, forumID: forumID})
 		}
@@ -231,7 +333,11 @@ func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, 
 		})
 		parsed, err := c.fetchThread(ctx, thread.summary)
 		if err != nil {
-			return nil, err
+			if isRecoverableThreadError(err) {
+				parsed = placeholderParsedPost(thread.summary, thread.forumID, err)
+			} else {
+				return nil, err
+			}
 		}
 		if parsed.Post.ForumID == "" {
 			parsed.Post.ForumID = thread.forumID
@@ -246,6 +352,59 @@ func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, 
 	return result, nil
 }
 
+func skipThreadSummary(thread ThreadSummary) bool {
+	switch strings.TrimSpace(thread.ThreadTypeName) {
+	case "版务", "公告", "站务":
+		return true
+	default:
+		return false
+	}
+}
+
+func isRecoverableThreadError(err error) bool {
+	var fetchErr *fetch.Error
+	if !errors.As(err, &fetchErr) {
+		return false
+	}
+	switch fetchErr.Kind {
+	case fetch.NotFound, fetch.Forbidden, fetch.ParseError:
+		return true
+	default:
+		return false
+	}
+}
+
+func placeholderParsedPost(summary ThreadSummary, forumID string, err error) ParsedPost {
+	warning := "thread_unavailable"
+	var fetchErr *fetch.Error
+	if errors.As(err, &fetchErr) && fetchErr.Kind == fetch.Forbidden {
+		warning = "thread_permission_denied"
+	}
+	post := domain.ContentPost{
+		SourceID: SourceID, ExternalID: summary.ExternalID, ForumID: forumID,
+		Title: summary.Title, URL: summary.URL, Author: summary.Author,
+		PublishedAt: summary.PublishedAt, Metadata: map[string]any{},
+	}
+	if forum, ok := ForumByID(forumID); ok {
+		post.Metadata["forum_group"] = forum.Group
+		post.Metadata["forum_kind"] = forum.Kind
+	}
+	if summary.ThreadTypeID != "" {
+		post.Metadata["thread_type_id"] = summary.ThreadTypeID
+	}
+	if summary.ThreadTypeName != "" {
+		post.Metadata["thread_type"] = summary.ThreadTypeName
+	}
+	post.ParseWarnings = append(post.ParseWarnings, summary.Warnings...)
+	post.ParseWarnings = append(post.ParseWarnings, warning)
+	post.ParseWarnings = uniqueWarnings(post.ParseWarnings)
+	post.ContentHash = contentHash(post, nil)
+	return ParsedPost{
+		Post: post, Resources: []domain.Resource{},
+		ParseWarnings: append([]string(nil), post.ParseWarnings...),
+	}
+}
+
 func (c *Client) report(progress SyncProgress) {
 	if c != nil && c.progress != nil {
 		c.progress(progress)
@@ -254,7 +413,10 @@ func (c *Client) report(progress SyncProgress) {
 
 func Forums() []Forum {
 	out := make([]Forum, len(forums))
-	copy(out, forums)
+	for index, forum := range forums {
+		out[index] = forum
+		out[index].ThreadTypes = append([]ThreadType(nil), forum.ThreadTypes...)
+	}
 	return out
 }
 
@@ -287,6 +449,43 @@ func ForumListURL(forumID string) (string, error) {
 	return "/forum.php?mod=forumdisplay&fid=" + forumID + "&page=1", nil
 }
 
+func ForumListURLForType(forumID, typeID string) (string, error) {
+	base, err := ForumListURL(forumID)
+	if err != nil {
+		return "", err
+	}
+	typeID = strings.TrimSpace(typeID)
+	if typeID == "" {
+		return base, nil
+	}
+	forum, ok := ForumByID(forumID)
+	if !ok {
+		return "", errors.New("unknown sehuatang forum")
+	}
+	for _, threadType := range forum.ThreadTypes {
+		if threadType.ID != typeID {
+			continue
+		}
+		return "/forum.php?mod=forumdisplay&fid=" + strings.TrimSpace(forumID) +
+			"&filter=typeid&typeid=" + typeID + "&page=1", nil
+	}
+	return "", errors.New("sehuatang thread type is not available for this forum")
+}
+
+func ForumThreadType(forumID, typeID string) (ThreadType, bool) {
+	forum, ok := ForumByID(forumID)
+	if !ok {
+		return ThreadType{}, false
+	}
+	typeID = strings.TrimSpace(typeID)
+	for _, threadType := range forum.ThreadTypes {
+		if threadType.ID == typeID {
+			return threadType, true
+		}
+	}
+	return ThreadType{}, false
+}
+
 func (c *Client) fetchThread(ctx context.Context, summary ThreadSummary) (ParsedPost, error) {
 	threadURL, err := c.resolveURL(summary.URL)
 	if err != nil {
@@ -306,15 +505,35 @@ func (c *Client) fetchThread(ctx context.Context, summary ThreadSummary) (Parsed
 	parsed.Post.ExternalID = summary.ExternalID
 	parsed.Post.URL = threadURL
 	parsed.Post.SourceID = SourceID
+	if parsed.Post.ForumID == "" {
+		parsed.Post.ForumID = summary.ForumID
+	}
+	if parsed.Post.Metadata == nil {
+		parsed.Post.Metadata = make(map[string]any)
+	}
+	if forum, ok := ForumByID(parsed.Post.ForumID); ok {
+		parsed.Post.Metadata["forum_group"] = forum.Group
+		parsed.Post.Metadata["forum_kind"] = forum.Kind
+	}
+	if summary.ThreadTypeID != "" {
+		parsed.Post.Metadata["thread_type_id"] = summary.ThreadTypeID
+	}
+	if summary.ThreadTypeName != "" {
+		parsed.Post.Metadata["thread_type"] = summary.ThreadTypeName
+	}
 	for _, attachment := range attachments {
-		resource, warnings, err := c.fetchTorrentAttachment(ctx, attachment, parsed.Post)
-		if err != nil {
-			return ParsedPost{}, err
+		if attachment.Kind == "torrent_file" {
+			resource, warnings, err := c.fetchTorrentAttachment(ctx, attachment, parsed.Post)
+			if err != nil {
+				return ParsedPost{}, err
+			}
+			parsed.ParseWarnings = append(parsed.ParseWarnings, warnings...)
+			if resource != nil {
+				parsed.Resources = append(parsed.Resources, *resource)
+			}
+			continue
 		}
-		parsed.ParseWarnings = append(parsed.ParseWarnings, warnings...)
-		if resource != nil {
-			parsed.Resources = append(parsed.Resources, *resource)
-		}
+		parsed.Resources = append(parsed.Resources, attachmentResource(attachment, parsed.Post))
 	}
 	parsed.Resources = dedupeResources(parsed.Resources)
 	codes := postCodes(parsed.Post.Title, parsed.Post.BodyText, parsed.Resources)
@@ -330,6 +549,7 @@ func (c *Client) fetchThread(ctx context.Context, summary ThreadSummary) (Parsed
 	if len(parsed.Resources) == 0 {
 		parsed.ParseWarnings = append(parsed.ParseWarnings, "missing_resource")
 	}
+	parsed.Post.Metadata["image_count"] = len(parsed.Post.Images)
 	parsed.ParseWarnings = uniqueWarnings(parsed.ParseWarnings)
 	parsed.Post.ParseWarnings = parsed.ParseWarnings
 	parsed.Post.ContentHash = contentHash(parsed.Post, parsed.Resources)
@@ -402,6 +622,9 @@ func parseListDocument(doc *goquery.Document, baseURL string) (ListPage, error) 
 			Author:      cleanText(row.Find(".by cite a").First().Text()),
 			PublishedAt: strings.TrimSpace(row.Find(".by em span[title]").First().AttrOr("title", "")),
 		}
+		typeAnchor := row.Find("th em a[href*='typeid=']").First()
+		thread.ThreadTypeName = cleanText(typeAnchor.Text())
+		thread.ThreadTypeID = queryValueFromHref(typeAnchor.AttrOr("href", ""), "typeid")
 		if href != "" {
 			thread.URL = resolveURLValue(baseURL, href)
 		}
@@ -445,6 +668,15 @@ func mergeThreadSummary(destination *ThreadSummary, source ThreadSummary) {
 	}
 	if destination.URL == "" {
 		destination.URL = source.URL
+	}
+	if destination.ForumID == "" {
+		destination.ForumID = source.ForumID
+	}
+	if destination.ThreadTypeID == "" {
+		destination.ThreadTypeID = source.ThreadTypeID
+	}
+	if destination.ThreadTypeName == "" {
+		destination.ThreadTypeName = source.ThreadTypeName
 	}
 	destination.Warnings = uniqueWarnings(append(destination.Warnings, source.Warnings...))
 }
@@ -507,8 +739,10 @@ func (c *Client) fetchTorrentAttachment(ctx context.Context, ref attachmentRef, 
 }
 
 type attachmentRef struct {
-	Name string
-	URL  string
+	Name      string
+	URL       string
+	SizeBytes int64
+	Kind      string
 }
 
 func parseDetailDocument(doc *goquery.Document, threadURL, baseURL string) (ParsedPost, []attachmentRef, error) {
@@ -539,37 +773,59 @@ func parseDetailDocument(doc *goquery.Document, threadURL, baseURL string) (Pars
 	var resources []domain.Resource
 	bodySelection.Find("div.blockcode > div[id^=code_] > ol > li").Each(func(_ int, item *goquery.Selection) {
 		raw := strings.TrimSpace(item.Text())
-		lower := strings.ToLower(raw)
-		switch {
-		case strings.HasPrefix(lower, "magnet:"):
-			infohash, err := parseMagnetInfohash(raw)
-			if err != nil {
-				post.ParseWarnings = append(post.ParseWarnings, "unparsable_magnet")
-				return
-			}
-			resources = append(resources, domain.Resource{
-				SourceID: SourceID, AssetType: "magnet", URI: raw,
-				URIHash: domain.HashName(raw), Infohash: infohash,
-				Name: post.Title, PublishedAt: post.PublishedAt, BodyText: post.BodyText,
-			})
-		case strings.HasPrefix(lower, "ed2k://"):
-			name, size, hash, err := parseED2K(raw)
-			if err != nil {
-				post.ParseWarnings = append(post.ParseWarnings, "unparsable_ed2k")
-				return
-			}
-			resources = append(resources, domain.Resource{
-				SourceID: SourceID, AssetType: "ed2k", URI: raw,
-				URIHash: domain.HashName(raw), ED2KHash: hash, Name: name,
-				SizeBytes: size, PublishedAt: post.PublishedAt, BodyText: post.BodyText,
-			})
-		case strings.Contains(lower, "magnet:") || strings.Contains(lower, "ed2k://"):
-			post.ParseWarnings = append(post.ParseWarnings, "unparsable_resource_link")
+		resource, warning := resourceFromLink(raw, post)
+		if warning != "" {
+			post.ParseWarnings = append(post.ParseWarnings, warning)
+			return
+		}
+		if resource != nil {
+			resources = append(resources, *resource)
 		}
 	})
+	bodySelection.Find("a[href]").Each(func(_ int, anchor *goquery.Selection) {
+		raw := strings.TrimSpace(anchor.AttrOr("href", ""))
+		resource, warning := resourceFromLink(raw, post)
+		if warning != "" {
+			post.ParseWarnings = append(post.ParseWarnings, warning)
+			return
+		}
+		if resource != nil {
+			resources = append(resources, *resource)
+		}
+	})
+	for _, match := range resourceLinkPattern.FindAllString(bodySelection.Text(), -1) {
+		resource, warning := resourceFromLink(match, post)
+		if warning != "" {
+			post.ParseWarnings = append(post.ParseWarnings, warning)
+			continue
+		}
+		if resource != nil {
+			resources = append(resources, *resource)
+		}
+	}
+	for _, raw := range externalLinkPattern.FindAllString(bodySelection.Text(), -1) {
+		raw = strings.TrimRight(strings.TrimSpace(raw), ".,;，。；）)")
+		provider, ok := externalLinkProvider(raw)
+		if !ok {
+			continue
+		}
+		resources = append(resources, domain.Resource{
+			SourceID: SourceID, AssetType: "external_link", URI: raw,
+			URIHash: domain.HashName(raw), Name: provider + " 链接",
+			PublishedAt: post.PublishedAt, BodyText: post.BodyText,
+			Metadata: map[string]any{"provider": provider},
+		})
+	}
 
 	var attachments []attachmentRef
-	first.Find("dl.tattl > dd > p.attnm > a[id^=aid]").Each(func(_ int, anchor *goquery.Selection) {
+	first.Find("dl.tattl > dd").Each(func(_ int, item *goquery.Selection) {
+		anchor := item.Find("p.attnm > a[id^=aid]").First()
+		if anchor.Length() == 0 {
+			anchor = item.Find("a[id^=aid]").First()
+		}
+		if anchor.Length() == 0 {
+			return
+		}
 		name := cleanText(anchor.Text())
 		href := strings.TrimSpace(anchor.AttrOr("href", ""))
 		attachmentURL := resolveURLValue(baseURL, href)
@@ -577,17 +833,129 @@ func parseDetailDocument(doc *goquery.Document, threadURL, baseURL string) (Pars
 			post.ParseWarnings = append(post.ParseWarnings, "unparsable_attachment")
 			return
 		}
-		if !strings.HasSuffix(strings.ToLower(name), ".torrent") {
-			post.ParseWarnings = append(post.ParseWarnings, "unsupported_attachment")
-			return
-		}
-		attachments = append(attachments, attachmentRef{Name: name, URL: attachmentURL})
+		attachments = append(attachments, attachmentRef{
+			Name: name, URL: attachmentURL,
+			SizeBytes: parseAttachmentSize(item.Text()),
+			Kind:      attachmentAssetType(name),
+		})
 	})
 	post.BodyText = redactResourceLinks(post.BodyText)
 	for index := range resources {
 		resources[index].BodyText = post.BodyText
 	}
 	return ParsedPost{Post: post, Resources: resources, ParseWarnings: post.ParseWarnings}, attachments, nil
+}
+
+func resourceFromLink(raw string, post domain.ContentPost) (*domain.Resource, string) {
+	raw = strings.TrimSpace(raw)
+	lower := strings.ToLower(raw)
+	switch {
+	case strings.HasPrefix(lower, "magnet:"):
+		infohash, err := parseMagnetInfohash(raw)
+		if err != nil {
+			return nil, "unparsable_magnet"
+		}
+		return &domain.Resource{
+			SourceID: SourceID, AssetType: "magnet", URI: raw,
+			URIHash: domain.HashName(raw), Infohash: infohash,
+			Name: post.Title, PublishedAt: post.PublishedAt, BodyText: post.BodyText,
+		}, ""
+	case strings.HasPrefix(lower, "ed2k://"):
+		name, size, hash, err := parseED2K(raw)
+		if err != nil {
+			return nil, "unparsable_ed2k"
+		}
+		return &domain.Resource{
+			SourceID: SourceID, AssetType: "ed2k", URI: raw,
+			URIHash: domain.HashName(raw), ED2KHash: hash, Name: name,
+			SizeBytes: size, PublishedAt: post.PublishedAt, BodyText: post.BodyText,
+		}, ""
+	case strings.Contains(lower, "magnet:") || strings.Contains(lower, "ed2k://"):
+		return nil, "unparsable_resource_link"
+	default:
+		return nil, ""
+	}
+}
+
+func attachmentAssetType(name string) string {
+	extension := ""
+	if index := strings.LastIndex(name, "."); index >= 0 {
+		extension = strings.ToLower(strings.TrimSpace(name[index:]))
+	}
+	switch extension {
+	case ".torrent":
+		return "torrent_file"
+	case ".ass", ".srt", ".ssa", ".sup", ".vtt", ".sub", ".idx":
+		return "subtitle_file"
+	case ".zip", ".rar", ".7z", ".tar", ".gz":
+		return "archive_file"
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp":
+		return "image_file"
+	default:
+		return "attachment_file"
+	}
+}
+
+func attachmentResource(ref attachmentRef, post domain.ContentPost) domain.Resource {
+	return domain.Resource{
+		SourceID: SourceID, AssetType: ref.Kind, URI: ref.URL,
+		URIHash: domain.HashName(ref.URL), Name: ref.Name,
+		SizeBytes: ref.SizeBytes, PublishedAt: post.PublishedAt,
+		Attachment: ref.Name, BodyText: post.BodyText,
+	}
+}
+
+var (
+	attachmentSizePattern = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|MB|KB|B)`)
+	externalLinkPattern   = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
+)
+
+func parseAttachmentSize(value string) int64 {
+	captures := attachmentSizePattern.FindStringSubmatch(strings.TrimSpace(value))
+	if len(captures) != 3 {
+		return 0
+	}
+	amount, err := strconv.ParseFloat(captures[1], 64)
+	if err != nil || amount <= 0 {
+		return 0
+	}
+	multipliers := map[string]float64{
+		"B": 1, "KB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30, "TB": 1 << 40,
+	}
+	multiplier := multipliers[strings.ToUpper(captures[2])]
+	if multiplier == 0 {
+		return 0
+	}
+	return int64(amount * multiplier)
+}
+
+func externalLinkProvider(raw string) (string, bool) {
+	parsed, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), ".,;，。；）)"))
+	if err != nil || parsed.Host == "" {
+		return "", false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	providers := []struct {
+		host string
+		name string
+	}{
+		{"115.com", "115"}, {"115cdn.com", "115"}, {"anxia.com", "115"},
+		{"quark.cn", "夸克"}, {"pan.quark.cn", "夸克"},
+		{"alipan.com", "阿里云盘"}, {"aliyundrive.com", "阿里云盘"},
+		{"pan.baidu.com", "百度网盘"}, {"yun.baidu.com", "百度网盘"},
+		{"mega.nz", "MEGA"}, {"drive.google.com", "Google Drive"},
+		{"pixeldrain.com", "Pixeldrain"}, {"gofile.io", "GoFile"},
+		{"1fichier.com", "1Fichier"}, {"mediafire.com", "MediaFire"},
+		{"terabox.com", "Terabox"}, {"123pan.com", "123 云盘"},
+		{"lanzou.com", "蓝奏云"}, {"lanzoui.com", "蓝奏云"},
+		{"cloud.189.cn", "天翼云盘"}, {"caiyun.139.com", "移动云盘"},
+	}
+	for _, provider := range providers {
+		if host == provider.host || strings.HasSuffix(host, "."+provider.host) {
+			return provider.name, true
+		}
+	}
+	return "", false
 }
 
 func postImages(body *goquery.Selection, baseURL string) []string {
@@ -811,6 +1179,14 @@ func forumIDFromListURL(raw string) string {
 		return ""
 	}
 	return strings.TrimSpace(parsed.Query().Get("fid"))
+}
+
+func queryValueFromHref(raw, key string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.Query().Get(key))
 }
 
 func cleanText(value string) string {
