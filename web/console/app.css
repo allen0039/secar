@@ -774,6 +774,20 @@ input[type="checkbox"] { width: 1rem; min-height: 0; height: 1rem; padding: 0; a
 .collection-plan-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .35rem; }
 .collection-plan-empty { grid-column: 1 / -1; }
 .form-grid-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+.cron-schedule { display: grid; gap: .55rem; }
+.cron-presets { display: flex; flex-wrap: wrap; gap: .3rem; }
+.tag-button {
+  padding: .22rem .48rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: .68rem;
+  cursor: pointer;
+}
+.tag-button:hover { border-color: var(--accent); color: var(--ink); }
+.cron-schedule code { color: var(--ink); }
 
 .filter-bar {
   display: flex;

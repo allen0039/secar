@@ -6,6 +6,7 @@ require (
 	github.com/PuerkitoBio/goquery v1.10.1
 	github.com/go-chi/chi/v5 v5.2.0
 	github.com/jackc/pgx/v5 v5.7.6
+	github.com/robfig/cron/v3 v3.0.1
 	golang.org/x/net v0.38.0
 	golang.org/x/text v0.24.0
 	google.golang.org/grpc v1.71.1

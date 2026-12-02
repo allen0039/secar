@@ -29,6 +29,9 @@ type CollectionPlanInput struct {
 	StartPage       int      `json:"start_page"`
 	EndPage         int      `json:"end_page"`
 	IntervalMinutes int      `json:"interval_minutes"`
+	ScheduleType    string   `json:"schedule_type"`
+	CronExpression  string   `json:"cron_expression"`
+	CronTimezone    string   `json:"cron_timezone"`
 	IncludeKeywords []string `json:"include_keywords"`
 	ExcludeKeywords []string `json:"exclude_keywords"`
 }
@@ -47,8 +50,10 @@ func (a *App) SaveCollectionPlan(ctx context.Context, id string, input Collectio
 		return nil, err
 	}
 	previousScope := ""
+	previousSchedule := ""
 	if existing != nil {
 		previousScope = collectionPlanScope(*existing)
+		previousSchedule = collectionPlanScheduleKey(*existing)
 	}
 	plan.Name = strings.TrimSpace(input.Name)
 	plan.SourceID = sehuatang.SourceID
@@ -62,6 +67,23 @@ func (a *App) SaveCollectionPlan(ctx context.Context, id string, input Collectio
 	plan.StartPage = input.StartPage
 	plan.EndPage = input.EndPage
 	plan.IntervalMinutes = input.IntervalMinutes
+	requestedSchedule := strings.ToLower(strings.TrimSpace(input.ScheduleType))
+	if requestedSchedule != "" {
+		plan.ScheduleType = requestedSchedule
+	}
+	if plan.ScheduleType == "" {
+		plan.ScheduleType = collectionScheduleInterval
+	}
+	if requestedSchedule == collectionScheduleCron ||
+		(requestedSchedule == "" && plan.ScheduleType == collectionScheduleCron &&
+			(input.CronExpression != "" || input.CronTimezone != "")) {
+		plan.CronExpression = input.CronExpression
+		plan.CronTimezone = input.CronTimezone
+	}
+	if plan.ScheduleType == collectionScheduleInterval {
+		plan.CronExpression = ""
+		plan.CronTimezone = ""
+	}
 	plan.IncludeKeywords = cleanKeywordList(input.IncludeKeywords)
 	plan.ExcludeKeywords = cleanKeywordList(input.ExcludeKeywords)
 	if err := normalizeCollectionPlan(plan); err != nil {
@@ -69,13 +91,45 @@ func (a *App) SaveCollectionPlan(ctx context.Context, id string, input Collectio
 	}
 	// A changed scope should not wait for the old cadence. An unchanged plan
 	// keeps its schedule so opening and saving the editor does not postpone it.
+	now := time.Now().UTC()
+	var scheduleErr error
 	if plan.Enabled {
-		if existing == nil || !existing.Enabled || existing.NextRunAt.IsZero() ||
-			previousScope != collectionPlanScope(*plan) {
-			plan.NextRunAt = time.Now().UTC()
+		switch {
+		case existing == nil:
+			if plan.ScheduleType == collectionScheduleCron {
+				plan.NextRunAt, scheduleErr = nextCollectionPlanRunAt(*plan, now)
+				if scheduleErr != nil {
+					return nil, scheduleErr
+				}
+			} else {
+				plan.NextRunAt = now
+			}
+		case !existing.Enabled || existing.NextRunAt.IsZero():
+			if plan.ScheduleType == collectionScheduleCron {
+				plan.NextRunAt, scheduleErr = nextCollectionPlanRunAt(*plan, now)
+				if scheduleErr != nil {
+					return nil, scheduleErr
+				}
+			} else {
+				plan.NextRunAt = now
+			}
+		case previousScope != collectionPlanScope(*plan):
+			plan.NextRunAt = now
+		case previousSchedule != collectionPlanScheduleKey(*plan):
+			if plan.ScheduleType == collectionScheduleCron {
+				plan.NextRunAt, scheduleErr = nextCollectionPlanRunAt(*plan, now)
+				if scheduleErr != nil {
+					return nil, scheduleErr
+				}
+			} else {
+				plan.NextRunAt = now
+			}
 		}
 	} else {
-		plan.NextRunAt = time.Now().UTC().Add(time.Duration(plan.IntervalMinutes) * time.Minute)
+		plan.NextRunAt, scheduleErr = nextCollectionPlanRunAt(*plan, now)
+		if scheduleErr != nil {
+			return nil, scheduleErr
+		}
 	}
 	if err := a.Store.SaveCollectionPlan(ctx, plan); err != nil {
 		return nil, err
@@ -127,11 +181,8 @@ func normalizeCollectionPlan(plan *domain.CollectionPlan) error {
 	if plan.EndPage < plan.StartPage {
 		return errors.New("结束页码不能小于开始页码")
 	}
-	if plan.IntervalMinutes == 0 {
-		plan.IntervalMinutes = defaultCollectionInterval
-	}
-	if plan.IntervalMinutes < minCollectionInterval || plan.IntervalMinutes > maxCollectionInterval {
-		return fmt.Errorf("执行间隔需在 %d–%d 分钟之间", minCollectionInterval, maxCollectionInterval)
+	if err := normalizeCollectionSchedule(plan); err != nil {
+		return err
 	}
 	if len(plan.IncludeKeywords) > 20 || len(plan.ExcludeKeywords) > 20 {
 		return errors.New("关键词数量不能超过 20 个")
@@ -266,8 +317,14 @@ func (a *App) runCollectionPlan(ctx context.Context, planID string, progress fun
 		} else {
 			run.Status = "completed"
 		}
+		schedulePlan := plan
+		if current, lookupErr := a.Store.CollectionPlanByID(
+			context.WithoutCancel(ctx), plan.ID); lookupErr == nil {
+			schedulePlan = current
+		}
 		_ = a.Store.RecordCollectionPlanResult(context.WithoutCancel(ctx), plan.ID,
-			run.Status, run.Error, run.Posts, run.Resources, finished)
+			run.Status, run.Error, run.Posts, run.Resources, finished,
+			a.collectionPlanNextRun(schedulePlan, finished))
 		_ = a.Store.FinishCollectionPlanRun(context.WithoutCancel(ctx), run)
 		return run, cause
 	}
@@ -295,6 +352,18 @@ func (a *App) deferCollectionPlan(ctx context.Context, planID string, cause erro
 	}
 	finished := time.Now().UTC()
 	_ = a.Store.RecordCollectionPlanResult(context.WithoutCancel(ctx), plan.ID,
-		"failed", cause.Error(), 0, 0, finished)
+		"failed", cause.Error(), 0, 0, finished, a.collectionPlanNextRun(plan, finished))
 	return nil, cause
+}
+
+func (a *App) collectionPlanNextRun(plan *domain.CollectionPlan, after time.Time) time.Time {
+	if plan != nil {
+		next, err := nextCollectionPlanRunAt(*plan, after)
+		if err == nil {
+			return next
+		}
+		a.Logger.Warn("could not calculate collection plan next run",
+			"plan_id", plan.ID, "error", err.Error())
+	}
+	return after.UTC().Add(time.Hour)
 }

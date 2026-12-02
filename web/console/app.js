@@ -2336,6 +2336,14 @@ function collectionIntervalLabel(minutes) {
   return collectionIntervalLabels[Number(minutes)] || `每 ${Number(minutes) || 0} 分钟`;
 }
 
+function collectionScheduleLabel(plan) {
+  if (plan?.schedule_type === "cron") {
+    const timezone = plan.cron_timezone || "Asia/Shanghai";
+    return `Cron ${plan.cron_expression || "—"} · ${timezone}`;
+  }
+  return collectionIntervalLabel(plan?.interval_minutes);
+}
+
 function collectionPageLabel(plan) {
   const start = Math.max(1, Number(plan.start_page) || 1);
   const end = Math.max(start, Number(plan.end_page) || start);
@@ -2364,7 +2372,7 @@ function renderCollectionPlans() {
   container.className = "collection-plan-list";
   const plans = state.collectionPlans || [];
   if (!plans.length) {
-    const empty = emptyState("还没有定时采集计划。新建后系统会按间隔自动抓取并落库。");
+    const empty = emptyState("还没有定时采集计划。新建后可选择固定间隔或 Cron 表达式自动抓取并落库。");
     empty.className += " collection-plan-empty";
     container.append(empty);
     return;
@@ -2385,7 +2393,7 @@ function createCollectionPlanCard(plan) {
   const tags = el("div", { className: "collection-plan-tags" },
     el("span", { className: "tag", text: collectionForumLabel(plan) }),
     el("span", { className: "tag", text: collectionPageLabel(plan) }),
-    el("span", { className: "tag", text: collectionIntervalLabel(plan.interval_minutes) }));
+    el("span", { className: "tag", text: collectionScheduleLabel(plan) }));
   if ((plan.include_keywords || []).length) {
     tags.append(el("span", { className: "tag", text: `含 ${(plan.include_keywords || []).join(" / ")}` }));
   }
@@ -2450,6 +2458,9 @@ function collectionPlanPayloadFromPlan(plan, overrides = {}) {
     start_page: Number(plan.start_page) || 1,
     end_page: Number(plan.end_page) || 1,
     interval_minutes: Number(plan.interval_minutes) || 360,
+    schedule_type: plan.schedule_type === "cron" ? "cron" : "interval",
+    cron_expression: plan.cron_expression || "",
+    cron_timezone: plan.cron_timezone || "Asia/Shanghai",
     include_keywords: plan.include_keywords || [],
     exclude_keywords: plan.exclude_keywords || [],
   };
@@ -2955,6 +2966,7 @@ function openCollectionPlanEditor(plan = null) {
   q("#collection-plan-include").value = (plan?.include_keywords || []).join(", ");
   q("#collection-plan-exclude").value = (plan?.exclude_keywords || []).join(", ");
   setCollectionInterval(Number(plan?.interval_minutes) || 360);
+  setCollectionSchedule(plan);
   clear(q("#collection-plan-runs"));
   q("#collection-plan-runs").append(emptyState(plan ? "正在读取运行记录…" : "保存计划后显示运行记录。"));
   fillCollectionPlanForums(plan);
@@ -3011,6 +3023,28 @@ function setCollectionInterval(minutes) {
   select.value = String(minutes);
 }
 
+function setCollectionSchedule(plan = null) {
+  const cron = plan?.schedule_type === "cron";
+  const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+  q("#collection-plan-schedule-type").value = cron ? "cron" : "interval";
+  q("#collection-plan-cron-expression").value = plan?.cron_expression || "0 3 * * *";
+  q("#collection-plan-cron-timezone").value = plan?.cron_timezone || browserTimezone;
+  syncCollectionScheduleFields();
+}
+
+function syncCollectionScheduleFields() {
+  const cron = q("#collection-plan-schedule-type")?.value === "cron";
+  const intervalWrap = q("#collection-plan-interval-wrap");
+  const cronWrap = q("#collection-plan-cron-wrap");
+  if (intervalWrap) intervalWrap.hidden = cron;
+  if (cronWrap) cronWrap.hidden = !cron;
+  const hint = q("#collection-plan-cron-hint");
+  if (hint && cron) {
+    const timezone = q("#collection-plan-cron-timezone")?.value.trim() || "Asia/Shanghai";
+    hint.textContent = `五段格式：分 时 日 月 周；支持 @daily、@weekly。下次执行按 ${timezone} 计算。`;
+  }
+}
+
 function updateCollectionPlanThreadTypes(preferred = "") {
   const forumID = q("#collection-plan-forum")?.value || "";
   const forum = (state.collectionForums || []).find((item) => item.id === forumID);
@@ -3064,6 +3098,11 @@ function collectionPlanPayloadFromForm() {
     start_page: Number(q("#collection-plan-start-page").value) || 1,
     end_page: Number(q("#collection-plan-end-page").value) || 1,
     interval_minutes: Number(q("#collection-plan-interval").value) || 360,
+    schedule_type: q("#collection-plan-schedule-type").value,
+    cron_expression: q("#collection-plan-schedule-type").value === "cron" ?
+      q("#collection-plan-cron-expression").value.trim() : "",
+    cron_timezone: q("#collection-plan-schedule-type").value === "cron" ?
+      q("#collection-plan-cron-timezone").value.trim() : "",
     include_keywords: csvValues(q("#collection-plan-include").value),
     exclude_keywords: csvValues(q("#collection-plan-exclude").value),
   };
@@ -3079,6 +3118,9 @@ async function saveCollectionPlanFromForm(button) {
   if (!payload.name) throw new Error("请填写任务名称");
   if (!payload.forum_id) throw new Error("请选择论坛分区");
   if (payload.end_page < payload.start_page) throw new Error("结束页码不能小于开始页码");
+  if (payload.schedule_type === "cron" && !payload.cron_expression) {
+    throw new Error("请填写 Cron 表达式");
+  }
   await withBusy(button, async () => {
     const saved = await saveCollectionPlanPayload(state.editingCollectionPlanId, payload);
     toast(state.editingCollectionPlanId ? "采集计划已更新" : "定时采集已创建");
@@ -3097,6 +3139,7 @@ function resetCollectionPlanForm() {
   q("#collection-plan-end-page").value = "1";
   q("#collection-plan-enabled").checked = true;
   setCollectionInterval(360);
+  setCollectionSchedule();
   updateCollectionPlanThreadTypes("");
   closeDrawer("collection-plan");
 }
@@ -3291,6 +3334,14 @@ function bindEvents() {
     saveCollectionPlanFromForm(q("#collection-plan-save")).catch(reportError);
   });
   q("#collection-plan-cancel").addEventListener("click", resetCollectionPlanForm);
+  q("#collection-plan-schedule-type").addEventListener("change", syncCollectionScheduleFields);
+  q("#collection-plan-cron-timezone").addEventListener("input", syncCollectionScheduleFields);
+  for (const button of qAll("[data-cron]")) {
+    button.addEventListener("click", () => {
+      q("#collection-plan-cron-expression").value = button.dataset.cron || "";
+      syncCollectionScheduleFields();
+    });
+  }
   q("#collection-plan-forum").addEventListener("change", () => updateCollectionPlanThreadTypes(""));
   for (const button of qAll("[data-close-drawer]")) {
     button.addEventListener("click", () => closeDrawer(button.dataset.closeDrawer));

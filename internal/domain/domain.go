@@ -120,6 +120,9 @@ type CollectionPlan struct {
 	StartPage       int        `json:"start_page"`
 	EndPage         int        `json:"end_page"`
 	IntervalMinutes int        `json:"interval_minutes"`
+	ScheduleType    string     `json:"schedule_type"`
+	CronExpression  string     `json:"cron_expression,omitempty"`
+	CronTimezone    string     `json:"cron_timezone,omitempty"`
 	IncludeKeywords []string   `json:"include_keywords"`
 	ExcludeKeywords []string   `json:"exclude_keywords"`
 	LastStatus      string     `json:"last_status"`

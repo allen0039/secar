@@ -636,18 +636,49 @@
           <label>开始页码<input id="collection-plan-start-page" type="number" min="1" max="20" value="1" required></label>
           <label>结束页码<input id="collection-plan-end-page" type="number" min="1" max="20" value="1" required></label>
         </div>
-        <label>执行间隔
-          <select id="collection-plan-interval">
-            <option value="30">每 30 分钟</option>
-            <option value="60">每小时</option>
-            <option value="180">每 3 小时</option>
-            <option value="360" selected>每 6 小时</option>
-            <option value="720">每 12 小时</option>
-            <option value="1440">每天</option>
-            <option value="4320">每 3 天</option>
-            <option value="10080">每周</option>
+        <label>调度方式
+          <select id="collection-plan-schedule-type">
+            <option value="interval" selected>固定间隔</option>
+            <option value="cron">Cron 自定义</option>
           </select>
         </label>
+        <div id="collection-plan-interval-wrap">
+          <label>执行间隔
+            <select id="collection-plan-interval">
+              <option value="30">每 30 分钟</option>
+              <option value="60">每小时</option>
+              <option value="180">每 3 小时</option>
+              <option value="360" selected>每 6 小时</option>
+              <option value="720">每 12 小时</option>
+              <option value="1440">每天</option>
+              <option value="4320">每 3 天</option>
+              <option value="10080">每周</option>
+            </select>
+          </label>
+        </div>
+        <div id="collection-plan-cron-wrap" class="cron-schedule" hidden>
+          <label>Cron 表达式
+            <input id="collection-plan-cron-expression" type="text" maxlength="120" value="0 3 * * *" placeholder="0 3 * * *" spellcheck="false" autocomplete="off">
+          </label>
+          <div class="cron-presets" aria-label="常用 Cron 表达式">
+            <button type="button" class="tag-button" data-cron="0 3 * * *">每天 03:00</button>
+            <button type="button" class="tag-button" data-cron="0 8 * * 1">每周一 08:00</button>
+            <button type="button" class="tag-button" data-cron="0 * * * *">每小时整点</button>
+          </div>
+          <label>时区
+            <input id="collection-plan-cron-timezone" type="text" maxlength="64" value="Asia/Shanghai" list="collection-plan-timezones" spellcheck="false" autocomplete="off">
+          </label>
+          <datalist id="collection-plan-timezones">
+            <option value="Asia/Shanghai"></option>
+            <option value="Asia/Tokyo"></option>
+            <option value="Asia/Singapore"></option>
+            <option value="UTC"></option>
+            <option value="Europe/London"></option>
+            <option value="America/Los_Angeles"></option>
+            <option value="America/New_York"></option>
+          </datalist>
+          <p id="collection-plan-cron-hint" class="fine-print">五段格式：分 时 日 月 周；支持 <code>@daily</code>、<code>@weekly</code>。保存后按所选时区计算下次执行时间。</p>
+        </div>
         <label>包含关键词 <small class="fine-print">任一词命中即采集，留空不限</small>
           <textarea id="collection-plan-include" rows="2" placeholder="三上悠亚, 素人, 桥本有菜" spellcheck="false"></textarea>
         </label>

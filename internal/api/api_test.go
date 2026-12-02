@@ -873,6 +873,19 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 	if planID == "" || planBody["next_run_at"] == nil {
 		t.Fatalf("created collection plan = %#v", planBody)
 	}
+	status, cronBody, _ := env.request(t, http.MethodPost, "/api/collection-plans", map[string]any{
+		"name": "Cron 每日采集", "forum_id": "95", "type_id": "716",
+		"start_page": 1, "end_page": 1, "schedule_type": "cron",
+		"cron_expression": "0 3 * * *", "cron_timezone": "Asia/Shanghai",
+	}, token)
+	if status != http.StatusOK || cronBody["schedule_type"] != "cron" ||
+		cronBody["cron_expression"] != "0 3 * * *" || cronBody["next_run_at"] == nil {
+		t.Fatalf("create cron collection plan status=%d body=%#v", status, cronBody)
+	}
+	if status, _, _ := env.request(t, http.MethodDelete,
+		"/api/collection-plans/"+cronBody["id"].(string), nil, token); status != http.StatusNoContent {
+		t.Fatalf("delete cron collection plan status=%d", status)
+	}
 	status, listBody, _ := env.request(t, http.MethodGet, "/api/collection-plans", nil, "")
 	if status != http.StatusOK || len(listBody["plans"].([]any)) != 1 {
 		t.Fatalf("list collection plans status=%d body=%#v", status, listBody)
@@ -899,6 +912,12 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 		"name": "excluded forum", "forum_id": "41", "start_page": 1, "end_page": 1,
 	}, token); status != http.StatusUnprocessableEntity {
 		t.Fatalf("excluded forum collection plan status=%d", status)
+	}
+	if status, _, _ := env.request(t, http.MethodPost, "/api/collection-plans", map[string]any{
+		"name": "invalid cron", "forum_id": "95", "start_page": 1, "end_page": 1,
+		"schedule_type": "cron", "cron_expression": "not a cron",
+	}, token); status != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid cron collection plan status=%d", status)
 	}
 	if status, _, _ := env.request(t, http.MethodDelete,
 		"/api/collection-plans/"+planID, nil, token); status != http.StatusNoContent {

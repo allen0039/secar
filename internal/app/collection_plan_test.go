@@ -134,6 +134,60 @@ func TestCollectionPlanKeepsAllThreadTypes(t *testing.T) {
 	}
 }
 
+func TestCollectionPlanCronScheduling(t *testing.T) {
+	application := newCollectionTestApp(t)
+	plan, err := application.SaveCollectionPlan(context.Background(), "", CollectionPlanInput{
+		Name: "每天凌晨三点", ForumID: "95", TypeID: "716",
+		StartPage: 1, EndPage: 1, ScheduleType: "cron",
+		CronExpression: "0 3 * * *", CronTimezone: "Asia/Shanghai",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.ScheduleType != "cron" || plan.CronExpression != "0 3 * * *" ||
+		plan.CronTimezone != "Asia/Shanghai" {
+		t.Fatalf("saved cron plan = %#v", plan)
+	}
+	now := time.Now().UTC()
+	if !plan.NextRunAt.After(now) || plan.NextRunAt.After(now.Add(25*time.Hour)) {
+		t.Fatalf("unexpected next cron run: %s", plan.NextRunAt)
+	}
+	location, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := plan.NextRunAt.In(location)
+	if local.Hour() != 3 || local.Minute() != 0 {
+		t.Fatalf("cron next run in Shanghai = %s", local)
+	}
+}
+
+func TestCollectionPlanCronScheduleUsesConfiguredTimezone(t *testing.T) {
+	plan := domain.CollectionPlan{
+		ScheduleType: "cron", CronExpression: "0 3 * * *", CronTimezone: "Asia/Shanghai",
+	}
+	after := time.Date(2026, 12, 3, 18, 30, 0, 0, time.UTC)
+	next, err := nextCollectionPlanRunAt(plan, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 12, 3, 19, 0, 0, 0, time.UTC)
+	if !next.Equal(want) {
+		t.Fatalf("next run = %s, want %s", next, want)
+	}
+}
+
+func TestCollectionPlanRejectsInvalidCronExpression(t *testing.T) {
+	application := newCollectionTestApp(t)
+	_, err := application.SaveCollectionPlan(context.Background(), "", CollectionPlanInput{
+		Name: "无效 Cron", ForumID: "95", StartPage: 1, EndPage: 1,
+		ScheduleType: "cron", CronExpression: "not a cron", CronTimezone: "Asia/Shanghai",
+	})
+	if err == nil {
+		t.Fatal("invalid cron expression was accepted")
+	}
+}
+
 func TestCollectionPlanUpdateRequiresExistingPlan(t *testing.T) {
 	application := newCollectionTestApp(t)
 	_, err := application.SaveCollectionPlan(context.Background(), "missing-plan", CollectionPlanInput{
@@ -177,8 +231,9 @@ func TestCollectionPlanResultDoesNotOverwritePausedEditorState(t *testing.T) {
 		t.Fatal(err)
 	}
 	finished := time.Now().UTC()
+	nextRunAt := finished.Add(60 * time.Minute)
 	if err := application.Store.RecordCollectionPlanResult(ctx, plan.ID,
-		"completed", "", 12, 3, finished); err != nil {
+		"completed", "", 12, 3, finished, nextRunAt); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := application.Store.CollectionPlanByID(ctx, plan.ID)

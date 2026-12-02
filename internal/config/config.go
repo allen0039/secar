@@ -14,7 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var buildVersion = "0.2.7"
+var buildVersion = "0.2.8"
 
 // validSSLModes mirrors the modes accepted by libpq/pgx.
 var validSSLModes = map[string]bool{

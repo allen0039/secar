@@ -119,3 +119,35 @@ func TestConsoleSeparatesCollectionWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleSupportsCronCollectionSchedule(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`id="collection-plan-schedule-type"`,
+		`id="collection-plan-cron-expression"`,
+		`id="collection-plan-cron-timezone"`,
+		`data-cron="0 3 * * *"`,
+	} {
+		if !strings.Contains(string(page), want) {
+			t.Fatalf("console cron schedule form is missing %q", want)
+		}
+	}
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`function collectionScheduleLabel(plan)`,
+		`function syncCollectionScheduleFields()`,
+		`schedule_type: q("#collection-plan-schedule-type").value`,
+		`cron_expression:`,
+		`cron_timezone:`,
+	} {
+		if !strings.Contains(string(script), want) {
+			t.Fatalf("console cron schedule behavior is missing %q", want)
+		}
+	}
+}

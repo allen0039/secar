@@ -13,7 +13,8 @@ import (
 
 const collectionPlanColumns = `
 	id, name, enabled, source_id, forum_id, type_id, start_page, end_page,
-	interval_minutes, include_keywords_json::text, exclude_keywords_json::text,
+	interval_minutes, schedule_type, cron_expression, cron_timezone,
+	include_keywords_json::text, exclude_keywords_json::text,
 	last_status, last_error, last_posts, last_resources, last_run_at,
 	next_run_at, created_at, updated_at`
 
@@ -34,16 +35,24 @@ func (s *Store) SaveCollectionPlan(ctx context.Context, plan *domain.CollectionP
 	if plan.LastStatus == "" {
 		plan.LastStatus = "pending"
 	}
+	if plan.ScheduleType == "" {
+		plan.ScheduleType = "interval"
+	}
+	if plan.ScheduleType == "cron" && plan.CronTimezone == "" {
+		plan.CronTimezone = "Asia/Shanghai"
+	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO collection_plans(id, name, enabled, source_id, forum_id, type_id,
-			start_page, end_page, interval_minutes, include_keywords_json,
-			exclude_keywords_json, last_status, last_error, last_posts, last_resources,
-			last_run_at, next_run_at, created_at, updated_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,$19)
+			start_page, end_page, interval_minutes, schedule_type, cron_expression,
+			cron_timezone, include_keywords_json, exclude_keywords_json,
+			last_status, last_error, last_posts, last_resources, last_run_at,
+			next_run_at, created_at, updated_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17,$18,$19,$20,$21,$22)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, enabled=excluded.enabled,
 			source_id=excluded.source_id, forum_id=excluded.forum_id, type_id=excluded.type_id,
 			start_page=excluded.start_page, end_page=excluded.end_page,
-			interval_minutes=excluded.interval_minutes,
+			interval_minutes=excluded.interval_minutes, schedule_type=excluded.schedule_type,
+			cron_expression=excluded.cron_expression, cron_timezone=excluded.cron_timezone,
 			include_keywords_json=excluded.include_keywords_json,
 			exclude_keywords_json=excluded.exclude_keywords_json,
 			last_status=excluded.last_status, last_error=excluded.last_error,
@@ -51,9 +60,10 @@ func (s *Store) SaveCollectionPlan(ctx context.Context, plan *domain.CollectionP
 			last_run_at=excluded.last_run_at, next_run_at=excluded.next_run_at,
 			updated_at=excluded.updated_at
 	`, plan.ID, plan.Name, plan.Enabled, plan.SourceID, plan.ForumID, plan.TypeID,
-		plan.StartPage, plan.EndPage, plan.IntervalMinutes, string(include), string(exclude),
-		plan.LastStatus, plan.LastError, plan.LastPosts, plan.LastResources,
-		plan.LastRunAt, plan.NextRunAt.UTC(), plan.CreatedAt.UTC(), plan.UpdatedAt.UTC())
+		plan.StartPage, plan.EndPage, plan.IntervalMinutes, plan.ScheduleType,
+		plan.CronExpression, plan.CronTimezone, string(include), string(exclude),
+		plan.LastStatus, plan.LastError, plan.LastPosts, plan.LastResources, plan.LastRunAt,
+		plan.NextRunAt.UTC(), plan.CreatedAt.UTC(), plan.UpdatedAt.UTC())
 	return mapError(err)
 }
 
@@ -90,7 +100,8 @@ func scanCollectionPlan(row rowScanner) (*domain.CollectionPlan, error) {
 	var lastRun sql.NullTime
 	if err := row.Scan(
 		&plan.ID, &plan.Name, &plan.Enabled, &plan.SourceID, &plan.ForumID, &plan.TypeID,
-		&plan.StartPage, &plan.EndPage, &plan.IntervalMinutes, &include, &exclude,
+		&plan.StartPage, &plan.EndPage, &plan.IntervalMinutes, &plan.ScheduleType,
+		&plan.CronExpression, &plan.CronTimezone, &include, &exclude,
 		&plan.LastStatus, &plan.LastError, &plan.LastPosts, &plan.LastResources,
 		&lastRun, &plan.NextRunAt, &plan.CreatedAt, &plan.UpdatedAt,
 	); err != nil {
@@ -129,16 +140,14 @@ func (s *Store) MarkCollectionPlanRunning(ctx context.Context, id string) error 
 // paused or edited while a capture was in flight, and saving a full stale
 // snapshot would overwrite those changes.
 func (s *Store) RecordCollectionPlanResult(ctx context.Context, id, status, errorText string,
-	posts, resources int, finishedAt time.Time,
+	posts, resources int, finishedAt, nextRunAt time.Time,
 ) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE collection_plans
 		SET last_status=$2, last_error=$3, last_posts=$4, last_resources=$5,
-			last_run_at=$6::timestamptz,
-			next_run_at=$6::timestamptz + (interval_minutes * interval '1 minute'),
-			updated_at=$7
+			last_run_at=$6::timestamptz, next_run_at=$7::timestamptz, updated_at=$8
 		WHERE id=$1`, id, status, errorText, posts, resources,
-		finishedAt.UTC(), now())
+		finishedAt.UTC(), nextRunAt.UTC(), now())
 	return mapError(err)
 }
 
