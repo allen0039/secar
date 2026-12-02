@@ -110,6 +110,44 @@ type CollectionStats struct {
 	LastCapturedAt *time.Time `json:"last_captured_at,omitempty"`
 }
 
+type CollectionPlan struct {
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Enabled         bool       `json:"enabled"`
+	SourceID        string     `json:"source_id"`
+	ForumID         string     `json:"forum_id"`
+	TypeID          string     `json:"type_id"`
+	StartPage       int        `json:"start_page"`
+	EndPage         int        `json:"end_page"`
+	IntervalMinutes int        `json:"interval_minutes"`
+	IncludeKeywords []string   `json:"include_keywords"`
+	ExcludeKeywords []string   `json:"exclude_keywords"`
+	LastStatus      string     `json:"last_status"`
+	LastError       string     `json:"last_error,omitempty"`
+	LastPosts       int        `json:"last_posts"`
+	LastResources   int        `json:"last_resources"`
+	LastRunAt       *time.Time `json:"last_run_at,omitempty"`
+	NextRunAt       time.Time  `json:"next_run_at"`
+	CreatedAt       time.Time  `json:"created_at,omitempty"`
+	UpdatedAt       time.Time  `json:"updated_at,omitempty"`
+}
+
+type CollectionPlanRun struct {
+	ID         string     `json:"id"`
+	PlanID     string     `json:"plan_id"`
+	Status     string     `json:"status"`
+	ForumID    string     `json:"forum_id,omitempty"`
+	TypeID     string     `json:"type_id,omitempty"`
+	StartPage  int        `json:"start_page"`
+	EndPage    int        `json:"end_page"`
+	Posts      int        `json:"posts"`
+	Resources  int        `json:"resources"`
+	Skipped    int        `json:"skipped"`
+	Error      string     `json:"error,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
 type DeliveryState string
 
 const (

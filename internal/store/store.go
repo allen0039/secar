@@ -249,7 +249,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		"import_jobs", "import_items", "push_rules", "push_rule_runs",
 		"emby_items", "emby_sync_runs", "subscriptions", "subscription_runs",
 		"subscription_items", "watch_events", "archive_rules", "archive_runs",
-		"archive_processed",
+		"archive_processed", "collection_plans", "collection_plan_runs",
 	} {
 		var count int64
 		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&count); err == nil {

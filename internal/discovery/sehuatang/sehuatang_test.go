@@ -335,6 +335,30 @@ func TestSyncFollowsPaginationDeduplicatesThreadsAndStopsAtEnd(t *testing.T) {
 	}
 }
 
+func TestSyncPagesStartsAtRequestedPage(t *testing.T) {
+	fixture := loadTestFixture(t)
+	fetcher := &countingFetcher{base: fixture.Fetcher()}
+	client := New(fetcher, fixture.BaseURL(), "")
+	listURL, err := fixture.RoleURL("list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.listURL = listURL
+	result, err := client.SyncPages(context.Background(), 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Posts) == 0 {
+		t.Fatal("second page returned no posts")
+	}
+	if got := fetcher.Count("https://sehuatang.invalid/forum.php?mod=forumdisplay&fid=103&page=1"); got != 0 {
+		t.Fatalf("first page fetched for a page-2 range: %d", got)
+	}
+	if got := fetcher.Count("https://sehuatang.invalid/forum-103-2.html"); got != 1 {
+		t.Fatalf("second page requests = %d", got)
+	}
+}
+
 func TestFixtureSyncExtractsAllResourceRolesOffline(t *testing.T) {
 	fixture := loadTestFixture(t)
 	client := NewFromFixture(fixture)

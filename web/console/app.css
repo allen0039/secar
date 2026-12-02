@@ -182,15 +182,31 @@ svg { display: block; }
   :root:not([data-theme="light"]) #theme-toggle .icon-moon { display: block; }
 }
 .health-pill {
-  display: inline-grid;
-  place-items: center;
-  width: 2.15rem;
+  display: inline-flex;
+  align-items: center;
+  gap: .38rem;
   height: 2.15rem;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: transparent;
+  padding: 0 .62rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: .68rem;
+  font-weight: 700;
+  white-space: nowrap;
 }
 .health-pill:hover { background: var(--surface-2); }
+.health-pill.is-ok {
+  border-color: color-mix(in srgb, var(--success) 28%, var(--line));
+  background: color-mix(in srgb, var(--success) 7%, var(--surface));
+  color: var(--success);
+}
+.health-pill.is-error {
+  border-color: color-mix(in srgb, var(--danger) 28%, var(--line));
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+  color: var(--danger);
+}
+.health-version { font-family: var(--mono); letter-spacing: 0; }
 .health-dot {
   width: .55rem;
   height: .55rem;
@@ -683,6 +699,61 @@ input[type="checkbox"] { width: 1rem; min-height: 0; height: 1rem; padding: 0; a
 .stat-strip-item span { display: block; color: var(--muted); font-size: .66rem; font-weight: 600; }
 .stat-strip-item strong { font-size: .95rem; font-weight: 720; }
 
+.collection-automation { margin-bottom: .65rem; padding: .7rem .8rem; }
+.collection-automation .panel-toolbar { padding: 0; border: 0; }
+.collection-automation .section-title { margin: 0; }
+.collection-automation .fine-print { margin: .1rem 0 0; }
+.collection-plan-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .55rem;
+  margin-top: .6rem;
+}
+.collection-plan-card {
+  display: grid;
+  gap: .45rem;
+  padding: .65rem .7rem;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface-2);
+}
+.collection-plan-card.is-paused { opacity: .72; }
+.collection-plan-head { display: flex; align-items: center; gap: .35rem; min-width: 0; }
+.collection-plan-head h3 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .8rem;
+  font-weight: 680;
+}
+.collection-plan-tags { display: flex; flex-wrap: wrap; gap: .25rem; }
+.collection-plan-times {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .3rem;
+  color: var(--muted);
+  font-size: .68rem;
+}
+.collection-plan-times b { color: var(--ink); font-weight: 600; }
+.collection-plan-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .3rem;
+}
+.collection-plan-stat {
+  padding: .35rem .4rem;
+  border-radius: 8px;
+  background: var(--surface);
+  text-align: center;
+}
+.collection-plan-stat span { display: block; color: var(--muted); font-size: .6rem; }
+.collection-plan-stat strong { font-size: .78rem; }
+.collection-plan-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .35rem; }
+.collection-plan-empty { grid-column: 1 / -1; }
+.form-grid-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+
 .filter-bar {
   display: flex;
   align-items: center;
@@ -1071,6 +1142,7 @@ td small { display: block; color: var(--muted); font-size: .66rem; max-width: 34
   .filter-bar { flex-wrap: wrap; }
   .filter-bar label { flex: 1 1 calc(33% - .4rem); }
   .filter-search { flex-basis: 100% !important; }
+  .collection-plan-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 768px) {
   body { padding-bottom: 4.2rem; }
@@ -1114,6 +1186,7 @@ td small { display: block; color: var(--muted); font-size: .66rem; max-width: 34
   .content-toolbar { align-items: flex-start; flex-direction: column; }
   .collection-detail-hero, .detail-hero { grid-template-columns: 1fr; }
   .meta-grid, .meta-grid.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .collection-plan-list { grid-template-columns: 1fr; }
   .appearance-panel { flex-direction: column; align-items: flex-start; }
   .health-grid { grid-template-columns: 1fr; }
   .task-card { flex-direction: column; }

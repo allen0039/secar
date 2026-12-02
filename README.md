@@ -136,10 +136,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.1.9
+docker pull ghcr.io/allen0039/secar:0.2.0
 ```
 
-`0.1.9` is the current public test release. Pin an exact version in production;
+`0.2.0` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -404,9 +404,9 @@ configuration, including when the encrypted runtime setting is corrupt.
 
 ## Automation and APIs
 
-The built-in scheduler runs Emby sync, due subscriptions, delivery refresh and
-optional cover repair. It assumes one `mgbd` process; there is no PostgreSQL
-leader election.
+The built-in scheduler runs Emby sync, due subscriptions, due forum capture
+plans, delivery refresh and optional cover repair. It assumes one `mgbd`
+process; there is no PostgreSQL leader election.
 
 Key API groups:
 
@@ -418,6 +418,8 @@ Key API groups:
 - `/api/emby/*`, `/api/stats/scrape`, `/api/movies/unscraped` for library
   coverage and metadata health;
 - `/api/sehuatang/results` for the captured-post gallery and its source stats;
+- `/api/collection-plans` and `/api/collection-plan-runs` for recurring forum
+  capture (page range, interval, include/exclude keywords, pause and history);
 - `/api/archive/rules`, `/api/archive/runs`, `/api/archive/extract` for
   automatic archive extraction;
 - `/api/exchange/export|import|import/upload` for JSON/ZIP exchange;

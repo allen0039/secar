@@ -131,6 +131,7 @@ type SehuatangSyncSummary struct {
 	MatchedMovies  int    `json:"matched_movies"`
 	AutomaticMatch int    `json:"automatic_matches"`
 	CreatedMovies  int    `json:"created_movies"`
+	Skipped        int    `json:"skipped"`
 }
 
 func (a *App) SyncSehuatang(ctx context.Context, fixtureManifest string) (*SehuatangSyncSummary, error) {
@@ -151,6 +152,11 @@ type SehuatangSyncOptions struct {
 	TypeID   string
 }
 
+type SehuatangPageRange struct {
+	StartPage int
+	EndPage   int
+}
+
 func threadTypeLabel(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -165,9 +171,35 @@ type sehuatangSyncOutcome struct {
 }
 
 func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, maxPages int, forumID, typeID string, progress func(int, string)) (*sehuatangSyncOutcome, error) {
+	return a.syncSehuatangRange(ctx, fixtureManifest, SehuatangPageRange{StartPage: 1, EndPage: maxPages},
+		forumID, typeID, nil, progress)
+}
+
+type collectionPlanOptions struct {
+	PageRange       SehuatangPageRange
+	IncludeKeywords []string
+	ExcludeKeywords []string
+}
+
+func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pages SehuatangPageRange,
+	forumID, typeID string, keywords *collectionPlanOptions,
+	progress func(int, string),
+) (*sehuatangSyncOutcome, error) {
 	forumID = strings.TrimSpace(forumID)
 	if forumID == "" {
 		forumID = sehuatang.DefaultForumID
+	}
+	if pages.StartPage <= 0 {
+		pages.StartPage = 1
+	}
+	if pages.EndPage < pages.StartPage {
+		pages.EndPage = pages.StartPage
+	}
+	if pages.EndPage > 20 {
+		pages.EndPage = 20
+	}
+	if pages.StartPage > pages.EndPage {
+		pages.StartPage = pages.EndPage
 	}
 	if _, err := sehuatang.ForumListURL(forumID); err != nil {
 		return nil, err
@@ -195,15 +227,18 @@ func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, ma
 	}
 	settings := a.Integrations.Settings()
 	client := sehuatang.New(a.Fetcher, settings.SehuatangBaseURL, settings.SehuatangCookie).
-		WithMaxPages(maxPages).
 		WithForum(forumID)
 	if typeID != "" {
 		client = client.WithThreadType(typeID)
 	}
+	client = client.WithMaxPages(pages.EndPage - pages.StartPage + 1)
 	if progress != nil {
 		client = client.WithProgress(func(value sehuatang.SyncProgress) {
 			switch value.Stage {
 			case "list":
+				if value.Page > pages.EndPage {
+					return
+				}
 				progress(8, fmt.Sprintf("正在读取%s%s第 %d 页", forumName, threadTypeLabel(threadTypeName), value.Page))
 			case "thread":
 				percent := 15
@@ -226,7 +261,7 @@ func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, ma
 		}
 		client = sehuatang.NewFromFixture(fixture)
 	}
-	result, err := client.SyncOnce(ctx)
+	result, err := client.SyncPages(ctx, pages.StartPage, pages.EndPage)
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +277,10 @@ func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, ma
 			return nil, err
 		}
 		parsed := &result.Posts[index]
+		if keywords != nil && !collectionKeywordsMatch(parsed.Post, *keywords) {
+			summary.Skipped++
+			continue
+		}
 		var movie *domain.Movie
 		if parsed.Code != "" {
 			found, lookupErr := a.Store.MovieByCode(ctx, parsed.Code)
@@ -309,6 +348,43 @@ func (a *App) syncSehuatangPages(ctx context.Context, fixtureManifest string, ma
 		}
 	}
 	return outcome, nil
+}
+
+func collectionKeywordsMatch(post domain.ContentPost, options collectionPlanOptions) bool {
+	text := strings.ToLower(post.Title + "\n" + post.BodyText)
+	include := normalizeKeywords(options.IncludeKeywords)
+	if len(include) > 0 {
+		matched := false
+		for _, keyword := range include {
+			if strings.Contains(text, keyword) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	for _, keyword := range normalizeKeywords(options.ExcludeKeywords) {
+		if strings.Contains(text, keyword) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeKeywords(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
 }
 
 func (a *App) QBittorrentService() (*qbittorrent.Service, error) {

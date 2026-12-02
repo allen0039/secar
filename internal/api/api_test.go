@@ -832,6 +832,49 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 	}, token); status != http.StatusBadRequest {
 		t.Fatalf("invalid forum sync status=%d", status)
 	}
+	status, planBody, _ := env.request(t, http.MethodPost, "/api/collection-plans", map[string]any{
+		"name":             "SeHuaTang 每日采集",
+		"forum_id":         "95",
+		"type_id":          "716",
+		"start_page":       2,
+		"end_page":         3,
+		"interval_minutes": 180,
+		"include_keywords": []string{"三上悠亚", "桥本有菜"},
+		"exclude_keywords": []string{"广告"},
+	}, token)
+	if status != http.StatusOK {
+		t.Fatalf("create collection plan status=%d body=%#v", status, planBody)
+	}
+	planID, _ := planBody["id"].(string)
+	if planID == "" || planBody["next_run_at"] == nil {
+		t.Fatalf("created collection plan = %#v", planBody)
+	}
+	status, listBody, _ := env.request(t, http.MethodGet, "/api/collection-plans", nil, "")
+	if status != http.StatusOK || len(listBody["plans"].([]any)) != 1 {
+		t.Fatalf("list collection plans status=%d body=%#v", status, listBody)
+	}
+	disabled := false
+	status, planBody, _ = env.request(t, http.MethodPut,
+		"/api/collection-plans/"+planID, map[string]any{
+			"name": "SeHuaTang 每日采集", "enabled": disabled, "forum_id": "95",
+			"type_id": "716", "start_page": 2, "end_page": 3, "interval_minutes": 180,
+		}, token)
+	if status != http.StatusOK || planBody["enabled"] != false {
+		t.Fatalf("pause collection plan status=%d body=%#v", status, planBody)
+	}
+	if status, _, _ := env.request(t, http.MethodPost,
+		"/api/collection-plans/"+planID+"/run", map[string]any{}, token); status != http.StatusBadRequest {
+		t.Fatalf("run paused collection plan status=%d", status)
+	}
+	if status, _, _ := env.request(t, http.MethodPost, "/api/collection-plans", map[string]any{
+		"name": "invalid pages", "forum_id": "95", "start_page": 3, "end_page": 2,
+	}, token); status != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid collection plan status=%d", status)
+	}
+	if status, _, _ := env.request(t, http.MethodDelete,
+		"/api/collection-plans/"+planID, nil, token); status != http.StatusNoContent {
+		t.Fatalf("delete collection plan status=%d", status)
+	}
 	serialized, _ := json.Marshal(settingsBody)
 	for _, secret := range []string{cookieSecret, avfanCookieSecret, credentialSecret, tokenSecret} {
 		if bytes.Contains(serialized, []byte(secret)) {

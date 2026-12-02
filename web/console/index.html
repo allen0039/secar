@@ -63,9 +63,9 @@
       <button class="icon-button" type="button" data-view="settings" title="设置" aria-label="打开设置">
         <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
       </button>
-      <button id="health-pill" class="health-pill is-loading" type="button" title="检查服务状态">
+      <button id="health-pill" class="health-pill is-loading" type="button" title="检查服务状态" aria-label="服务状态与版本">
         <span class="health-dot"></span>
-        <span id="health-text" class="sr-only">检查服务</span>
+        <span id="health-text" class="health-version">v—</span>
       </button>
       <form class="logout-form" method="post" action="/logout">
         <button class="icon-button" type="submit" title="退出登录" aria-label="退出登录">
@@ -220,6 +220,23 @@
         </div>
       </div>
       <div id="collect-results-stats" class="stat-strip loading-block">正在统计…</div>
+      <section class="collection-automation panel">
+        <div class="panel-toolbar">
+          <div>
+            <h2 class="section-title">定时采集</h2>
+            <p class="fine-print">按计划自动抓取论坛分区，帖子、图片和下载资源会直接写入资源池。</p>
+          </div>
+          <div class="heading-actions">
+            <button id="refresh-collection-plans" class="button subtle" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新
+            </button>
+            <button id="new-collection-plan" class="button primary" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建定时采集
+            </button>
+          </div>
+        </div>
+        <div id="collection-plan-list" class="collection-plan-list loading-block">正在读取采集计划…</div>
+      </section>
       <div class="filter-bar">
         <label class="filter-search">
           <span class="sr-only">搜索采集结果</span>
@@ -567,6 +584,52 @@
       <p id="sehuatang-status" class="fine-print"></p>
       <h3 class="drawer-subtitle">近期采集任务</h3>
       <div id="collect-tasks" class="compact-list loading-block">暂无采集任务。</div>
+    </div>
+  </aside>
+
+  <aside id="collection-plan-drawer" class="side-drawer" aria-labelledby="collection-plan-drawer-title" hidden>
+    <div class="drawer-head">
+      <div><p class="eyebrow">SCHEDULE</p><h2 id="collection-plan-drawer-title">新建定时采集</h2></div>
+      <button class="icon-button drawer-close" type="button" data-close-drawer="collection-plan" aria-label="关闭">
+        <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body">
+      <form id="collection-plan-form" class="stack-form">
+        <label>任务名称<input id="collection-plan-name" type="text" maxlength="80" placeholder="例如：高清中文字幕 · 每日更新" required></label>
+        <label>论坛分区<select id="collection-plan-forum" required><option value="">正在读取分区…</option></select></label>
+        <label id="collection-plan-type-wrap" hidden>内容类型<select id="collection-plan-type"></select></label>
+        <div class="form-grid-two">
+          <label>开始页码<input id="collection-plan-start-page" type="number" min="1" max="20" value="1" required></label>
+          <label>结束页码<input id="collection-plan-end-page" type="number" min="1" max="20" value="1" required></label>
+        </div>
+        <label>执行间隔
+          <select id="collection-plan-interval">
+            <option value="30">每 30 分钟</option>
+            <option value="60">每小时</option>
+            <option value="180">每 3 小时</option>
+            <option value="360" selected>每 6 小时</option>
+            <option value="720">每 12 小时</option>
+            <option value="1440">每天</option>
+            <option value="4320">每 3 天</option>
+            <option value="10080">每周</option>
+          </select>
+        </label>
+        <label>包含关键词 <small class="fine-print">任一词命中即采集，留空不限</small>
+          <textarea id="collection-plan-include" rows="2" placeholder="三上悠亚, 素人, 桥本有菜" spellcheck="false"></textarea>
+        </label>
+        <label>排除关键词 <small class="fine-print">命中任一词则跳过</small>
+          <textarea id="collection-plan-exclude" rows="2" placeholder="广告, 推广, 水印, 破解" spellcheck="false"></textarea>
+        </label>
+        <label class="check-inline"><input id="collection-plan-enabled" type="checkbox" checked> 启用定时执行</label>
+        <p class="fine-print">页码与关键词按抓取顺序生效；定时采集与手动采集共用同一队列，不会并发运行。保存后可在卡片上立即运行验证。</p>
+        <div class="drawer-actions">
+          <button id="collection-plan-save" class="button primary full" type="submit">保存计划</button>
+          <button id="collection-plan-cancel" class="button subtle" type="button">取消</button>
+        </div>
+      </form>
+      <h3 class="drawer-subtitle">最近运行</h3>
+      <div id="collection-plan-runs" class="compact-list">保存后显示运行记录。</div>
     </div>
   </aside>
 

@@ -208,6 +208,34 @@ func (c *Client) SyncOnce(ctx context.Context) (*SyncResult, error) {
 	return c.SyncOnceURL(ctx, listURL)
 }
 
+// SyncPages fetches a page range beginning at startPage. For a forum without
+// thread-type filtering the source uses /forum-<fid>-<page>.html; other list
+// URLs get their page query replaced. Both forms stay same-host.
+func (c *Client) SyncPages(ctx context.Context, startPage, endPage int) (*SyncResult, error) {
+	if startPage <= 0 {
+		startPage = 1
+	}
+	if endPage < startPage {
+		endPage = startPage
+	}
+	listURL, err := c.resolveURL(c.listURL)
+	if err != nil {
+		return nil, errors.New("invalid SeHuaTang list URL")
+	}
+	parsed, err := url.Parse(listURL)
+	if err != nil {
+		return nil, errors.New("invalid SeHuaTang list URL")
+	}
+	forumID := forumIDFromListURL(listURL)
+	if forumID == "" {
+		return nil, errors.New("SeHuaTang list URL has no forum id")
+	}
+	firstURL := pageListURL(parsed, forumID, startPage)
+	clone := *c
+	clone.maxPages = endPage - startPage + 1
+	return clone.syncPageRange(ctx, firstURL, startPage, endPage)
+}
+
 func (c *Client) WithMaxPages(limit int) *Client {
 	if c == nil {
 		return nil
@@ -255,6 +283,10 @@ func (c *Client) WithProgress(progress func(SyncProgress)) *Client {
 }
 
 func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, error) {
+	return c.syncPageRange(ctx, listURL, 1, c.maxPages)
+}
+
+func (c *Client) syncPageRange(ctx context.Context, listURL string, startPage, maxPages int) (*SyncResult, error) {
 	if c == nil || c.fetcher == nil {
 		return nil, errors.New("SeHuaTang fetcher is unavailable")
 	}
@@ -270,20 +302,21 @@ func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, 
 		forumID string
 	}
 	pending := make([]pendingThread, 0)
-	for pageIndex := 0; currentURL != ""; pageIndex++ {
-		maxPages := c.maxPages
-		if maxPages <= 0 {
-			maxPages = maxListPages
-		}
-		if pageIndex >= maxPages {
+	remaining := maxPages
+	if remaining <= 0 {
+		remaining = maxListPages
+	}
+	for pageIndex := startPage; currentURL != ""; pageIndex++ {
+		if remaining <= 0 {
 			result.Page.NextURL = ""
 			break
 		}
+		remaining--
 		if seenPages[currentURL] {
 			break
 		}
 		seenPages[currentURL] = true
-		c.report(SyncProgress{Stage: "list", Page: pageIndex + 1})
+		c.report(SyncProgress{Stage: "list", Page: pageIndex})
 
 		response, err := c.fetcher.Get(ctx, fetch.Request{
 			SourceID: SourceID, URL: currentURL, Headers: c.headers(), Purpose: "sehuatang_list",
@@ -350,6 +383,22 @@ func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, 
 		}
 	}
 	return result, nil
+}
+
+func pageListURL(base *url.URL, forumID string, page int) string {
+	if page <= 1 {
+		return base.String()
+	}
+	clone := *base
+	if clone.Query().Get("mod") == "forumdisplay" && clone.Query().Get("filter") == "" {
+		clone.Path = "/forum-" + forumID + "-" + strconv.Itoa(page) + ".html"
+		clone.RawQuery = ""
+		return clone.String()
+	}
+	query := clone.Query()
+	query.Set("page", strconv.Itoa(page))
+	clone.RawQuery = query.Encode()
+	return clone.String()
 }
 
 func skipThreadSummary(thread ThreadSummary) bool {

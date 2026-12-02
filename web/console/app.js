@@ -36,6 +36,9 @@ const state = {
   taskPollBusy: false,
   proxy: null,
   proxySourceIds: [],
+  collectionPlans: [],
+  editingCollectionPlanId: "",
+  editingCollectionPlan: null,
 };
 
 const kindLabels = {
@@ -1057,6 +1060,7 @@ function createStandaloneResourceCard(resource) {
 async function checkHealth() {
   const pill = q("#health-pill");
   if (!pill) return;
+  const label = q("#health-text");
   pill.className = "health-pill is-loading";
   pill.title = "正在检查服务";
   try {
@@ -1068,6 +1072,7 @@ async function checkHealth() {
     const health = await response.json();
     if (!response.ok || health.status !== "ok") throw new Error("degraded");
     pill.className = "health-pill is-ok";
+    if (label) label.textContent = health.version ? `v${health.version}` : "v—";
     pill.title = `服务正常 · 版本 ${health.version || "—"} · 数据库 ${health.database} · 迁移 ${health.migration}`;
   } catch {
     pill.className = "health-pill is-error";
@@ -2238,8 +2243,9 @@ async function loadPool() {
   const ready = Boolean(settings.integrated_sources_ready);
   const status = q("#sehuatang-status");
   if (status) status.textContent = ready ? "Cookie 已配置，等待开始采集。" : "尚未配置 Cookie，请先到设置页完成。";
-  await Promise.all([loadCollectionResults(), loadCollectTasks(), loadImports()]);
-  loadSehuatangForums().catch(reportError);
+  await Promise.all([loadCollectionResults(), loadCollectionPlans(), loadCollectTasks(), loadImports()]);
+  await loadSehuatangForums().catch(reportError);
+  renderCollectionPlans();
 }
 
 async function loadCollectTasks() {
@@ -2253,6 +2259,143 @@ async function loadCollectTasks() {
   } catch (error) {
     renderTaskList(container, [], true);
   }
+}
+
+const collectionIntervalLabels = {
+  30: "每 30 分钟",
+  60: "每小时",
+  180: "每 3 小时",
+  360: "每 6 小时",
+  720: "每 12 小时",
+  1440: "每天",
+  4320: "每 3 天",
+  10080: "每周",
+};
+
+function collectionForumLabel(plan) {
+  const forum = (state.forums || []).find((item) => item.id === String(plan.forum_id || ""));
+  const name = forum?.name || `分区 ${plan.forum_id || "—"}`;
+  if (!plan.type_id) return name;
+  if (plan.type_id === "all") return `${name} · 全部类型`;
+  const type = (forum?.thread_types || []).find((item) => item.id === String(plan.type_id));
+  return `${name} · ${type?.name || plan.type_id}`;
+}
+
+function collectionIntervalLabel(minutes) {
+  return collectionIntervalLabels[Number(minutes)] || `每 ${Number(minutes) || 0} 分钟`;
+}
+
+function collectionPageLabel(plan) {
+  const start = Math.max(1, Number(plan.start_page) || 1);
+  const end = Math.max(start, Number(plan.end_page) || start);
+  return start === end ? `第 ${start} 页` : `第 ${start}–${end} 页`;
+}
+
+async function loadCollectionPlans() {
+  const container = q("#collection-plan-list");
+  if (!container) return;
+  showLoading(container, "正在读取采集计划…");
+  try {
+    const data = await api("/api/collection-plans");
+    state.collectionPlans = Array.isArray(data.plans) ? data.plans : [];
+    renderCollectionPlans();
+  } catch (error) {
+    clear(container);
+    container.className = "collection-plan-list";
+    container.append(emptyState(error.message));
+  }
+}
+
+function renderCollectionPlans() {
+  const container = q("#collection-plan-list");
+  if (!container) return;
+  clear(container);
+  container.className = "collection-plan-list";
+  const plans = state.collectionPlans || [];
+  if (!plans.length) {
+    const empty = emptyState("还没有定时采集计划。新建后系统会按间隔自动抓取并落库。");
+    empty.className += " collection-plan-empty";
+    container.append(empty);
+    return;
+  }
+  for (const plan of plans) container.append(createCollectionPlanCard(plan));
+}
+
+function createCollectionPlanCard(plan) {
+  const statusClass = !plan.enabled ? "pending" : plan.last_status === "failed" ? "failed" :
+    plan.last_status === "running" ? "running" : plan.last_status === "completed" ? "succeeded" : "pending";
+  const statusText = !plan.enabled ? "已暂停" : plan.last_status === "failed" ? "上次失败" :
+    plan.last_status === "running" ? "运行中" : "正常";
+  const card = el("article", { className: `collection-plan-card${plan.enabled ? "" : " is-paused"}` });
+  const head = el("div", { className: "collection-plan-head" },
+    el("span", { className: `status-badge ${statusClass}`, text: statusText }),
+    el("h3", { text: plan.name || "未命名计划", title: plan.name || "" }));
+  const tags = el("div", { className: "collection-plan-tags" },
+    el("span", { className: "tag", text: collectionForumLabel(plan) }),
+    el("span", { className: "tag", text: collectionPageLabel(plan) }),
+    el("span", { className: "tag", text: collectionIntervalLabel(plan.interval_minutes) }));
+  if ((plan.include_keywords || []).length) {
+    tags.append(el("span", { className: "tag", text: `含 ${(plan.include_keywords || []).join(" / ")}` }));
+  }
+  if ((plan.exclude_keywords || []).length) {
+    tags.append(el("span", { className: "tag", text: `排除 ${(plan.exclude_keywords || []).join(" / ")}` }));
+  }
+  const times = el("div", { className: "collection-plan-times" },
+    el("span", {}, "上次 ", el("b", { text: plan.last_run_at ? formatTime(plan.last_run_at) : "尚未执行" })),
+    el("span", {}, "下次 ", el("b", { text: plan.enabled ? formatTime(plan.next_run_at) : "已暂停" })));
+  const stats = el("div", { className: "collection-plan-stats" },
+    collectionPlanStat("帖子", plan.last_posts),
+    collectionPlanStat("资源", plan.last_resources),
+    collectionPlanStat("上次", plan.last_status === "completed" ? "完成" : plan.last_status === "failed" ? "失败" : "—"));
+  const run = el("button", { className: "button subtle small-button", type: "button", text: "立即运行" });
+  run.disabled = !plan.enabled;
+  run.addEventListener("click", () => withBusy(run, async () => {
+    const task = await api(`/api/collection-plans/${encodeURIComponent(plan.id)}/run`, { method: "POST", body: {} });
+    toast("采集计划已开始运行");
+    await refreshTasks();
+    highlightTask(task.id);
+  }).catch(reportError));
+  const toggle = el("button", {
+    className: "button ghost small-button", type: "button",
+    text: plan.enabled ? "暂停" : "启用",
+  });
+  toggle.addEventListener("click", () => withBusy(toggle, async () => {
+    await saveCollectionPlanPayload(plan.id, collectionPlanPayloadFromPlan(plan, { enabled: !plan.enabled }));
+    toast(plan.enabled ? "采集计划已暂停" : "采集计划已启用");
+    await loadCollectionPlans();
+  }).catch(reportError));
+  const edit = el("button", { className: "button ghost small-button", type: "button", text: "编辑" });
+  edit.addEventListener("click", () => openCollectionPlanEditor(plan));
+  const remove = el("button", { className: "text-button danger-text", type: "button", text: "删除" });
+  remove.addEventListener("click", () => withBusy(remove, async () => {
+    if (!window.confirm(`删除定时采集「${plan.name}」？已采集的数据不会被删除。`)) return;
+    await api(`/api/collection-plans/${encodeURIComponent(plan.id)}`, { method: "DELETE" });
+    if (state.editingCollectionPlanId === plan.id) resetCollectionPlanForm();
+    toast("采集计划已删除");
+    await loadCollectionPlans();
+  }).catch(reportError));
+  card.append(head, tags, times, stats,
+    el("div", { className: "collection-plan-actions" }, run, toggle, edit, remove));
+  return card;
+}
+
+function collectionPlanStat(label, value) {
+  const text = typeof value === "number" ? Number(value).toLocaleString("zh-CN") : String(value ?? "—");
+  return el("div", { className: "collection-plan-stat" }, el("span", { text: label }), el("strong", { text }));
+}
+
+function collectionPlanPayloadFromPlan(plan, overrides = {}) {
+  return {
+    name: plan.name || "",
+    enabled: overrides.enabled ?? Boolean(plan.enabled),
+    forum_id: String(plan.forum_id || ""),
+    type_id: String(plan.type_id || ""),
+    start_page: Number(plan.start_page) || 1,
+    end_page: Number(plan.end_page) || 1,
+    interval_minutes: Number(plan.interval_minutes) || 360,
+    include_keywords: plan.include_keywords || [],
+    exclude_keywords: plan.exclude_keywords || [],
+  };
 }
 
 async function loadSehuatangForums() {
@@ -2635,6 +2778,7 @@ function renderTaskPill() {
 
 function shortTaskName(label) {
   const text = String(label || "后台任务");
+  if (text.includes("定时采集")) return "定时采集";
   if (text.includes("榜单")) return "同步中";
   if (text.includes("采集") || text.includes("Search") || text.includes("search")) return "采集中";
   if (text.includes("导入") || text.includes("Import")) return "导入中";
@@ -2681,6 +2825,10 @@ async function pollRunningTasks() {
     const finishedKinds = [...state.lastRunningKinds].filter((kind) => !runningKinds.has(kind));
     if (finishedKinds.some((kind) => String(kind).startsWith("sehuatang")) && ["pool", "home"].includes(state.view)) {
       await loadCollectionResults();
+      if (state.view === "pool") {
+        await loadCollectionPlans();
+        if (state.editingCollectionPlanId) await loadCollectionPlanRuns(state.editingCollectionPlanId);
+      }
       if (state.view === "home" && state.homeSegment === "latest") await renderHomeContent();
     }
     if (state.view === "downloads" && state.downloadTab === "tasks" && running.length) {
@@ -2705,7 +2853,11 @@ function openDrawer(name) {
   backdrop.hidden = false;
   document.body.classList.add("is-locked");
   drawer.scrollTop = 0;
-  if (name === "collect") loadSehuatangForums().catch(reportError);
+  if (name === "collect" || name === "collection-plan") {
+    loadSehuatangForums().then(() => {
+      if (name === "collection-plan") fillCollectionPlanForums(state.editingCollectionPlan);
+    }).catch(reportError);
+  }
   if (name === "import") loadImports().catch(reportError);
 }
 
@@ -2724,6 +2876,150 @@ function closeAllDrawers() {
   const backdrop = q("#operation-drawer-backdrop");
   if (backdrop) backdrop.hidden = true;
   syncBodyLock();
+}
+
+function openCollectionPlanEditor(plan = null) {
+  state.editingCollectionPlanId = plan?.id || "";
+  state.editingCollectionPlan = plan;
+  q("#collection-plan-drawer-title").textContent = plan ? "编辑定时采集" : "新建定时采集";
+  q("#collection-plan-name").value = plan?.name || "";
+  q("#collection-plan-start-page").value = Number(plan?.start_page) || 1;
+  q("#collection-plan-end-page").value = Number(plan?.end_page) || 1;
+  q("#collection-plan-enabled").checked = plan ? Boolean(plan.enabled) : true;
+  q("#collection-plan-include").value = (plan?.include_keywords || []).join(", ");
+  q("#collection-plan-exclude").value = (plan?.exclude_keywords || []).join(", ");
+  setCollectionInterval(Number(plan?.interval_minutes) || 360);
+  clear(q("#collection-plan-runs"));
+  q("#collection-plan-runs").append(emptyState(plan ? "正在读取运行记录…" : "保存计划后显示运行记录。"));
+  fillCollectionPlanForums(plan);
+  if (plan) loadCollectionPlanRuns(plan.id).catch(reportError);
+  openDrawer("collection-plan");
+}
+
+function fillCollectionPlanForums(plan = null, preserveSelection = false) {
+  const select = q("#collection-plan-forum");
+  if (!select) return;
+  const previousForum = select.value;
+  const previousType = q("#collection-plan-type")?.value || "";
+  clear(select);
+  select.append(el("option", { value: "", text: "正在读取分区…" }));
+  if (!(state.forums || []).length) return;
+  const groups = new Map();
+  for (const forum of state.forums) {
+    const group = forum.group || "其他";
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(forum);
+  }
+  clear(select);
+  select.append(el("option", { value: "", text: "请选择分区" }));
+  for (const [group, forums] of groups) {
+    const optgroup = el("optgroup", { label: group });
+    for (const forum of forums) optgroup.append(el("option", { value: forum.id, text: forum.name }));
+    select.append(optgroup);
+  }
+  select.value = String(plan?.forum_id || (preserveSelection ? previousForum : "") ||
+    localStorage.getItem("sehuatang.forum_id") || "103");
+  if (!Array.from(select.options).some((option) => option.value === select.value)) select.value = "";
+  updateCollectionPlanThreadTypes(plan?.type_id || (preserveSelection ? previousType : "") || "");
+}
+
+function setCollectionInterval(minutes) {
+  const select = q("#collection-plan-interval");
+  if (!select) return;
+  if (!Array.from(select.options).some((option) => Number(option.value) === Number(minutes))) {
+    select.append(el("option", { value: String(minutes), text: `每 ${minutes} 分钟` }));
+  }
+  select.value = String(minutes);
+}
+
+function updateCollectionPlanThreadTypes(preferred = "") {
+  const forumID = q("#collection-plan-forum")?.value || "";
+  const forum = (state.forums || []).find((item) => item.id === forumID);
+  const wrap = q("#collection-plan-type-wrap");
+  const select = q("#collection-plan-type");
+  if (!wrap || !select) return;
+  const types = Array.isArray(forum?.thread_types) ? forum.thread_types : [];
+  wrap.hidden = !types.length;
+  clear(select);
+  if (!types.length) return;
+  select.append(el("option", { value: "all", text: "全部类型" }));
+  for (const type of types) {
+    select.append(el("option", {
+      value: type.id,
+      text: `${type.name}${type.recommended ? "（推荐）" : ""}`,
+    }));
+  }
+  const value = preferred || forum.default_thread_type_id || "";
+  select.value = Array.from(select.options).some((option) => option.value === value) ? value : "";
+}
+
+async function loadCollectionPlanRuns(planID) {
+  const container = q("#collection-plan-runs");
+  if (!container || !planID) return;
+  const data = await api(`/api/collection-plan-runs?plan_id=${encodeURIComponent(planID)}&limit=8`);
+  clear(container);
+  container.className = "compact-list";
+  const runs = Array.isArray(data.runs) ? data.runs : [];
+  if (!runs.length) {
+    container.append(emptyState("还没有运行记录。"));
+    return;
+  }
+  for (const run of runs) {
+    container.append(el("div", { className: "compact-item" },
+      el("span", {
+        className: `status-badge ${run.status === "completed" ? "succeeded" : run.status === "failed" ? "failed" : "running"}`,
+        text: run.status === "completed" ? "完成" : run.status === "failed" ? "失败" : "运行中",
+      }),
+      el("span", {}, el("b", { text: `帖子 ${run.posts || 0} · 资源 ${run.resources || 0}${run.skipped ? ` · 跳过 ${run.skipped}` : ""}` }),
+        run.error ? el("small", { text: run.error }) : el("small", { text: `第 ${run.start_page}–${run.end_page} 页` })),
+      el("small", { text: formatTime(run.finished_at || run.started_at) })));
+  }
+}
+
+function collectionPlanPayloadFromForm() {
+  return {
+    name: q("#collection-plan-name").value.trim(),
+    enabled: q("#collection-plan-enabled").checked,
+    forum_id: q("#collection-plan-forum").value,
+    type_id: q("#collection-plan-type-wrap").hidden ? "" : q("#collection-plan-type").value,
+    start_page: Number(q("#collection-plan-start-page").value) || 1,
+    end_page: Number(q("#collection-plan-end-page").value) || 1,
+    interval_minutes: Number(q("#collection-plan-interval").value) || 360,
+    include_keywords: csvValues(q("#collection-plan-include").value),
+    exclude_keywords: csvValues(q("#collection-plan-exclude").value),
+  };
+}
+
+async function saveCollectionPlanPayload(id, payload) {
+  const path = id ? `/api/collection-plans/${encodeURIComponent(id)}` : "/api/collection-plans";
+  return api(path, { method: id ? "PUT" : "POST", body: payload });
+}
+
+async function saveCollectionPlanFromForm(button) {
+  const payload = collectionPlanPayloadFromForm();
+  if (!payload.name) throw new Error("请填写任务名称");
+  if (!payload.forum_id) throw new Error("请选择论坛分区");
+  if (payload.end_page < payload.start_page) throw new Error("结束页码不能小于开始页码");
+  await withBusy(button, async () => {
+    const saved = await saveCollectionPlanPayload(state.editingCollectionPlanId, payload);
+    toast(state.editingCollectionPlanId ? "采集计划已更新" : "定时采集已创建");
+    state.editingCollectionPlanId = saved?.id || state.editingCollectionPlanId;
+    await loadCollectionPlans();
+    if (saved?.id) await loadCollectionPlanRuns(saved.id);
+  });
+}
+
+function resetCollectionPlanForm() {
+  state.editingCollectionPlanId = "";
+  state.editingCollectionPlan = null;
+  q("#collection-plan-drawer-title").textContent = "新建定时采集";
+  q("#collection-plan-form")?.reset();
+  q("#collection-plan-start-page").value = "1";
+  q("#collection-plan-end-page").value = "1";
+  q("#collection-plan-enabled").checked = true;
+  setCollectionInterval(360);
+  updateCollectionPlanThreadTypes("");
+  closeDrawer("collection-plan");
 }
 
 function syncBodyLock() {
@@ -2904,6 +3200,16 @@ function bindEvents() {
 
   q("#open-collect-drawer").addEventListener("click", () => openDrawer("collect"));
   q("#open-import-drawer").addEventListener("click", () => openDrawer("import"));
+  q("#new-collection-plan").addEventListener("click", () => openCollectionPlanEditor());
+  q("#refresh-collection-plans").addEventListener("click", () => withBusy(
+    q("#refresh-collection-plans"), () => loadCollectionPlans(),
+  ).catch(reportError));
+  q("#collection-plan-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveCollectionPlanFromForm(q("#collection-plan-save")).catch(reportError);
+  });
+  q("#collection-plan-cancel").addEventListener("click", resetCollectionPlanForm);
+  q("#collection-plan-forum").addEventListener("change", () => updateCollectionPlanThreadTypes(""));
   for (const button of qAll("[data-close-drawer]")) {
     button.addEventListener("click", () => closeDrawer(button.dataset.closeDrawer));
   }

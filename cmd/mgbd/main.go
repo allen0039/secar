@@ -799,6 +799,26 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 		}
 		return nil
 	})
+	scheduler.Add("collection_plans", func() time.Duration {
+		return 30 * time.Second
+	}, func(jobCtx context.Context) error {
+		value, err := application.RunTaskSerialized(jobCtx, "collection-plans:due",
+			"collection_plan", "Scheduled collection plans", 45*time.Minute,
+			func(ctx context.Context) (any, error) {
+				return application.RunDueCollectionPlans(ctx)
+			})
+		if errors.Is(err, tasks.ErrAlreadyRunning) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		runs, _ := value.([]domain.CollectionPlanRun)
+		if len(runs) > 0 {
+			application.Logger.Info("collection plans completed", "runs", len(runs))
+		}
+		return nil
+	})
 	scheduler.Add("delivery_refresh", func() time.Duration {
 		return 2 * time.Minute
 	}, func(jobCtx context.Context) error {
