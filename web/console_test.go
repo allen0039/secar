@@ -53,3 +53,35 @@ func TestConsoleAssetKeepsSecurityFixes(t *testing.T) {
 		t.Fatal("a promise chain still surfaces raw errors without reportError")
 	}
 }
+
+func TestConsoleSeparatesCollectionWorkspace(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(page)
+	for _, want := range []string{
+		`data-view="collect"`,
+		`id="view-collect"`,
+		`id="collection-plan-list"`,
+		`id="collect-tasks"`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("console collection workspace is missing %q", want)
+		}
+	}
+	poolStart := strings.Index(source, `id="view-pool"`)
+	downloadStart := strings.Index(source, `id="view-downloads"`)
+	if poolStart < 0 || downloadStart <= poolStart {
+		t.Fatal("console resource pool section is missing")
+	}
+	pool := source[poolStart:downloadStart]
+	for _, unwanted := range []string{`id="collection-plan-list"`, `id="collect-tasks"`, `id="sehuatang-forum"`} {
+		if strings.Contains(pool, unwanted) {
+			t.Fatalf("resource pool still contains collection controls: %q", unwanted)
+		}
+	}
+	if !strings.Contains(pool, `id="collect-results"`) {
+		t.Fatal("resource pool no longer shows collected results")
+	}
+}

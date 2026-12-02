@@ -53,6 +53,7 @@ const kindLabels = {
 const viewTitles = {
   home: "工作台",
   discover: "发现",
+  collect: "采集",
   pool: "资源池",
   downloads: "下载",
   rules: "规则",
@@ -63,7 +64,6 @@ const aliases = {
   dashboard: "home",
   rankings: "discover",
   search: "discover",
-  collect: "pool",
   deliveries: "downloads",
   tasks: "downloads",
   automation: "rules",
@@ -196,6 +196,15 @@ function showLoading(node, message) {
 
 function emptyState(message) {
   return el("div", { className: "empty-state", text: message });
+}
+
+function collectionEmptyState(message) {
+  const node = emptyState(message);
+  const goCollect = el("button", { className: "button subtle", type: "button" });
+  goCollect.append(icon("radar"), document.createTextNode("去采集"));
+  goCollect.addEventListener("click", () => navigate("collect"));
+  node.append(goCollect);
+  return node;
 }
 
 async function api(path, options = {}) {
@@ -842,9 +851,9 @@ function applyCollectionFilters() {
   list.className = "collection-grid";
   clear(list);
   if (!items.length) {
-    list.append(emptyState(state.collection.items.length
-      ? "当前筛选条件下没有结果，试试放宽关键词或切换板块。"
-      : "还没有采集结果。点击右上角“发起采集”开始。"));
+    list.append(state.collection.items.length
+      ? emptyState("当前筛选条件下没有结果，试试放宽关键词或切换板块。")
+      : collectionEmptyState("还没有采集结果。前往采集页发起手动或定时采集，结果会自动汇聚到这里。"));
   } else {
     for (const item of items.slice(start, start + filters.pageSize)) list.append(createCollectionCard(item));
   }
@@ -1164,7 +1173,7 @@ async function renderHomeContent(ranking = null) {
     clear(container);
     container.className = "collection-grid";
     if (!items.length) {
-      container.append(emptyState("还没有采集到可展示的帖子。去资源池发起采集。"));
+      container.append(emptyState("还没有采集到可展示的帖子。去采集页发起采集。"));
       return;
     }
     for (const item of items) container.append(createCollectionCard(item));
@@ -2200,7 +2209,7 @@ function createCompactTask(task) {
   const warningCount = Array.isArray(task.result?.warnings) ? task.result.warnings.length : 0;
   return el(
     "div",
-    { className: "compact-item" },
+    { className: "compact-item", dataset: { taskId: task.id } },
     el("span", { className: `status-badge ${task.state}`, text: taskStateLabels[task.state] || task.state }),
     el("span", {}, el("b", { text: task.label }), el("small", { text: `${task.message || ""}${warningCount ? ` · ${warningCount} 条详情未补全` : ""}` })),
     task.state === "running"
@@ -2239,11 +2248,15 @@ function createTaskCard(task) {
 }
 
 async function loadPool() {
+  await Promise.all([loadCollectionResults(), loadImports()]);
+}
+
+async function loadCollect() {
   const settings = state.settings || {};
   const ready = Boolean(settings.integrated_sources_ready);
   const status = q("#sehuatang-status");
-  if (status) status.textContent = ready ? "Cookie 已配置，等待开始采集。" : "尚未配置 Cookie，请先到设置页完成。";
-  await Promise.all([loadCollectionResults(), loadCollectionPlans(), loadCollectTasks(), loadImports()]);
+  if (status) status.textContent = ready ? "Cookie 已配置，可以开始采集。" : "尚未配置 Cookie，请先到设置页完成。";
+  await Promise.all([loadCollectionPlans(), loadCollectTasks()]);
   await loadSehuatangForums().catch(reportError);
   renderCollectionPlans();
 }
@@ -2353,6 +2366,7 @@ function createCollectionPlanCard(plan) {
     const task = await api(`/api/collection-plans/${encodeURIComponent(plan.id)}/run`, { method: "POST", body: {} });
     toast("采集计划已开始运行");
     await refreshTasks();
+    await loadCollectTasks();
     highlightTask(task.id);
   }).catch(reportError));
   const toggle = el("button", {
@@ -2467,6 +2481,7 @@ async function syncSehuatang(pages, forumId, typeId, button) {
     const status = q("#sehuatang-status");
     if (status) status.textContent = "采集任务已启动，可在顶栏任务胶囊查看进度。";
     await refreshTasks();
+    await loadCollectTasks();
     highlightTask(task.id);
   });
 }
@@ -2474,7 +2489,7 @@ async function syncSehuatang(pages, forumId, typeId, button) {
 function highlightTask(id) {
   if (!id) return;
   window.setTimeout(() => {
-    const target = q(`.task-card[data-task-id="${CSS.escape(id)}"]`);
+    const target = q(`[data-task-id="${CSS.escape(id)}"]`);
     if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
   }, 250);
 }
@@ -2823,13 +2838,17 @@ async function pollRunningTasks() {
     const running = state.tasks.filter((task) => task.state === "running");
     const runningKinds = new Set(running.map((task) => task.kind));
     const finishedKinds = [...state.lastRunningKinds].filter((kind) => !runningKinds.has(kind));
-    if (finishedKinds.some((kind) => String(kind).startsWith("sehuatang")) && ["pool", "home"].includes(state.view)) {
-      await loadCollectionResults();
-      if (state.view === "pool") {
-        await loadCollectionPlans();
+    if (finishedKinds.some((kind) => String(kind).startsWith("sehuatang"))) {
+      if (["pool", "home"].includes(state.view)) await loadCollectionResults();
+      if (state.view === "collect") {
+        await Promise.all([loadCollectTasks(), loadCollectionPlans()]);
         if (state.editingCollectionPlanId) await loadCollectionPlanRuns(state.editingCollectionPlanId);
       }
       if (state.view === "home" && state.homeSegment === "latest") await renderHomeContent();
+    }
+    if (state.view === "collect" && (running.some((task) => String(task.kind).startsWith("sehuatang")) ||
+      finishedKinds.some((kind) => String(kind).startsWith("sehuatang")))) {
+      renderTaskList(q("#collect-tasks"), state.tasks.filter((task) => task.kind === "sehuatang_sync"), true);
     }
     if (state.view === "downloads" && state.downloadTab === "tasks" && running.length) {
       renderTaskList(q("#task-list"), state.tasks, false);
@@ -3037,6 +3056,7 @@ function normalizeView(view) {
 const loaders = {
   home: loadDashboard,
   discover: loadDiscover,
+  collect: loadCollect,
   pool: loadPool,
   downloads: loadDownloads,
   rules: loadRules,
@@ -3198,9 +3218,11 @@ function bindEvents() {
     q("#sync-all-rankings"),
   ).catch(reportError));
 
-  q("#open-collect-drawer").addEventListener("click", () => openDrawer("collect"));
   q("#open-import-drawer").addEventListener("click", () => openDrawer("import"));
   q("#new-collection-plan").addEventListener("click", () => openCollectionPlanEditor());
+  q("#refresh-collect-tasks").addEventListener("click", () => withBusy(
+    q("#refresh-collect-tasks"), () => loadCollectTasks(),
+  ).catch(reportError));
   q("#refresh-collection-plans").addEventListener("click", () => withBusy(
     q("#refresh-collection-plans"), () => loadCollectionPlans(),
   ).catch(reportError));

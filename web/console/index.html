@@ -12,6 +12,7 @@
   <svg class="svg-sprite" aria-hidden="true" focusable="false">
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 10.5 12 3l8.5 7.5V21h-6v-6h-5v6h-6z"/></symbol>
     <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></symbol>
+    <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="m12 12 5.7-5.7"/></symbol>
     <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h2"/><path d="M10 17h10"/><circle cx="8" cy="17" r="2"/></symbol>
@@ -40,6 +41,9 @@
       </button>
       <button class="module-link" type="button" data-view="discover">
         <svg class="icon" aria-hidden="true"><use href="#i-compass"/></svg><span>发现</span>
+      </button>
+      <button class="module-link" type="button" data-view="collect">
+        <svg class="icon" aria-hidden="true"><use href="#i-radar"/></svg><span>采集</span>
       </button>
       <button class="module-link" type="button" data-view="pool">
         <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg><span>资源池</span>
@@ -205,21 +209,64 @@
       <div id="ranking-grid" class="movie-grid movie-grid-5 loading-block">正在读取榜单…</div>
     </section>
 
-    <section id="view-pool" class="view" aria-labelledby="pool-title">
+    <section id="view-collect" class="view" aria-labelledby="collect-title">
       <div class="page-heading row">
         <div>
-          <p class="eyebrow">RESOURCE POOL</p>
-          <h1 id="pool-title">资源池</h1>
-          <p id="collect-results-meta" class="page-copy">正在读取已落库的帖子与资源…</p>
+          <p class="eyebrow">CAPTURE</p>
+          <h1 id="collect-title">采集</h1>
+          <p class="page-copy">手动抓取与定时计划集中在这里，采集结果统一写入资源池。</p>
         </div>
         <div class="heading-actions">
-          <button id="open-collect-drawer" class="button primary" type="button">
-            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>发起采集
+          <button class="button subtle" type="button" data-view="settings">配置来源</button>
+          <button class="button primary" type="button" data-view="pool">
+            <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>查看资源池
           </button>
-          <button id="open-import-drawer" class="button subtle" type="button">导入 CSV</button>
         </div>
       </div>
-      <div id="collect-results-stats" class="stat-strip loading-block">正在统计…</div>
+      <div class="collect-workspace">
+        <section class="panel collect-launch-panel" aria-labelledby="collect-launch-title">
+          <div class="panel-toolbar">
+            <div>
+              <h2 id="collect-launch-title" class="collect-heading">手动采集</h2>
+              <p class="fine-print">选择论坛分区和页数后启动，任务会在后台串行执行。</p>
+            </div>
+          </div>
+          <div class="collect-form">
+            <label>论坛分区
+              <select id="sehuatang-forum"><option value="">正在读取分区…</option></select>
+            </label>
+            <label id="sehuatang-thread-type-wrap" hidden>内容类型
+              <select id="sehuatang-thread-type"></select>
+            </label>
+            <label>最大页数
+              <select id="sehuatang-pages">
+                <option value="1">1 页（推荐先试）</option>
+                <option value="2">2 页</option>
+                <option value="3">3 页</option>
+                <option value="5">5 页</option>
+                <option value="10">10 页</option>
+              </select>
+            </label>
+            <p id="sehuatang-forum-note" class="fine-print">按分区单独采集，固定串行请求并由源站限速（默认 2 秒/次），不要同时开多个采集任务。</p>
+            <div class="collect-form-actions">
+              <button id="sync-sehuatang" class="button primary" type="button">开始采集</button>
+              <p id="sehuatang-status" class="fine-print"></p>
+            </div>
+          </div>
+        </section>
+        <section class="panel collect-jobs-panel" aria-labelledby="collect-jobs-title">
+          <div class="panel-toolbar">
+            <div>
+              <h2 id="collect-jobs-title" class="collect-heading">近期采集任务</h2>
+              <p class="fine-print">最近 40 条采集任务的进度和结果。</p>
+            </div>
+            <button id="refresh-collect-tasks" class="icon-button" type="button" title="刷新采集任务" aria-label="刷新采集任务">
+              <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>
+            </button>
+          </div>
+          <div id="collect-tasks" class="compact-list collect-task-list loading-block">暂无采集任务。</div>
+        </section>
+      </div>
       <section class="collection-automation panel">
         <div class="panel-toolbar">
           <div>
@@ -237,6 +284,23 @@
         </div>
         <div id="collection-plan-list" class="collection-plan-list loading-block">正在读取采集计划…</div>
       </section>
+    </section>
+
+    <section id="view-pool" class="view" aria-labelledby="pool-title">
+      <div class="page-heading row">
+        <div>
+          <p class="eyebrow">RESOURCE POOL</p>
+          <h1 id="pool-title">资源池</h1>
+          <p id="collect-results-meta" class="page-copy">正在读取已落库的帖子与资源…</p>
+        </div>
+        <div class="heading-actions">
+          <button class="button subtle" type="button" data-view="collect">
+            <svg class="icon" aria-hidden="true"><use href="#i-radar"/></svg>去采集
+          </button>
+          <button id="open-import-drawer" class="button subtle" type="button">导入 CSV</button>
+        </div>
+      </div>
+      <div id="collect-results-stats" class="stat-strip loading-block">正在统计…</div>
       <div class="filter-bar">
         <label class="filter-search">
           <span class="sr-only">搜索采集结果</span>
@@ -556,37 +620,6 @@
   </main>
 
   <div id="operation-drawer-backdrop" class="drawer-backdrop" hidden></div>
-  <aside id="collect-drawer" class="side-drawer" aria-labelledby="collect-drawer-title" hidden>
-    <div class="drawer-head">
-      <div><p class="eyebrow">CAPTURE</p><h2 id="collect-drawer-title">发起采集</h2></div>
-      <button class="icon-button drawer-close" type="button" data-close-drawer="collect" aria-label="关闭">
-        <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
-      </button>
-    </div>
-    <div class="drawer-body">
-      <label>论坛分区
-        <select id="sehuatang-forum"><option value="">正在读取分区…</option></select>
-      </label>
-      <label id="sehuatang-thread-type-wrap" hidden>内容类型
-        <select id="sehuatang-thread-type"></select>
-      </label>
-      <label>最大页数
-        <select id="sehuatang-pages">
-          <option value="1">1 页（推荐先试）</option>
-          <option value="2">2 页</option>
-          <option value="3">3 页</option>
-          <option value="5">5 页</option>
-          <option value="10">10 页</option>
-        </select>
-      </label>
-      <p id="sehuatang-forum-note" class="fine-print">按分区单独采集，固定串行请求并由源站限速（默认 2 秒/次），不要同时开多个采集任务。</p>
-      <button id="sync-sehuatang" class="button primary full" type="button">开始采集</button>
-      <p id="sehuatang-status" class="fine-print"></p>
-      <h3 class="drawer-subtitle">近期采集任务</h3>
-      <div id="collect-tasks" class="compact-list loading-block">暂无采集任务。</div>
-    </div>
-  </aside>
-
   <aside id="collection-plan-drawer" class="side-drawer" aria-labelledby="collection-plan-drawer-title" hidden>
     <div class="drawer-head">
       <div><p class="eyebrow">SCHEDULE</p><h2 id="collection-plan-drawer-title">新建定时采集</h2></div>

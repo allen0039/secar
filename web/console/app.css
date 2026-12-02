@@ -480,6 +480,7 @@ input[type="checkbox"] { width: 1rem; min-height: 0; height: 1rem; padding: 0; a
   font-size: .8rem;
   background: color-mix(in srgb, var(--surface) 70%, transparent);
 }
+.empty-state .button { display: flex; width: max-content; margin: .7rem auto 0; }
 .loading-block { padding: 2rem 1rem; color: var(--muted); font-size: .8rem; text-align: center; }
 .progress-bar {
   display: block;
@@ -699,10 +700,30 @@ input[type="checkbox"] { width: 1rem; min-height: 0; height: 1rem; padding: 0; a
 .stat-strip-item span { display: block; color: var(--muted); font-size: .66rem; font-weight: 600; }
 .stat-strip-item strong { font-size: .95rem; font-weight: 720; }
 
-.collection-automation { margin-bottom: .65rem; padding: .7rem .8rem; }
+.collection-automation { margin: .65rem 0; padding: .7rem .8rem; }
 .collection-automation .panel-toolbar { padding: 0; border: 0; }
 .collection-automation .section-title { margin: 0; }
 .collection-automation .fine-print { margin: .1rem 0 0; }
+.collect-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  align-items: start;
+  gap: .65rem;
+  margin-bottom: .65rem;
+}
+.collect-heading { margin: 0; font-size: .9rem; font-weight: 720; }
+.collect-launch-panel .panel-toolbar,
+.collect-jobs-panel .panel-toolbar { padding-bottom: .2rem; border-bottom: 0; }
+.collect-launch-panel .panel-toolbar .fine-print,
+.collect-jobs-panel .panel-toolbar .fine-print { margin: .1rem 0 0; }
+.collect-form {
+  display: grid;
+  gap: .55rem;
+  padding: .35rem .9rem .85rem;
+}
+.collect-form-actions { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+.collect-form-actions .fine-print { margin: 0; }
+.collect-jobs-panel #collect-tasks { padding: 0 .35rem .35rem; }
 .collection-plan-list {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1143,6 +1164,7 @@ td small { display: block; color: var(--muted); font-size: .66rem; max-width: 34
   .filter-bar label { flex: 1 1 calc(33% - .4rem); }
   .filter-search { flex-basis: 100% !important; }
   .collection-plan-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .collect-workspace { grid-template-columns: 1fr; }
 }
 @media (max-width: 768px) {
   body { padding-bottom: 4.2rem; }
@@ -1161,7 +1183,7 @@ td small { display: block; color: var(--muted); font-size: .66rem; max-width: 34
     width: calc(100% - 1.4rem);
     bottom: max(.55rem, env(safe-area-inset-bottom));
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     gap: .1rem;
     padding: .28rem;
     border-radius: 16px;
