@@ -509,15 +509,25 @@ function collectionCover(item, code) {
   }
   const cover = el("div", { className: "cover collection-cover collection-collage" });
   cover.append(el("span", { className: "cover-placeholder", text: code }));
-  const grid = el("div", {
-    className: `collection-collage-grid${images.length === 1 ? " is-single" : ""}`,
-  });
+  const grid = el("div", { className: "collection-collage-grid" });
+  const updateGridLayout = () => {
+    const count = Math.min(grid.childElementCount, 4);
+    grid.classList.remove("is-one", "is-two", "is-three", "is-four");
+    if (count) grid.classList.add(["is-one", "is-two", "is-three", "is-four"][count - 1]);
+  };
+  const pendingImages = [];
   for (const url of images.slice(0, 4)) {
-    const image = el("img", { src: url, alt: "", loading: "eager" });
+    const image = el("img", { alt: "", loading: "eager" });
     image.referrerPolicy = "no-referrer";
-    image.addEventListener("error", () => image.remove());
+    image.addEventListener("error", () => {
+      image.remove();
+      updateGridLayout();
+    });
     grid.append(image);
+    pendingImages.push([image, url]);
   }
+  updateGridLayout();
+  for (const [image, url] of pendingImages) image.src = url;
   cover.append(grid);
   cover.append(el("span", { className: "collection-image-count", text: `${images.length} 图` }));
   return cover;
