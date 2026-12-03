@@ -57,6 +57,12 @@ func (a *App) ExtractArchivesOnce(ctx context.Context) (*ArchiveExtractResult, e
 	if err != nil {
 		return nil, err
 	}
+	enabled := 0
+	for _, rule := range rules {
+		if rule.Enabled {
+			enabled++
+		}
+	}
 	result := &ArchiveExtractResult{Runs: []store.ArchiveRun{}, Items: []archive.Result{}}
 	for _, rule := range rules {
 		if !rule.Enabled {
@@ -65,7 +71,12 @@ func (a *App) ExtractArchivesOnce(ctx context.Context) (*ArchiveExtractResult, e
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		run := a.extractRule(ctx, rule)
+		completed := len(result.Runs)
+		tasks.Report(ctx, 5+completed*90/enabled, fmt.Sprintf("正在扫描解压规则 %d/%d：%s", completed+1, enabled, rule.Name))
+		run := a.extractRule(ctx, rule, func(current, total int) {
+			percent := 5 + (completed*90+(current-1)*90/total)/enabled
+			tasks.Report(ctx, percent, fmt.Sprintf("规则 %d/%d：正在处理压缩包 %d/%d", completed+1, enabled, current, total))
+		})
 		result.Runs = append(result.Runs, *run)
 		result.Scanned += run.Scanned
 		result.Extracted += run.Extracted
@@ -84,10 +95,13 @@ func (a *App) ExtractArchivesOnce(ctx context.Context) (*ArchiveExtractResult, e
 			})
 		}
 	}
+	if enabled > 0 {
+		tasks.Report(ctx, 98, fmt.Sprintf("扫描 %d 个压缩包，解压 %d 个，失败 %d 个", result.Scanned, result.Extracted, result.Failed))
+	}
 	return result, nil
 }
 
-func (a *App) extractRule(ctx context.Context, rule store.ArchiveRule) *store.ArchiveRun {
+func (a *App) extractRule(ctx context.Context, rule store.ArchiveRule, progress func(int, int)) *store.ArchiveRun {
 	run := &store.ArchiveRun{
 		ID:        archiveRunID(rule.ID),
 		RuleID:    rule.ID,
@@ -122,10 +136,11 @@ func (a *App) extractRule(ctx context.Context, rule store.ArchiveRule) *store.Ar
 	details := make([]archiveItemDetail, 0, len(candidates))
 	files := 0
 	skipped := 0
-	for _, candidate := range candidates {
+	for index, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
 			return finish("failed", "canceled", "archive extraction was canceled", details, files)
 		}
+		progress(index+1, len(candidates))
 		fingerprint := archive.Fingerprint(candidate)
 		if seen, seenErr := a.Store.ArchiveSeen(ctx, fingerprint); seenErr == nil && seen {
 			// The same file (same path, size, and mtime) was already handled;
@@ -206,12 +221,14 @@ func (a *App) SaveArchiveRule(ctx context.Context, rule *store.ArchiveRule) erro
 func (a *App) StartArchiveExtract() (*tasks.Operation, error) {
 	return a.Tasks.Start("archives:extract", "archive_extract", "Extract downloaded archives", 2*time.Hour,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
-			progress(5, "scanning watch folders")
+			progress(2, "正在扫描监控目录")
 			result, err := a.ExtractArchivesOnce(ctx)
 			if err != nil {
 				return nil, err
 			}
-			progress(98, fmt.Sprintf("extracted %d archive(s)", result.Extracted))
+			if len(result.Runs) == 0 {
+				progress(98, "没有启用的解压规则")
+			}
 			return result, nil
 		})
 }

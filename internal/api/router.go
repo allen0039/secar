@@ -102,6 +102,7 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Get("/stats/scrape", s.scrapeStats)
 		apiRouter.Get("/tasks", s.listTasks)
 		apiRouter.Get("/tasks/{id}", s.getTask)
+		apiRouter.Get("/tasks/{id}/logs", s.getTaskLog)
 		apiRouter.Post("/tasks/{id}/cancel", s.cancelTask)
 		apiRouter.Get("/movies/unscraped", s.unscrapedMovies)
 		apiRouter.Get("/movies/{id}/resources", s.movieResources)

@@ -122,6 +122,10 @@ func (c *Client) ItemsPage(ctx context.Context, start, limit int) (*Page, error)
 }
 
 func (c *Client) Scan(ctx context.Context, maxItems int) ([]Item, error) {
+	return c.ScanWithProgress(ctx, maxItems, nil)
+}
+
+func (c *Client) ScanWithProgress(ctx context.Context, maxItems int, report func(int, int)) ([]Item, error) {
 	const pageSize = 500
 	var items []Item
 	for start := 0; ; start += pageSize {
@@ -130,6 +134,9 @@ func (c *Client) Scan(ctx context.Context, maxItems int) ([]Item, error) {
 			return nil, err
 		}
 		items = append(items, page.Items...)
+		if report != nil {
+			report(len(items), page.TotalRecordCount)
+		}
 		if len(page.Items) == 0 || start+len(page.Items) >= page.TotalRecordCount {
 			break
 		}

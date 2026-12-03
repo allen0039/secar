@@ -1,6 +1,7 @@
 package momo
 
 import (
+	"context"
 	"errors"
 	"io"
 	"sort"
@@ -41,11 +42,15 @@ type canonicalCandidate struct {
 }
 
 func Analyze(input io.Reader) (*Plan, error) {
+	return analyze(context.Background(), input, nil)
+}
+
+func analyze(ctx context.Context, input io.Reader, report func(int)) (*Plan, error) {
+	defer closeIfPossible(input)
 	reader, err := NewReader(input)
 	if err != nil {
 		return nil, err
 	}
-	defer closeIfPossible(input)
 	plan := &Plan{
 		Hashes:      make(map[string]*HashPlan),
 		ED2K:        make(map[string]*ED2KPlan),
@@ -62,6 +67,9 @@ func Analyze(input io.Reader) (*Plan, error) {
 	var magnetEntries int
 	var ed2kEntries int
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		row, err := reader.Read()
 		if errors.Is(err, io.EOF) {
 			break
@@ -123,8 +131,17 @@ func Analyze(input io.Reader) (*Plan, error) {
 				ed2kCandidates[link.Hash] = next
 			}
 		}
+		if report != nil && plan.Stats.RowsAnalyzed%1000 == 0 {
+			report(plan.Stats.RowsAnalyzed)
+		}
+	}
+	if report != nil && plan.Stats.RowsAnalyzed%1000 != 0 {
+		report(plan.Stats.RowsAnalyzed)
 	}
 	for hash, state := range plan.Hashes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		candidate := candidates[hash]
 		state.CanonicalRow = candidate.row
 		state.CanonicalMagnetIndex = candidate.index
@@ -135,6 +152,9 @@ func Analyze(input io.Reader) (*Plan, error) {
 		}
 	}
 	for hash, state := range plan.ED2K {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		candidate := ed2kCandidates[hash]
 		state.CanonicalRow = candidate.row
 		state.CanonicalLinkIndex = candidate.index

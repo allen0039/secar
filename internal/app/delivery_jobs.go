@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"mgb-light/internal/domain"
+	"mgb-light/internal/tasks"
 )
 
 type DeliveryRefreshSummary struct {
@@ -33,6 +34,10 @@ func (a *App) RefreshActiveDeliveries(ctx context.Context) (*DeliveryRefreshSumm
 		}
 	}()
 	for index := range jobs {
+		if err := ctx.Err(); err != nil {
+			return summary, err
+		}
+		tasks.Report(ctx, index*95/len(jobs), fmt.Sprintf("正在刷新投递状态 %d/%d", index+1, len(jobs)))
 		job := jobs[index].DeliveryJob
 		before := job.State
 		summary.Scanned++
@@ -71,6 +76,10 @@ func (a *App) RefreshActiveDeliveries(ctx context.Context) (*DeliveryRefreshSumm
 			summary.Completed++
 			a.Notify(ctx, fmt.Sprintf("下载完成：%s\n任务：%s", job.MovieID, job.ID))
 		}
+	}
+	if len(jobs) > 0 {
+		tasks.Report(ctx, 98, fmt.Sprintf("已检查 %d 项，更新 %d 项，完成 %d 项，刷新失败 %d 项",
+			summary.Scanned, summary.Updated, summary.Completed, summary.Failed))
 	}
 	return summary, nil
 }

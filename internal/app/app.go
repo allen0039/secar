@@ -88,7 +88,17 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		ProxyManager: manager,
 		Fetcher:      fetcher,
 		Integrations: integrations.NewManager(ctx, st, cfg),
-		Tasks:        tasks.NewManagerWithContext(ctx),
+		Tasks: tasks.NewManagerWithHistory(ctx, func(log tasks.Log) error {
+			archiveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			log.Task.Error = tasks.LogText(proxy.RedactText(log.Task.Error))
+			log.Task.Label = tasks.LogText(log.Task.Label)
+			err := st.SaveTaskLog(archiveCtx, log)
+			if err != nil {
+				logger.Warn("could not archive task log", "task", log.Task.ID, "error", proxy.RedactText(err.Error()))
+			}
+			return err
+		}),
 	}
 	return app, nil
 }
@@ -481,7 +491,7 @@ func (a *App) SyncAVFanPage(ctx context.Context, kind string, page int, batchAt 
 				continue
 			}
 			if progress != nil {
-				progress((index*90)/max(1, len(ranking.Entries)), fmt.Sprintf("enriching %s (%d/%d)", entry.Movie.NormalizedCode, index+1, len(ranking.Entries)))
+				progress((index*90)/max(1, len(ranking.Entries)), fmt.Sprintf("正在补全榜单详情 %d/%d：%s", index+1, len(ranking.Entries), entry.Movie.NormalizedCode))
 			}
 			detail, detailErr := client.Detail(ctx, entry.Movie.ExternalID)
 			if detailErr != nil {
@@ -496,7 +506,7 @@ func (a *App) SyncAVFanPage(ctx context.Context, kind string, page int, batchAt 
 		}
 	}
 	if progress != nil {
-		progress(95, "saving ranking")
+		progress(95, "正在保存榜单")
 	}
 	if err := a.Store.SaveRanking(ctx, ranking); err != nil {
 		return nil, err
@@ -521,7 +531,7 @@ func (a *App) SearchAVFan(ctx context.Context, query string, enrich bool, limit 
 	for index := range movies {
 		if enrich && movies[index].ExternalID != "" {
 			if progress != nil {
-				progress((index*90)/max(1, len(movies)), fmt.Sprintf("loading details (%d/%d)", index+1, len(movies)))
+				progress((index*90)/max(1, len(movies)), fmt.Sprintf("正在加载详情 %d/%d", index+1, len(movies)))
 			}
 			detail, detailErr := client.Detail(ctx, movies[index].ExternalID)
 			if detailErr != nil {
@@ -815,7 +825,7 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 				return nil, ErrPoolCleanupBusy
 			}
 			defer a.poolWrites.RUnlock()
-			progress(1, "analyzing CSV")
+			progress(1, "正在分析 CSV，统计行数和重复链接")
 			autoPushed := 0
 			autoFailed := 0
 			seenMovies := map[string]bool{}
@@ -823,6 +833,9 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 				return os.Open(path)
 			}, momo.Options{
 				FileName: path, DryRun: dryRun, BatchSize: batchSize, Logger: a.Logger,
+				AnalysisProgress: func(rows int) {
+					progress(1, fmt.Sprintf("正在分析 CSV，已读取 %d 行", rows))
+				},
 				OnBatch: func(_ []domain.ImportRow, results []domain.ImportRowResult) {
 					if !a.Config.Automation.PushAutoOnImport || ctx.Err() != nil {
 						return
@@ -853,14 +866,20 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 					if pct > 95 {
 						pct = 95
 					}
-					progress(pct, fmt.Sprintf("imported %d/%d rows, %d resources",
-						stats.RowsTotal, stats.RowsAnalyzed, stats.ResourcesCreated))
+					progress(pct, fmt.Sprintf("已导入 %d/%d 行，新增 %d 个资源，跳过 %d 个资源",
+						stats.RowsTotal, stats.RowsAnalyzed, stats.ResourcesCreated, stats.ResourcesSkipped))
 				},
 			})
 			if err != nil {
 				return nil, err
 			}
 			if result != nil {
+				if dryRun {
+					progress(98, fmt.Sprintf("预检完成：共 %d 行，没有写入数据", result.Stats.RowsAnalyzed))
+				} else {
+					progress(98, fmt.Sprintf("导入完成：处理 %d 行，新增 %d 个资源，跳过 %d 个资源",
+						result.Stats.RowsTotal, result.Stats.ResourcesCreated, result.Stats.ResourcesSkipped))
+				}
 				message := formatImportNotification(&result.Stats)
 				if a.Config.Automation.PushAutoOnImport {
 					message += fmt.Sprintf("\n自动推送成功 %d，失败 %d。", autoPushed, autoFailed)
@@ -869,7 +888,6 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 				}
 				a.Notify(ctx, message)
 			}
-			progress(98, "finalizing import report")
 			return result, nil
 		}, options)
 }
@@ -882,7 +900,7 @@ func (a *App) RunTaskSerialized(ctx context.Context, key, kind, label string, ti
 	operation, err := a.Tasks.StartWithOptions(key, kind, label, timeout,
 		func(ctx context.Context, _ func(int, string)) (any, error) {
 			return fn(ctx)
-		}, tasks.StartOptions{Done: func() { close(done) }})
+		}, tasks.StartOptions{Done: func() { close(done) }, QuietUntilProgress: true})
 	if err != nil {
 		return nil, err
 	}
@@ -938,16 +956,19 @@ func (a *App) StartAVFanSync(kind string, pages int, enrich bool) (*tasks.Operat
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			summaries := make([]RankingSyncSummary, 0, pages)
 			batchAt := time.Now().UTC()
+			entries := 0
 			for page := 1; page <= pages; page++ {
-				progress(((page-1)*100)/pages, fmt.Sprintf("fetching %s page %d/%d", canonical, page, pages))
-				summary, err := a.SyncAVFanPage(ctx, canonical, page, batchAt, enrich, func(_ int, message string) {
-					progress(((page-1)*100+50)/pages, message)
+				progress(((page-1)*95)/pages, fmt.Sprintf("正在读取 %s 榜单第 %d/%d 页", canonical, page, pages))
+				summary, err := a.SyncAVFanPage(ctx, canonical, page, batchAt, enrich, func(percent int, message string) {
+					progress(((page-1)*95+20+percent*75/100)/pages, message)
 				})
 				if err != nil {
 					return summaries, err
 				}
 				summaries = append(summaries, *summary)
+				entries += summary.Entries
 			}
+			progress(98, fmt.Sprintf("已保存 %d 页榜单，共 %d 条", len(summaries), entries))
 			return map[string]any{"rankings": summaries}, nil
 		})
 }
@@ -966,11 +987,14 @@ func (a *App) StartAVFanSearch(query string, enrich bool, limit int) (*tasks.Ope
 	}
 	return a.Tasks.Start("avfan:search", "avfan_search", "Search AVFan: "+query, 15*time.Minute,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
-			progress(5, "querying AVFan")
-			movies, warnings, err := a.SearchAVFan(ctx, query, enrich, limit, progress)
+			progress(5, "正在搜索 AVFan")
+			movies, warnings, err := a.SearchAVFan(ctx, query, enrich, limit, func(percent int, message string) {
+				progress(10+percent*85/100, message)
+			})
 			if err != nil {
 				return nil, err
 			}
+			progress(98, fmt.Sprintf("找到 %d 个结果，%d 条详情未补全", len(movies), len(warnings)))
 			return map[string]any{
 				"query": query, "movies": movies, "warnings": warnings, "enriched": enrich,
 			}, nil
@@ -1095,7 +1119,7 @@ func (a *App) StartAVFanAutoSync() (*tasks.Operation, error) {
 					enriched[ranking.Kind]++
 				}
 			}
-			progress(98, "ranking update complete")
+			progress(98, fmt.Sprintf("已更新 %d 个榜单，%d 个榜单失败，%d 条详情未补全", len(summaries), len(failures), len(warnings)))
 			return map[string]any{
 				"rankings": summaries, "enriched": enriched, "warnings": warnings,
 			}, nil

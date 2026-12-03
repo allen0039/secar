@@ -72,7 +72,7 @@ func (a *App) StartCoverRepair(limit int) (*tasks.Operation, error) {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
-				progress((index*95)/max(1, len(movies)), fmt.Sprintf("repairing %s", movie.NormalizedCode))
+				progress((index*95)/max(1, len(movies)), fmt.Sprintf("正在修复封面 %d/%d：%s", index+1, len(movies), movie.NormalizedCode))
 				result, err := a.RepairMovieCover(ctx, movie.ID)
 				if err != nil {
 					failures = append(failures, movie.ID+": "+err.Error())
@@ -80,6 +80,7 @@ func (a *App) StartCoverRepair(limit int) (*tasks.Operation, error) {
 				}
 				results = append(results, *result)
 			}
+			progress(98, fmt.Sprintf("成功修复 %d 张封面，失败 %d 张", len(results), len(failures)))
 			return map[string]any{
 				"repaired": len(results), "failed": len(failures),
 				"failures": failures, "covers": results,
@@ -97,15 +98,19 @@ func (a *App) RepairCoversOnce(ctx context.Context, limit int) (map[string]any, 
 	}
 	repaired := 0
 	failures := []string{}
-	for _, movie := range movies {
+	for index, movie := range movies {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		tasks.Report(ctx, index*95/len(movies), fmt.Sprintf("正在修复封面 %d/%d：%s", index+1, len(movies), movie.NormalizedCode))
 		if _, err := a.RepairMovieCover(ctx, movie.ID); err != nil {
 			failures = append(failures, movie.ID+": "+err.Error())
 			continue
 		}
 		repaired++
+	}
+	if len(movies) > 0 {
+		tasks.Report(ctx, 98, fmt.Sprintf("成功修复 %d 张封面，失败 %d 张", repaired, len(failures)))
 	}
 	return map[string]any{
 		"candidates": len(movies), "repaired": repaired, "failed": len(failures),

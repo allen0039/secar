@@ -95,6 +95,15 @@ const taskStateLabels = {
   canceled: "已取消",
 };
 
+const taskEventLabels = {
+  started: "任务开始",
+  succeeded: "任务完成",
+  failed: "任务失败",
+  canceled: "任务已取消",
+};
+const taskLogTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+let openTaskLogSession = null;
+
 const deliveryStateLabels = {
   pending: "待提交",
   submitted: "已提交",
@@ -1715,6 +1724,7 @@ async function runSearch() {
       method: "POST",
       body: { query, enrich, limit: enrich ? 12 : 30 },
     });
+    card.append(el("div", { className: "task-actions" }, taskLogButton(task)));
     await waitForSearchTask(task.id, token);
   } catch (error) {
     if (token !== state.searchToken) return;
@@ -2379,7 +2389,7 @@ async function uploadMomo(button) {
   progressPercent.textContent = "100%";
   progressBar.style.width = "100%";
   progressLabel.textContent = "上传完成";
-  q("#momo-upload-status").textContent = "导入任务已启动，可在顶栏任务胶囊查看进度。";
+  q("#momo-upload-status").replaceChildren("导入任务已启动。", result.operation?.id ? taskLogButton(result.operation) : "");
   toast("x1080 导入已启动");
   await refreshTasks();
   await loadImports();
@@ -2467,6 +2477,7 @@ async function cleanPool(scope, value = "", label = "") {
     body: { scope, source: scope === "source" ? value : "", job_id: scope === "import" ? value : "", confirm: confirmation },
   });
   toast("清理任务已启动");
+  refreshTasks();
   for (;;) {
     const status = await api(`/api/tasks/${encodeURIComponent(task.id)}`);
     if (status.state === "succeeded") {
@@ -2517,6 +2528,9 @@ async function createSubscription(button) {
 
 function renderTaskList(container, tasks, compact) {
   if (!container) return;
+  const signature = JSON.stringify(tasks.map((task) => [task.id, task.state, task.message, task.progress, task.error, task.result?.warnings?.length]));
+  if (container.dataset.taskSignature === signature && !container.classList.contains("loading-block")) return;
+  container.dataset.taskSignature = signature;
   clear(container);
   container.className = compact ? "compact-list" : "task-list";
   if (!tasks.length) {
@@ -2535,6 +2549,92 @@ function progressBar(value, className) {
   return el("span", { className }, fill);
 }
 
+function taskLogButton(task) {
+  return el("button", {
+    className: "text-button",
+    type: "button",
+    text: "查看日志",
+    attrs: { "aria-label": `查看日志：${task.label || "任务"}`, "aria-haspopup": "dialog" },
+    onClick: () => openTaskLog(task),
+  });
+}
+
+function stopTaskLog() {
+  window.clearTimeout(openTaskLogSession?.timer);
+  openTaskLogSession = null;
+}
+
+function openTaskLog(task) {
+  const dialog = q("#task-log-dialog");
+  stopTaskLog();
+  const session = { id: task.id, signature: null, timer: null };
+  openTaskLogSession = session;
+  q("#task-log-title").textContent = task.label || "任务详情";
+  q("#task-log-state").className = "status-badge";
+  q("#task-log-state").textContent = "读取中";
+  q("#task-log-duration").textContent = "";
+  q("#task-log-percent").textContent = "";
+  q("#task-log-progress").removeAttribute("value");
+  q("#task-log-note").textContent = "正在读取日志…";
+  q("#task-log-scroll").hidden = true;
+  q("#task-log-entries").replaceChildren();
+  if (!dialog.open) dialog.showModal();
+  refreshTaskLog(session);
+}
+
+async function refreshTaskLog(session) {
+  let refresh = true;
+  try {
+    const data = await api(`/api/tasks/${encodeURIComponent(session.id)}/logs`);
+    if (openTaskLogSession !== session || !q("#task-log-dialog").open) return;
+    renderTaskLog(session, data);
+    refresh = data.task.state === "running";
+  } catch (error) {
+    if (openTaskLogSession !== session || !q("#task-log-dialog").open) return;
+    refresh = error.status !== 404 && error.code !== "auth_required";
+    q("#task-log-note").textContent = refresh ? "暂时无法读取日志，正在重试…" : "这条任务日志已不在保留范围内。";
+    if (!refresh) q("#task-log-state").textContent = "无法读取";
+  } finally {
+    if (refresh && openTaskLogSession === session && q("#task-log-dialog").open) {
+      session.timer = window.setTimeout(() => refreshTaskLog(session), 2000);
+    }
+  }
+}
+
+function renderTaskLog(session, { task, entries = [], omitted = 0, omitted_after: omittedAfter = 1 }) {
+  const running = task.state === "running";
+  const elapsed = Math.max(0, Math.floor(((running ? Date.now() : Date.parse(task.finished_at)) - Date.parse(task.started_at)) / 1000));
+  const stateBadge = q("#task-log-state");
+  stateBadge.className = `status-badge ${task.state}`;
+  stateBadge.textContent = taskStateLabels[task.state] || task.state;
+  q("#task-log-duration").textContent = Number.isFinite(elapsed)
+    ? `${running ? "已运行" : "耗时"} ${elapsed >= 60 ? `${Math.floor(elapsed / 60)} 分 ` : ""}${elapsed % 60} 秒` : "";
+  q("#task-log-percent").textContent = `${task.progress}%`;
+  q("#task-log-progress").value = task.progress;
+  q("#task-log-note").textContent = task.error === "task timed out" ? "超过任务运行时限。"
+    : task.error === "task canceled" ? "任务已停止。"
+    : task.error ? taskErrorMessage(task.error, task.kind)
+    : running ? "运行中 · 每 2 秒更新" : "任务已结束 · 以下为执行记录";
+
+  const signature = JSON.stringify([entries, omitted]);
+  if (session.signature === signature) return;
+  session.signature = signature;
+  const scroll = q("#task-log-scroll");
+  const follow = scroll.hidden || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 24;
+  const rows = entries.map((entry) => {
+    const terminal = ["succeeded", "failed", "canceled"].includes(entry.event);
+    const message = entry.message === "timed out" ? "任务超时" : taskEventLabels[entry.event] || entry.message;
+    return el("li", { className: `task-log-entry${terminal ? " is-terminal" : ""}${entry.event === "failed" ? " is-failed" : ""}` },
+      el("time", { dateTime: entry.at, title: formatTime(entry.at), text: taskLogTime.format(new Date(entry.at)) }),
+      el("span", { className: "task-log-step", text: `${entry.progress}%` }),
+      el("span", { text: message }));
+  });
+  if (omitted > 0) rows.splice(omittedAfter, 0, el("li", { className: "task-log-omitted", text: `已省略 ${omitted} 条中间进度记录` }));
+  q("#task-log-entries").replaceChildren(...rows);
+  scroll.hidden = rows.length === 0;
+  if (follow) scroll.scrollTop = scroll.scrollHeight;
+}
+
 function createCompactTask(task) {
   const warningCount = Array.isArray(task.result?.warnings) ? task.result.warnings.length : 0;
   return el(
@@ -2542,9 +2642,8 @@ function createCompactTask(task) {
     { className: "compact-item", dataset: { taskId: task.id } },
     el("span", { className: `status-badge ${task.state}`, text: taskStateLabels[task.state] || task.state }),
     el("span", {}, el("b", { text: task.label }), el("small", { text: `${task.message || ""}${warningCount ? ` · ${warningCount} 条详情未补全` : ""}` })),
-    task.state === "running"
-      ? progressBar(task.progress, "progress-bar")
-      : el("small", { text: formatTime(task.finished_at || task.started_at) }),
+    el("span", {}, task.state === "running" ? progressBar(task.progress, "progress-bar")
+      : el("small", { text: formatTime(task.finished_at || task.started_at) }), taskLogButton(task)),
   );
 }
 
@@ -2562,7 +2661,8 @@ function createTaskCard(task) {
   );
   if (task.state === "running") copy.append(progressBar(task.progress, "progress-bar task-progress"));
   if (task.error) copy.append(el("p", { className: "notice is-warn", text: taskErrorMessage(task.error, task.kind) }));
-  const actions = el("div", { className: "task-actions" }, el("span", { className: "fine-print", text: formatTime(task.started_at) }));
+  const actions = el("div", { className: "task-actions" },
+    el("span", { className: "fine-print", text: formatTime(task.started_at) }), taskLogButton(task));
   if (task.state === "running") {
     const cancel = el("button", { className: "button danger small-button", type: "button", text: "取消" });
     cancel.addEventListener("click", () => withBusy(cancel, async () => {
@@ -2833,7 +2933,7 @@ async function syncSehuatang(pages, forumId, typeId, button) {
     });
     toast("SeHuaTang 采集任务已启动");
     const status = q("#sehuatang-status");
-    if (status) status.textContent = "采集任务已启动，可在顶栏任务胶囊查看进度。";
+    if (status) status.replaceChildren("采集任务已启动。", taskLogButton(task));
     await refreshTasks();
     await loadCollectTasks();
     highlightTask(task.id);
@@ -3134,7 +3234,7 @@ function renderTaskPill() {
     pill.className = "task-pill is-idle";
     label.textContent = "任务";
     pill.title = "没有运行中的后台任务";
-    q("#task-popover-list").replaceChildren(emptyState("当前没有运行中的任务。"));
+    renderPopoverTasks(state.tasks.slice(0, 5));
     return;
   }
   const progress = Math.round(running.reduce((sum, task) => sum + Number(task.progress || 0), 0) / running.length);
@@ -3142,7 +3242,7 @@ function renderTaskPill() {
   pill.className = "task-pill is-running";
   label.textContent = running.length === 1 ? `${shortTaskName(first.label)} ${progress}%` : `${running.length} 个任务 ${progress}%`;
   pill.title = running.map((task) => `${task.label} ${task.progress || 0}%`).join("\n");
-  renderPopoverTasks(running);
+  renderPopoverTasks(state.tasks.slice(0, 5));
 }
 
 function shortTaskName(label) {
@@ -3158,8 +3258,12 @@ function shortTaskName(label) {
 
 function renderPopoverTasks(tasks) {
   const list = q("#task-popover-list");
+  const signature = JSON.stringify(tasks.map((task) => [task.id, task.state, task.message, task.progress]));
+  if (list.dataset.taskSignature === signature) return;
+  list.dataset.taskSignature = signature;
   clear(list);
   list.className = "compact-list";
+  if (!tasks.length) list.append(emptyState("暂无任务记录。"));
   for (const task of tasks) {
     const cancel = el("button", { className: "text-button danger-text", type: "button", text: "取消" });
     cancel.addEventListener("click", (event) => {
@@ -3175,9 +3279,10 @@ function renderPopoverTasks(tasks) {
       { className: "popover-task" },
       el("div", { className: "popover-task-copy" },
         el("b", { text: task.label }),
-        el("small", { text: `${task.message || ""} ${task.progress || 0}%` })),
-      cancel,
-      progressBar(task.progress, "progress-bar"),
+        el("small", { text: task.state === "running" ? `${task.message || ""} ${task.progress || 0}%`
+          : `${taskStateLabels[task.state] || task.state} · ${formatShortTime(task.finished_at)}` })),
+      el("div", { className: "popover-task-actions" }, taskLogButton(task), task.state === "running" && cancel),
+      task.state === "running" && progressBar(task.progress, "progress-bar"),
     ));
   }
 }
@@ -3186,7 +3291,8 @@ async function pollRunningTasks() {
   if (state.taskPollBusy) return;
   state.taskPollBusy = true;
   try {
-    const data = await api("/api/tasks?limit=30");
+    const limit = state.view === "downloads" && state.downloadTab === "tasks" ? 60 : state.view === "collect" ? 40 : 30;
+    const data = await api(`/api/tasks?limit=${limit}`);
     state.tasks = data.tasks || [];
     renderTaskPill();
     const running = state.tasks.filter((task) => task.state === "running");
@@ -3200,11 +3306,10 @@ async function pollRunningTasks() {
       }
       if (state.view === "home" && state.homeSegment === "latest") await renderHomeContent();
     }
-    if (state.view === "collect" && (running.some((task) => String(task.kind).startsWith("sehuatang")) ||
-      finishedKinds.some((kind) => String(kind).startsWith("sehuatang")))) {
+    if (state.view === "collect" && limit === 40) {
       renderTaskList(q("#collect-tasks"), state.tasks.filter((task) => task.kind === "sehuatang_sync"), true);
     }
-    if (state.view === "downloads" && state.downloadTab === "tasks" && running.length) {
+    if (state.view === "downloads" && state.downloadTab === "tasks" && limit === 60) {
       renderTaskList(q("#task-list"), state.tasks, false);
     }
     if (state.view === "home" && state.lastRunning > 0 && running.length === 0) await loadDashboard();
@@ -3504,7 +3609,7 @@ function bindEvents() {
       q("#task-pill").setAttribute("aria-expanded", "false");
       navigate(viewButton.dataset.view, options);
     }
-    if (!event.target.closest("#task-pill") && !event.target.closest("#task-popover")) {
+    if (!event.target.closest("#task-pill, #task-popover, #task-log-dialog")) {
       q("#task-popover").hidden = true;
       q("#task-pill").setAttribute("aria-expanded", "false");
     }
@@ -3815,8 +3920,11 @@ function bindEvents() {
   });
   q("#collection-drawer-close").addEventListener("click", closeCollectionDrawer);
   q("#collection-drawer-backdrop").addEventListener("click", closeCollectionDrawer);
+  q("#task-log-dialog").addEventListener("close", (event) => {
+    if (!event.currentTarget.open) stopTaskLog();
+  });
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || q("#pool-cleanup-confirm").open) return;
+    if (event.key !== "Escape" || q("#pool-cleanup-confirm").open || q("#task-log-dialog").open) return;
     const openSideDrawer = qAll(".side-drawer").some((node) => !node.hidden);
     if (openSideDrawer) closeAllDrawers();
     else if (!q("#collection-drawer").hidden) closeCollectionDrawer();

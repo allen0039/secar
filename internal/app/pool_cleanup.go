@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"mgb-light/internal/tasks"
@@ -37,6 +38,11 @@ func (a *App) startPoolCleanup(ctx context.Context, sources []string, jobID stri
 	return a.Tasks.StartWithOptions("pool:cleanup", "pool_cleanup", "清理资源池", 30*time.Minute,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			progress(10, "正在清理资源池")
-			return a.Store.CleanResourcePool(ctx, sources, jobID)
+			result, err := a.Store.CleanResourcePool(ctx, sources, jobID)
+			if err == nil {
+				progress(98, fmt.Sprintf("已清理 %d 个帖子、%d 个资源，保留 %d 个关联资源",
+					result.PostsDeleted, result.ResourcesDeleted, result.ResourcesRetained))
+			}
+			return result, err
 		}, tasks.StartOptions{Done: a.poolWrites.Unlock})
 }

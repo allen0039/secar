@@ -69,7 +69,8 @@ The root page provides:
   optional immediate backfill;
 - movie detail with cover, cast, tags, and linked resources;
 - one-click link copy and qBittorrent or CloudDrive2 delivery;
-- delivery history, status refresh, task progress, and cancellation;
+- delivery history, status refresh, task cancellation, and live execution logs
+  under **任务 → 查看日志**;
 - encrypted runtime settings for AVFan, SeHuaTang, qBittorrent, and CD2;
 - x1080 CSV upload/import with source, forum, image metadata, streaming
   analysis progress, and idempotent reruns;
@@ -81,6 +82,13 @@ The root page provides:
 - Emby coverage, webhook ingestion, library sync, and missing-metadata counts;
 - local recommendations driven by views, rankings, and actor/maker/series/tag
   affinity.
+
+The task log refreshes while open. It shows the current phase, progress, elapsed
+time, and any terminal error. CSV imports report rows read during analysis and
+rows written during import. The existing PostgreSQL database retains the most
+recent 200 finished logs, with at most 48 entries per task; results and raw
+input files are not stored in the log. Only tasks run after the upgrade have
+execution logs.
 
 Newly crawled SeHuaTang codes create a minimal local movie entry when the code
 has not been seen yet. A later AVFan ranking or search updates that same entry
@@ -140,10 +148,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.3.4
+docker pull ghcr.io/allen0039/secar:0.3.5
 ```
 
-`0.3.4` is the current public test release. Pin an exact version in production;
+`0.3.5` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -431,6 +439,7 @@ It assumes one `mgbd` process; there is no PostgreSQL leader election.
 Key API groups:
 
 - `/api/imports` and `/api/imports/upload` for x1080 CSV jobs;
+- `/api/tasks/{id}/logs` for a task's execution timeline and status;
 - `/api/exchange/export?source=sehuatang|x1080&format=zip` for source-scoped
   Sehuatang or x1080 export;
 - `/api/subscriptions`, `/api/subscription-runs` for ranking/search/forum

@@ -257,8 +257,8 @@ func (a *App) runScheduledCollectionPlan(ctx context.Context, planID string) (*d
 		return a.deferCollectionPlan(ctx, planID, errors.New("该论坛分区不在定时采集范围内"))
 	}
 	value, err := a.RunTaskSerialized(ctx, "sehuatang", "sehuatang_sync",
-		"Scheduled collection plan", 30*time.Minute, func(ctx context.Context) (any, error) {
-			return a.runCollectionPlan(ctx, planID, nil)
+		"定时采集 · "+plan.Name, 30*time.Minute, func(ctx context.Context) (any, error) {
+			return a.runCollectionPlan(ctx, planID, func(percent int, message string) { tasks.Report(ctx, percent, message) })
 		})
 	if errors.Is(err, tasks.ErrAlreadyRunning) {
 		return nil, nil
@@ -324,6 +324,9 @@ func (a *App) runCollectionPlan(ctx context.Context, planID string, progress fun
 	run.Posts = outcome.Summary.Posts
 	run.Resources = outcome.Summary.Resources
 	run.Skipped = outcome.Summary.Skipped
+	if progress != nil {
+		progress(98, fmt.Sprintf("已保存 %d 个帖子、%d 个资源，跳过 %d 条", run.Posts, run.Resources, run.Skipped))
+	}
 	return finish(nil)
 }
 

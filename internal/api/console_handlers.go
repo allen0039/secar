@@ -237,6 +237,25 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, operation)
 }
 
+func (s *Server) getTaskLog(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	log, ok := s.App.Tasks.Log(id)
+	if !ok {
+		var err error
+		log, err = s.App.Store.TaskLog(r.Context(), id)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "task_not_found", "task not found")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "task_log_read_failed", "could not read task log")
+			return
+		}
+	}
+	log.Task.Error = tasks.LogText(proxy.RedactText(log.Task.Error))
+	writeJSON(w, http.StatusOK, log)
+}
+
 func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if !s.App.Tasks.Cancel(id) {

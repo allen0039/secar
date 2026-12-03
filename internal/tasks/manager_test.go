@@ -2,6 +2,8 @@ package tasks
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -87,5 +89,85 @@ func TestManagerCancelAllStopsTasks(t *testing.T) {
 	}
 	if final.State != StateCanceled {
 		t.Fatalf("state = %q, want canceled", final.State)
+	}
+	log, ok := manager.Log(operation.ID)
+	if !ok || log.Entries[len(log.Entries)-1].Event != "canceled" {
+		t.Fatalf("expected a terminal cancellation entry: %#v", log)
+	}
+}
+
+func TestManagerLogTracksLiveAndTerminalProgress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	manager := NewManagerWithContext(ctx)
+	reported := make(chan struct{})
+	release := make(chan struct{})
+	operation, err := manager.Start("demo", "test", "demo", 0,
+		func(ctx context.Context, _ func(int, string)) (any, error) {
+			Report(ctx, 42, "processed 42 of 100")
+			close(reported)
+			select {
+			case <-release:
+				return nil, errors.New("storage unavailable")
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reported:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	live, ok := manager.Log(operation.ID)
+	if !ok || live.Task.State != StateRunning || len(live.Entries) != 2 || live.Entries[1].Progress != 42 {
+		t.Fatalf("live log = %#v", live)
+	}
+	live.Entries[1].Message = "mutated snapshot"
+	close(release)
+	if _, err := manager.Wait(ctx, operation.ID); err != nil {
+		t.Fatal(err)
+	}
+	final, ok := manager.Log(operation.ID)
+	if !ok || final.Task.State != StateFailed || final.Task.Error != "storage unavailable" || len(final.Entries) != 3 ||
+		final.Entries[1].Message != "processed 42 of 100" || final.Entries[2].Event != "failed" || final.Entries[2].Progress != 42 {
+		t.Fatalf("finished log = %#v", final)
+	}
+}
+
+func TestManagerLogRetentionAndQuietChecks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	manager := NewManagerWithContext(ctx)
+	operation, err := manager.Start("busy", "test", "busy", 0,
+		func(_ context.Context, progress func(int, string)) (any, error) {
+			for index := 0; index < MaxLogEntries+10; index++ {
+				progress(index, fmt.Sprintf("processed %d", index))
+			}
+			return "private task result", nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Wait(ctx, operation.ID); err != nil {
+		t.Fatal(err)
+	}
+	log, ok := manager.Log(operation.ID)
+	if !ok || len(log.Entries) != MaxLogEntries || log.Omitted != 12 || log.OmittedAfter != leadingLogEntries ||
+		log.Entries[0].Event != "started" || log.Entries[MaxLogEntries-1].Event != "succeeded" || log.Task.Result != nil {
+		t.Fatalf("bounded log = %#v", log)
+	}
+	quiet, err := manager.StartWithOptions("check", "test", "quiet", 0,
+		func(context.Context, func(int, string)) (any, error) { return nil, nil }, StartOptions{QuietUntilProgress: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Wait(ctx, quiet.ID); err != nil {
+		t.Fatal(err)
+	}
+	if recent := manager.Recent(10); len(recent) != 1 || recent[0].ID != operation.ID {
+		t.Fatalf("quiet check appeared in history: %#v", recent)
 	}
 }

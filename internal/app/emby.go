@@ -34,14 +34,8 @@ type EmbySyncResult struct {
 
 func (a *App) StartEmbySync() (*tasks.Operation, error) {
 	return a.Tasks.Start("emby:sync", "emby_sync", "Sync Emby library", 30*time.Minute,
-		func(ctx context.Context, progress func(int, string)) (any, error) {
-			progress(5, "scanning Emby library")
-			result, err := a.SyncEmby(ctx)
-			if err != nil {
-				return nil, err
-			}
-			progress(98, "Emby sync complete")
-			return result, nil
+		func(ctx context.Context, _ func(int, string)) (any, error) {
+			return a.SyncEmby(ctx)
 		})
 }
 
@@ -67,7 +61,10 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 		stats, _ := a.Store.EmbyStats(context.WithoutCancel(ctx))
 		return &EmbySyncResult{Run: *run, Stats: stats}, cause
 	}
-	items, err := client.Scan(ctx, 0)
+	tasks.Report(ctx, 5, "正在读取 Emby 媒体库")
+	items, err := client.ScanWithProgress(ctx, 0, func(read, total int) {
+		tasks.Report(ctx, 5+min(35, read*35/max(1, total)), fmt.Sprintf("已读取 Emby 条目 %d/%d", read, total))
+	})
 	if err != nil {
 		return finish(err)
 	}
@@ -90,7 +87,13 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 			autoPushed += pushed
 			autoPushFailed += failed
 		}
+		if run.Scanned%10 == 0 || run.Scanned == len(items) {
+			tasks.Report(ctx, 40+run.Scanned*55/max(1, len(items)), fmt.Sprintf("已同步 %d/%d 项，匹配 %d 项",
+				run.Scanned, len(items), run.Matched))
+		}
 	}
+	tasks.Report(ctx, 98, fmt.Sprintf("Emby 同步完成：处理 %d 项，新增 %d 部影片，自动推送失败 %d 项",
+		run.Scanned, run.CreatedMovies, autoPushFailed))
 	result, finishErr := finish(nil)
 	if result != nil {
 		result.AutoPushed = autoPushed

@@ -279,6 +279,7 @@ svg { display: block; }
 .popover-task-copy { min-width: 0; }
 .popover-task-copy small { display: block; color: var(--muted); font-size: .72rem; }
 .popover-task .progress-bar { grid-column: 1 / -1; }
+.popover-task-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .35rem .6rem; }
 
 .shell {
   width: min(1480px, calc(100% - clamp(1.5rem, 5vw, 4rem)));
@@ -1060,6 +1061,42 @@ td small { display: block; color: var(--muted); font-size: .66rem; max-width: 34
 .cleanup-dialog h2 { margin: 0 0 .5rem; font-size: 1.05rem; }
 .cleanup-dialog p { margin: 0; color: var(--muted); font-size: .82rem; line-height: 1.6; overflow-wrap: anywhere; }
 .cleanup-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: 1.1rem; }
+.task-log-dialog {
+  width: min(40rem, calc(100% - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  padding: clamp(.9rem, 4vw, 1.4rem);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lift);
+}
+.task-log-dialog::backdrop { background: rgb(10 12 10 / 55%); }
+.task-log-head, .task-log-summary { display: flex; align-items: center; gap: .65rem; }
+.task-log-head { justify-content: space-between; align-items: flex-start; }
+.task-log-head h2 { margin: .2rem 0 .85rem; font-size: 1.1rem; overflow-wrap: anywhere; }
+.task-log-summary { flex-wrap: wrap; }
+.task-log-summary strong { margin-inline-start: auto; font: .85rem var(--mono); color: var(--accent); }
+.task-log-progress { display: block; width: 100%; height: .55rem; margin-top: .55rem; accent-color: var(--accent); }
+#task-log-note { margin-block: .65rem; overflow-wrap: anywhere; }
+.task-log-scroll { max-height: min(50dvh, 24rem); overflow: auto; border-block: 1px solid var(--line); }
+.task-log-entries { list-style: none; padding: 0; margin: 0; }
+.task-log-entry {
+  display: grid;
+  grid-template-columns: auto 2.8rem minmax(0, 1fr);
+  gap: .6rem;
+  align-items: baseline;
+  padding: .65rem .25rem;
+  font-size: .82rem;
+  border-bottom: 1px solid var(--line);
+}
+.task-log-entry:last-child { border-bottom: 0; }
+.task-log-entry time, .task-log-step { color: var(--muted); font: .72rem var(--mono); }
+.task-log-step { text-align: right; }
+.task-log-entry > span:last-child { overflow-wrap: anywhere; }
+.task-log-entry.is-terminal { font-weight: 650; }
+.task-log-entry.is-failed { color: var(--danger); }
+.task-log-omitted { padding: .5rem .25rem; color: var(--muted); font-size: .75rem; }
 .stack-form { display: grid; gap: .6rem; }
 .upload-progress { display: grid; gap: .35rem; }
 .upload-progress-head {

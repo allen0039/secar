@@ -46,6 +46,20 @@ func TestAnalyzeFixture(t *testing.T) {
 	}
 }
 
+func TestImportReportsAnalysisInDryRun(t *testing.T) {
+	var analyzed int
+	result, err := Import(context.Background(), nil, fixture, Options{
+		DryRun:           true,
+		AnalysisProgress: func(rows int) { analyzed = rows },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if analyzed != 5 || result.Stats.RowsAnalyzed != analyzed {
+		t.Fatalf("analysis progress = %d, analyzed rows = %d", analyzed, result.Stats.RowsAnalyzed)
+	}
+}
+
 func TestParseSizeAndLinks(t *testing.T) {
 	for raw, want := range map[string]int64{
 		"2.92 GB":  3135326126,

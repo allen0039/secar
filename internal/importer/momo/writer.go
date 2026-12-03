@@ -17,12 +17,13 @@ import (
 )
 
 type Options struct {
-	FileName  string
-	DryRun    bool
-	BatchSize int
-	JobID     string
-	Logger    *slog.Logger
-	Progress  func(domain.ImportStats)
+	FileName         string
+	DryRun           bool
+	BatchSize        int
+	JobID            string
+	Logger           *slog.Logger
+	AnalysisProgress func(int)
+	Progress         func(domain.ImportStats)
 	// OnBatch runs after each transaction commits. It is used for optional
 	// post-import automation and must not mutate the rows.
 	OnBatch func([]domain.ImportRow, []domain.ImportRowResult)
@@ -62,7 +63,7 @@ func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, err
 	if err != nil {
 		return nil, err
 	}
-	plan, err := Analyze(first)
+	plan, err := analyze(ctx, first, options.AnalysisProgress)
 	if err != nil {
 		return nil, err
 	}

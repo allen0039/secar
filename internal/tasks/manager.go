@@ -2,8 +2,11 @@ package tasks
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,21 +34,26 @@ type Operation struct {
 	Error      string    `json:"error,omitempty"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at,omitempty"`
+	quiet      bool
 }
 
 // StartOptions carries per-task lifecycle hooks. Done, when non-nil, runs once
 // after the operation reaches a terminal state; it must not block.
 type StartOptions struct {
-	Done func()
+	Done               func()
+	QuietUntilProgress bool
 }
 
 type Manager struct {
 	mu      sync.RWMutex
 	nextID  atomic.Uint64
 	items   map[string]Operation
+	logs    map[string]*timeline
 	cancels map[string]context.CancelFunc
 	keys    map[string]string
 	base    context.Context
+	prefix  string
+	archive func(Log) error
 }
 
 // DefaultCompletedLimit is how many finished operations are kept for the task
@@ -59,14 +67,31 @@ func NewManager() *Manager {
 // NewManagerWithContext binds every started task to a parent context so a
 // graceful shutdown cancels in-flight work instead of leaking goroutines.
 func NewManagerWithContext(ctx context.Context) *Manager {
+	return NewManagerWithHistory(ctx, nil)
+}
+
+func NewManagerWithHistory(ctx context.Context, archive func(Log) error) *Manager {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var salt [8]byte
+	_, _ = rand.Read(salt[:])
 	return &Manager{
 		items:   make(map[string]Operation),
+		logs:    make(map[string]*timeline),
 		cancels: make(map[string]context.CancelFunc),
 		keys:    make(map[string]string),
 		base:    ctx,
+		prefix:  hex.EncodeToString(salt[:]),
+		archive: archive,
+	}
+}
+
+type reporterKey struct{}
+
+func Report(ctx context.Context, percent int, message string) {
+	if report, ok := ctx.Value(reporterKey{}).(func(int, string)); ok {
+		report(percent, message)
 	}
 }
 
@@ -85,7 +110,8 @@ func (m *Manager) StartWithOptions(key, kind, label string, timeout time.Duratio
 			return nil, ErrAlreadyRunning
 		}
 	}
-	id := time.Now().UTC().Format("20060102T150405") + "-" + m.newID()
+	started := time.Now().UTC()
+	id := started.Format("20060102T150405") + "-" + m.prefix + "-" + strconv.FormatUint(m.nextID.Add(1), 10)
 	base := m.base
 	if base == nil {
 		base = context.Background()
@@ -103,31 +129,35 @@ func (m *Manager) StartWithOptions(key, kind, label string, timeout time.Duratio
 		Label:     label,
 		State:     StateRunning,
 		Message:   "starting",
-		StartedAt: time.Now().UTC(),
+		StartedAt: started,
+		quiet:     options.QuietUntilProgress,
 	}
+	line := &timeline{}
+	line.record(started, "started", 0, operation.Message)
 	m.items[id] = operation
+	m.logs[id] = line
 	m.cancels[id] = cancel
 	m.keys[key] = id
 	m.mu.Unlock()
 
 	go func() {
 		progress := func(percent int, message string) {
-			if percent < 0 {
-				percent = 0
-			}
-			if percent > 99 && operation.State == StateRunning {
-				percent = 99
-			}
 			m.update(id, func(item *Operation) {
-				item.Progress = percent
-				item.Message = message
+				item.Progress = min(99, max(0, percent))
+				item.Message = LogText(message)
+				item.quiet = false
+				line.record(time.Now().UTC(), "progress", item.Progress, item.Message)
 			})
 		}
-		result, err := fn(ctx, progress)
+		result, err := fn(context.WithValue(ctx, reporterKey{}, progress), progress)
 		m.mu.Lock()
 		item := m.items[id]
 		item.FinishedAt = time.Now().UTC()
 		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			item.State = StateCanceled
+			item.Message = "timed out"
+			item.Error = "task timed out"
 		case ctx.Err() != nil:
 			item.State = StateCanceled
 			item.Message = "canceled"
@@ -142,6 +172,14 @@ func (m *Manager) StartWithOptions(key, kind, label string, timeout time.Duratio
 			item.Progress = 100
 			item.Result = result
 		}
+		if item.State != StateSucceeded {
+			item.quiet = false
+		}
+		line.record(item.FinishedAt, string(item.State), item.Progress, item.Message)
+		var log Log
+		if m.archive != nil && !item.quiet {
+			log = line.snapshot(item)
+		}
 		m.items[id] = item
 		delete(m.cancels, id)
 		if m.keys[key] == id {
@@ -153,35 +191,42 @@ func (m *Manager) StartWithOptions(key, kind, label string, timeout time.Duratio
 		if options.Done != nil {
 			options.Done()
 		}
+		if log.Task.ID != "" && m.archive(log) == nil {
+			m.mu.Lock()
+			delete(m.logs, id)
+			m.mu.Unlock()
+		}
 	}()
 	return &operation, nil
 }
 
-// pruneFinishedLocked keeps at most DefaultCompletedLimit finished operations.
-// It must run with m.mu held. Oldest FinishedAt entries are removed first.
+// pruneFinishedLocked caps visible history and retains a small separate cache
+// of quiet results for scheduler callers. It must run with m.mu held.
 func (m *Manager) pruneFinishedLocked() {
-	if len(m.items) <= DefaultCompletedLimit {
-		return
-	}
-	type finishedItem struct {
-		id string
-		at time.Time
-	}
-	finished := make([]finishedItem, 0, len(m.items))
-	for id, item := range m.items {
+	var finished, quiet []Operation
+	for _, item := range m.items {
 		if item.State == StateRunning {
 			continue
 		}
-		finished = append(finished, finishedItem{id: id, at: item.FinishedAt})
+		if item.quiet {
+			quiet = append(quiet, item)
+		} else {
+			finished = append(finished, item)
+		}
 	}
-	excess := len(finished) - DefaultCompletedLimit
-	if excess <= 0 {
-		return
+	prune := func(items []Operation, limit int) {
+		excess := len(items) - limit
+		if excess <= 0 {
+			return
+		}
+		sort.Slice(items, func(left, right int) bool { return items[left].FinishedAt.Before(items[right].FinishedAt) })
+		for _, item := range items[:excess] {
+			delete(m.items, item.ID)
+			delete(m.logs, item.ID)
+		}
 	}
-	sort.Slice(finished, func(i, j int) bool { return finished[i].at.Before(finished[j].at) })
-	for _, item := range finished[:excess] {
-		delete(m.items, item.id)
-	}
+	prune(finished, DefaultCompletedLimit)
+	prune(quiet, 16)
 }
 
 // CompletedCount reports how many finished operations are retained. It exists
@@ -212,6 +257,29 @@ func (m *Manager) Get(id string) (*Operation, bool) {
 		return nil, false
 	}
 	return &item, true
+}
+
+func (m *Manager) Log(id string) (Log, bool) {
+	if m == nil {
+		return Log{}, false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if line, ok := m.logs[id]; ok {
+		return line.snapshot(m.items[id]), true
+	}
+	return Log{}, false
+}
+
+func (m *Manager) RestoreHistory(operations []Operation) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, operation := range operations {
+		if _, exists := m.items[operation.ID]; !exists && operation.State != StateRunning {
+			m.items[operation.ID] = operation
+		}
+	}
+	m.pruneFinishedLocked()
 }
 
 // Wait blocks until the operation reaches a terminal state or ctx is done.
@@ -251,10 +319,15 @@ func (m *Manager) Recent(limit int) []Operation {
 	defer m.mu.RUnlock()
 	out := make([]Operation, 0, len(m.items))
 	for _, item := range m.items {
-		out = append(out, item)
+		if !item.quiet {
+			out = append(out, item)
+		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].StartedAt.After(out[j].StartedAt)
+	sort.Slice(out, func(left, right int) bool {
+		if (out[left].State == StateRunning) != (out[right].State == StateRunning) {
+			return out[left].State == StateRunning
+		}
+		return out[left].StartedAt.After(out[right].StartedAt)
 	})
 	if len(out) > limit {
 		out = out[:limit]
@@ -301,14 +374,4 @@ func (m *Manager) update(id string, mutate func(*Operation)) {
 	}
 	mutate(&item)
 	m.items[id] = item
-}
-
-func (m *Manager) newID() string {
-	n := m.nextID.Add(1)
-	const digits = "0123456789"
-	value := []byte{digits[n%10]}
-	for n = n / 10; n > 0; n /= 10 {
-		value = append([]byte{digits[n%10]}, value...)
-	}
-	return string(value)
 }

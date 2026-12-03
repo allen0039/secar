@@ -14,6 +14,10 @@ import (
 )
 
 func (a *App) RunSubscription(ctx context.Context, id string) (*subscription.Run, error) {
+	return a.runSubscription(ctx, id, func(percent int, message string) { tasks.Report(ctx, percent, message) })
+}
+
+func (a *App) runSubscription(ctx context.Context, id string, progress func(int, string)) (*subscription.Run, error) {
 	item, err := a.Store.SubscriptionByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -39,16 +43,19 @@ func (a *App) RunSubscription(ctx context.Context, id string) (*subscription.Run
 		return run, cause
 	}
 
+	progress(5, "正在查找订阅候选")
 	movies, err := a.subscriptionCandidates(ctx, *item)
 	if err != nil {
 		return finish(err)
 	}
 	run.Scanned = len(movies)
 	baseline := item.State == subscription.StateNew
-	for _, movie := range movies {
+	for index, movie := range movies {
 		if err := ctx.Err(); err != nil {
 			return finish(err)
 		}
+		progress(40+index*55/len(movies), fmt.Sprintf("正在检查 %d/%d 部影片，已匹配 %d 部",
+			index+1, len(movies), run.Matched))
 		if !item.Conditions.Match(movie) {
 			continue
 		}
@@ -100,6 +107,7 @@ func (a *App) RunSubscription(ctx context.Context, id string) (*subscription.Run
 	if err := a.Store.SaveSubscription(ctx, item); err != nil {
 		return finish(err)
 	}
+	progress(98, fmt.Sprintf("匹配 %d 部影片，新增 %d 项，推送 %d 项", run.Matched, run.NewItems, run.Pushed))
 	return finish(nil)
 }
 
@@ -110,13 +118,7 @@ func (a *App) StartSubscriptionRun(id string) (*tasks.Operation, error) {
 	}
 	return a.Tasks.Start("subscription:"+id, "subscription_run", "Run subscription "+item.Name,
 		30*time.Minute, func(ctx context.Context, progress func(int, string)) (any, error) {
-			progress(10, "discovering candidates")
-			run, err := a.RunSubscription(ctx, id)
-			if err != nil {
-				return run, err
-			}
-			progress(98, "subscription complete")
-			return run, nil
+			return a.runSubscription(ctx, id, progress)
 		})
 }
 
@@ -126,12 +128,19 @@ func (a *App) RunDueSubscriptions(ctx context.Context) ([]subscription.Run, erro
 		return nil, err
 	}
 	out := []subscription.Run{}
-	for _, item := range items {
-		result, runErr := a.RunSubscription(ctx, item.ID)
+	for index, item := range items {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		result, runErr := a.runSubscription(ctx, item.ID, func(percent int, message string) {
+			tasks.Report(ctx, (index*100+percent)/len(items), fmt.Sprintf("订阅 %d/%d · %s：%s", index+1, len(items), item.Name, message))
+		})
 		if result != nil {
 			out = append(out, *result)
 		}
 		if runErr != nil {
+			tasks.Report(ctx, ((index+1)*100-1)/len(items), fmt.Sprintf("订阅 %d/%d · %s 执行失败，详情见订阅运行记录",
+				index+1, len(items), item.Name))
 			a.Logger.Warn("subscription run failed", "subscription_id", item.ID,
 				"error", proxy.RedactText(runErr.Error()))
 			item.NextRunAt = time.Now().UTC().Add(15 * time.Minute)

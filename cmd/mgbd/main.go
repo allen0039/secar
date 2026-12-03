@@ -734,6 +734,11 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 		fmt.Fprintln(os.Stderr, "serve migration failed:", proxy.RedactText(err.Error()))
 		return 1
 	}
+	if history, err := application.Store.RecentTaskSummaries(ctx); err != nil {
+		logger.Warn("could not restore task history", "error", proxy.RedactText(err.Error()))
+	} else {
+		application.Tasks.RestoreHistory(history)
+	}
 	serverAPI := api.NewServer(application, logger)
 	handler := serverAPI.Router()
 	if cfg.BasicAuthConfigured() {
