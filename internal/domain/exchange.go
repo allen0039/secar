@@ -41,6 +41,7 @@ type ExchangeBundle struct {
 }
 
 type ExchangeImportOptions struct {
+	FileName    string
 	DryRun      bool
 	BatchSize   int
 	ImportPosts bool

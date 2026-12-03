@@ -36,12 +36,24 @@ func (s *Store) ExportExchange(ctx context.Context, movieID, sourceID string, li
 		return "$" + strconv.Itoa(len(args))
 	}
 	where := []string{}
+	postJoin := "LEFT JOIN content_posts p ON p.id = r.post_id"
 	if movieID != "" {
 		where = append(where, "r.movie_id = "+add(movieID))
 	}
 	if sourceID != "" {
 		source := add(sourceID)
-		where = append(where, "(r.source_id = "+source+" OR p.source_id = "+source+")")
+		if sourceID == "sehuatang" || sourceID == "agaghhh" {
+			postJoin = `LEFT JOIN content_posts primary_post ON primary_post.id = r.post_id AND primary_post.source_id = ` + source + `
+			LEFT JOIN (
+				SELECT link.resource_id, min(link.post_id) AS post_id FROM resource_posts link
+				JOIN content_posts owner ON owner.id = link.post_id
+				WHERE owner.source_id = ` + source + ` GROUP BY link.resource_id
+			) linked ON linked.resource_id = r.id
+			JOIN content_posts p ON p.id = coalesce(primary_post.id, linked.post_id)`
+			where = append(where, "p.source_id = "+source)
+		} else {
+			where = append(where, "(r.source_id = "+source+" OR p.source_id = "+source+")")
+		}
 	} else if movieID == "" {
 		where = append(where, "r.movie_id IS NOT NULL")
 	}
@@ -63,13 +75,13 @@ func (s *Store) ExportExchange(ctx context.Context, movieID, sourceID string, li
 		}
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT r.id, r.source_id, coalesce(r.post_id,''), coalesce(r.movie_id,''), r.asset_type,
+		SELECT r.id, r.source_id, coalesce(p.id,''), coalesce(r.movie_id,''), r.asset_type,
 			r.uri_hash, coalesce(r.infohash,''), coalesce(r.ed2k_hash,''), coalesce(r.torrent_sha1,''),
 			coalesce(r.name,''), coalesce(r.size_bytes,0), coalesce(r.quality_json,'[]'::jsonb)::text,
 			coalesce(r.subtitle_json,'[]'::jsonb)::text, coalesce(r.published_at,''),
 			coalesce(r.metadata_json,'{}'::jsonb)::text, r.created_at,
 			coalesce(p.body_text,'')
-		FROM resources r LEFT JOIN content_posts p ON p.id = r.post_id
+		FROM resources r `+postJoin+`
 		`+whereSQL+`
 		ORDER BY r.created_at DESC, r.id LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {

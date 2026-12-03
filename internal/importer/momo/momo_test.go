@@ -88,6 +88,10 @@ func TestImportIdempotent(t *testing.T) {
 	if first.Stats.ResourcesCreated != 5 || first.Stats.ResourcesSkipped != 0 {
 		t.Fatalf("first resource stats=%#v", first.Stats)
 	}
+	job, err := st.GetImportJob(ctx, first.Job.ID)
+	if err != nil || !job.TracksPoolData || job.Status != "completed" {
+		t.Fatalf("CSV import job = %#v, error = %v", job, err)
+	}
 	post, err := st.ContentPostByExternalID(ctx, "agaghhh", "momo:1")
 	if err != nil {
 		t.Fatal(err)

@@ -192,4 +192,12 @@ func TestExchangeSourceExportRoundTripPreservesPostsWithoutResources(t *testing.
 	if restored.Metadata["forum_name"] != "有码HD" {
 		t.Fatalf("restored metadata = %#v", restored.Metadata)
 	}
+	jobs, err := target.ListImportJobs(ctx, 10)
+	if err != nil || len(jobs) != 1 || jobs[0].Kind != "exchange" || jobs[0].Status != "completed" || !jobs[0].TracksPoolData {
+		t.Fatalf("exchange jobs = %#v, error = %v", jobs, err)
+	}
+	removed, err := target.CleanResourcePool(ctx, []string{"agaghhh"}, jobs[0].ID)
+	if err != nil || removed.PostsDeleted != 2 || removed.ResourcesDeleted != 1 {
+		t.Fatalf("exchange cleanup = %#v, error = %v", removed, err)
+	}
 }

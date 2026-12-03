@@ -1048,6 +1048,20 @@ td small { display: block; color: var(--muted); font-size: .66rem; max-width: 34
 .drawer-subtitle { margin: .7rem 0 0; font-size: .78rem; }
 .drawer-actions { display: flex; gap: .5rem; margin-top: .4rem; }
 .stack-form { display: grid; gap: .6rem; }
+.upload-progress { display: grid; gap: .35rem; }
+.upload-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  color: var(--muted);
+  font-size: .72rem;
+}
+.upload-progress-head strong {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.upload-progress .progress-bar i { transition: width .15s linear; }
 .collection-drawer {
   position: fixed;
   z-index: 90;

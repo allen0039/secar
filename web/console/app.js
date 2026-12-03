@@ -263,38 +263,59 @@ async function api(path, options = {}) {
   return payload;
 }
 
-async function apiForm(path, formData) {
+async function apiForm(path, formData, options = {}) {
   if (!state.csrf) throw new APIError("页面令牌尚未加载，请刷新页面", 403, "csrf_missing");
-  const response = await fetch(path, {
-    method: "POST",
-    headers: { Accept: "application/json", "X-CSRF-Token": state.csrf },
-    cache: "no-store",
-    body: formData,
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path);
+    xhr.setRequestHeader("Accept", "application/json");
+    xhr.setRequestHeader("X-CSRF-Token", state.csrf);
+    xhr.setRequestHeader("Cache-Control", "no-store");
+    xhr.upload.addEventListener("progress", (event) => {
+      if (typeof options.onProgress !== "function") return;
+      const total = event.lengthComputable ? event.total : 0;
+      options.onProgress({
+        loaded: event.loaded,
+        total,
+        percent: total > 0 ? Math.min(100, Math.round((event.loaded / total) * 100)) : null,
+      });
+    });
+    xhr.addEventListener("load", () => {
+      const raw = xhr.responseText;
+      // A 413/429/502/504 from Caddy or a proxy is often plain text or HTML.
+      // Parsing it blindly throws a raw SyntaxError and leaves the upload status
+      // stuck on "uploading…", so degrade to a generic APIError instead.
+      let payload = null;
+      if (raw) {
+        try {
+          payload = JSON.parse(raw);
+        } catch {
+          payload = null;
+        }
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        if (payload?.error?.code === "auth_required") {
+          redirectToLogin();
+          reject(new APIError("登录已失效，正在转到登录页…", xhr.status, "auth_required"));
+          return;
+        }
+        let message = payload?.error?.message || `请求失败（HTTP ${xhr.status}）`;
+        if (xhr.status === 413) message = "文件超出大小限制，请压缩或拆分后重试。";
+        else if (xhr.status === 429) message = "服务器正在处理其他上传，请稍后重试。";
+        else if (xhr.status === 502 || xhr.status === 504) message = "网关超时：上传耗时过长，请稍后重试。";
+        reject(new APIError(message, xhr.status, payload?.error?.code || "request_failed"));
+        return;
+      }
+      resolve(payload);
+    });
+    xhr.addEventListener("error", () => {
+      reject(new APIError("网络连接中断，请检查网络后重试。", 0, "network_error"));
+    });
+    xhr.addEventListener("abort", () => {
+      reject(new APIError("上传已取消。", 0, "upload_aborted"));
+    });
+    xhr.send(formData);
   });
-  const raw = await response.text();
-  // A 413/429/502/504 from Caddy or a proxy is often plain text or HTML.
-  // Parsing it blindly throws a raw SyntaxError and leaves the upload status
-  // stuck on "uploading…", so degrade to a generic APIError instead.
-  let payload = null;
-  if (raw) {
-    try {
-      payload = JSON.parse(raw);
-    } catch {
-      payload = null;
-    }
-  }
-  if (!response.ok) {
-    if (payload?.error?.code === "auth_required") {
-      redirectToLogin();
-      throw new APIError("登录已失效，正在转到登录页…", response.status, "auth_required");
-    }
-    let message = payload?.error?.message || `请求失败（HTTP ${response.status}）`;
-    if (response.status === 413) message = "文件超出大小限制，请压缩或拆分后重试。";
-    else if (response.status === 429) message = "服务器正在处理其他上传，请稍后重试。";
-    else if (response.status === 502 || response.status === 504) message = "网关超时：上传耗时过长，请稍后重试。";
-    throw new APIError(message, response.status, payload?.error?.code || "request_failed");
-  }
-  return payload;
 }
 
 let toastTimer = 0;
@@ -2322,14 +2343,42 @@ async function uploadMomo(button) {
   const data = new FormData();
   data.append("file", file);
   if (q("#momo-dry-run").checked) data.append("dry_run", "1");
-  q("#momo-upload-status").textContent = "正在上传，大文件可能需要几十秒…";
+  const progress = q("#momo-upload-progress");
+  const progressLabel = q("#momo-upload-progress-label");
+  const progressPercent = q("#momo-upload-progress-percent");
+  const progressBar = q("#momo-upload-progress-bar");
+  progress.hidden = false;
+  progress.setAttribute("aria-valuenow", "0");
+  progressLabel.textContent = "正在上传…";
+  progressPercent.textContent = "0%";
+  progressBar.style.width = "0%";
+  q("#momo-upload-status").textContent = `正在上传 ${file.name}（${formatBytes(file.size)}）…`;
   let result;
   try {
-    result = await apiForm("/api/imports/upload", data);
+    result = await apiForm("/api/imports/upload", data, {
+      onProgress: ({ loaded, total, percent }) => {
+        if (percent === null) {
+          progressLabel.textContent = `已上传 ${formatBytes(loaded)}`;
+          progressPercent.textContent = "—";
+          return;
+        }
+        const shownPercent = percent;
+        progress.setAttribute("aria-valuenow", String(shownPercent));
+        progressPercent.textContent = `${shownPercent}%`;
+        progressBar.style.width = `${shownPercent}%`;
+        progressLabel.textContent = percent >= 100 || (total > 0 && loaded >= total)
+          ? "上传完成，正在创建导入任务…"
+          : `已上传 ${formatBytes(loaded)} / ${formatBytes(total)}`;
+      },
+    });
   } catch (error) {
     q("#momo-upload-status").textContent = `上传失败：${error.message}`;
     throw error;
   }
+  progress.setAttribute("aria-valuenow", "100");
+  progressPercent.textContent = "100%";
+  progressBar.style.width = "100%";
+  progressLabel.textContent = "上传完成";
   q("#momo-upload-status").textContent = "导入任务已启动，可在顶栏任务胶囊查看进度。";
   toast("x1080 导入已启动");
   await refreshTasks();
@@ -2376,6 +2425,10 @@ function renderImports(items) {
   }
   for (const job of items) {
     const stats = job.stats || {};
+    const cleanup = job.tracks_pool_data && ["completed", "failed"].includes(job.status)
+      ? el("button", { className: "text-button danger-text", type: "button", text: "清理此批次" })
+      : false;
+    if (cleanup) cleanup.addEventListener("click", () => withBusy(cleanup, () => cleanPool("import", job.id, job.file_name)).catch(reportError));
     container.append(el(
       "div",
       { className: "compact-item" },
@@ -2384,9 +2437,44 @@ function renderImports(items) {
         el("b", { text: job.file_name || job.id }),
         el("small", { text: `行 ${Number(stats.rows_total || 0).toLocaleString("zh-CN")} · 资源新增 ${Number(stats.resources_created || 0).toLocaleString("zh-CN")} · 跳过 ${Number(stats.resources_skipped || 0).toLocaleString("zh-CN")}` }),
       ),
-      el("small", { text: formatTime(job.finished_at || job.started_at) }),
+      el("span", {}, el("small", { text: formatTime(job.finished_at || job.started_at) }), cleanup ||
+        (!job.tracks_pool_data && el("small", { text: "旧批次，仅支持按来源清理" }))),
     ));
   }
+}
+
+async function cleanPool(scope, value = "", label = "") {
+  const description = scope === "all" ? "整个资源池" : scope === "source" ? label : `导入批次「${label || value}」`;
+  const confirmation = scope === "all" ? "清空资源池" : value;
+  const message = `将清理${description}中的帖子和资源。其他帖子共用的资源、投递记录引用的资源以及影片资料会保留。` +
+    (scope === "import" ? "此操作只删除本批次独有的新增数据，不回滚对旧记录的更新。" : "");
+  if (scope === "all") {
+    if (window.prompt(`${message}\n\n请输入「${confirmation}」确认`) !== confirmation) return;
+  } else if (!window.confirm(message)) return;
+  const task = await api("/api/resource-pool/cleanup", {
+    method: "POST",
+    body: { scope, source: scope === "source" ? value : "", job_id: scope === "import" ? value : "", confirm: confirmation },
+  });
+  toast("清理任务已启动");
+  for (;;) {
+    const status = await api(`/api/tasks/${encodeURIComponent(task.id)}`);
+    if (status.state === "succeeded") {
+      const result = status.result || {};
+      toast(`已清理 ${result.posts_deleted || 0} 个帖子、${result.resources_deleted || 0} 个资源，保留 ${result.resources_retained || 0} 个关联资源`);
+      state.collection.page = 1;
+      await loadPool();
+      return;
+    }
+    if (status.state === "failed" || status.state === "canceled") throw new Error(taskErrorMessage(status.error, status.kind));
+    await sleep(1200);
+  }
+}
+
+function choosePoolCleanup() {
+  const select = q("#pool-cleanup-scope");
+  if (!select.value) return;
+  if (select.value === "all") return cleanPool("all");
+  return cleanPool("source", select.value, select.selectedOptions[0].textContent);
 }
 
 async function createSubscription(button) {
@@ -3519,6 +3607,15 @@ function bindEvents() {
   ).catch(reportError));
 
   q("#open-import-drawer").addEventListener("click", () => openDrawer("import"));
+  q("#clean-pool").addEventListener("click", () => {
+    q("#pool-cleanup-scope").value = "";
+    openDrawer("pool-cleanup");
+  });
+  q("#pool-cleanup-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    withBusy(q("#pool-cleanup-submit"), choosePoolCleanup).catch(reportError);
+  });
+  q("#pool-cleanup-imports").addEventListener("click", () => openDrawer("import"));
   q("#open-collect-import-drawer").addEventListener("click", () => openDrawer("import"));
   q("#new-collection-plan").addEventListener("click", () => openCollectionPlanEditor());
   q("#refresh-collect-tasks").addEventListener("click", () => withBusy(

@@ -2,9 +2,13 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"mgb-light/internal/domain"
 	"mgb-light/internal/exchange"
@@ -15,7 +19,11 @@ func (a *App) ExportExchange(ctx context.Context, movieID, sourceID string, limi
 	return a.Store.ExportExchange(ctx, movieID, sourceID, limit, includePayload)
 }
 
-func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle, options domain.ExchangeImportOptions) (*domain.ExchangeImportStats, error) {
+func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle, options domain.ExchangeImportOptions) (_ *domain.ExchangeImportStats, importErr error) {
+	if !a.poolWrites.TryRLock() {
+		return nil, ErrPoolCleanupBusy
+	}
+	defer a.poolWrites.RUnlock()
 	if bundle == nil {
 		return nil, errors.New("exchange bundle is required")
 	}
@@ -41,6 +49,39 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 		}
 		return stats, nil
 	}
+	fileName := "交换资源包"
+	if options.FileName != "" {
+		fileName = filepath.Base(options.FileName)
+	}
+	var jobToken [16]byte
+	if _, err := rand.Read(jobToken[:]); err != nil {
+		return nil, err
+	}
+	job := domain.ImportJob{
+		ID: "exchange_" + hex.EncodeToString(jobToken[:]), Kind: "exchange", FileName: fileName,
+		Status: "running", TracksPoolData: true,
+	}
+	if err := a.Store.CreateImportJob(ctx, &job); err != nil {
+		return nil, err
+	}
+	defer func() {
+		job.Status = "completed"
+		if importErr != nil {
+			job.Status = "failed"
+		}
+		finished := time.Now().UTC()
+		job.FinishedAt = &finished
+		job.Stats = domain.ImportStats{
+			RowsTotal: stats.Rows, PostsCreated: stats.PostsCreated, PostsUpdated: stats.PostsUpdated,
+			MoviesCreated: stats.MoviesCreated, MoviesUpdated: stats.MoviesUpdated,
+			ResourcesCreated: stats.ResourcesCreated, ResourcesSkipped: stats.ResourcesSkipped,
+		}
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := a.Store.UpdateImportJob(finishCtx, &job); importErr == nil && err != nil {
+			importErr = err
+		}
+	}()
 	movieIDs := make(map[string]string, len(bundle.Movies))
 	for index := range bundle.Movies {
 		bundled := bundle.Movies[index]
@@ -103,7 +144,7 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 			}
 			return nil
 		}
-		results, err := a.Store.ApplyImportRows(ctx, rows)
+		results, err := a.Store.ApplyImportRowsForJob(ctx, job.ID, rows)
 		if err != nil {
 			return err
 		}

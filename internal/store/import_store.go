@@ -27,14 +27,14 @@ func (s *Store) CreateImportJob(ctx context.Context, job *domain.ImportJob) erro
 		INSERT INTO import_jobs(
 			id, kind, file_name, status, rows_analyzed, rows_total, posts_created, posts_updated,
 			movies_created, movies_updated, resources_created, resources_skipped,
-			size_bytes_total, skipped_json, degraded_json, error, started_at, finished_at
+			size_bytes_total, skipped_json, degraded_json, error, started_at, finished_at, tracks_pool_data
 		) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-			$14::jsonb, $15::jsonb, $16, $17, $18)
+			$14::jsonb, $15::jsonb, $16, $17, $18, $19)
 	`, job.ID, job.Kind, job.FileName, job.Status, job.Stats.RowsAnalyzed, job.Stats.RowsTotal,
 		job.Stats.PostsCreated, job.Stats.PostsUpdated, job.Stats.MoviesCreated,
 		job.Stats.MoviesUpdated, job.Stats.ResourcesCreated, job.Stats.ResourcesSkipped,
 		job.Stats.SizeBytesTotal, jsonMap(job.Stats.Skipped), jsonMap(job.Stats.Degraded),
-		nullable(job.Error), job.StartedAt.UTC(), job.FinishedAt)
+		nullable(job.Error), job.StartedAt.UTC(), job.FinishedAt, job.TracksPoolData)
 	return mapError(err)
 }
 
@@ -79,13 +79,13 @@ func (s *Store) GetImportJob(ctx context.Context, id string) (*domain.ImportJob,
 		SELECT id, kind, file_name, status, rows_analyzed, rows_total, posts_created, posts_updated,
 			movies_created, movies_updated, resources_created, resources_skipped,
 			size_bytes_total, skipped_json::text, degraded_json::text, error,
-			started_at, finished_at
+			started_at, finished_at, tracks_pool_data
 		FROM import_jobs WHERE id = $1`, id,
 	).Scan(&job.ID, &job.Kind, &job.FileName, &job.Status, &job.Stats.RowsAnalyzed, &job.Stats.RowsTotal,
 		&job.Stats.PostsCreated, &job.Stats.PostsUpdated, &job.Stats.MoviesCreated,
 		&job.Stats.MoviesUpdated, &job.Stats.ResourcesCreated, &job.Stats.ResourcesSkipped,
 		&job.Stats.SizeBytesTotal, &skippedJSON, &degradedJSON, &errorText,
-		&job.StartedAt, &finished)
+		&job.StartedAt, &finished, &job.TracksPoolData)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -169,7 +169,7 @@ func (s *Store) ApplyImportRow(ctx context.Context, row domain.ImportRow) (domai
 		return domain.ImportRowResult{}, err
 	}
 	defer tx.Rollback()
-	result, err := s.applyImportRowTx(ctx, tx, row)
+	result, err := s.applyImportRowTx(ctx, tx, row, "")
 	if err != nil {
 		return domain.ImportRowResult{}, err
 	}
@@ -179,9 +179,7 @@ func (s *Store) ApplyImportRow(ctx context.Context, row domain.ImportRow) (domai
 	return result, nil
 }
 
-// ApplyImportRows commits one bounded batch in a single transaction. A batch
-// keeps the 150k-row importer from paying one fsync per CSV row.
-func (s *Store) ApplyImportRows(ctx context.Context, rows []domain.ImportRow) ([]domain.ImportRowResult, error) {
+func (s *Store) ApplyImportRowsForJob(ctx context.Context, jobID string, rows []domain.ImportRow) ([]domain.ImportRowResult, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -192,7 +190,7 @@ func (s *Store) ApplyImportRows(ctx context.Context, rows []domain.ImportRow) ([
 	defer tx.Rollback()
 	results := make([]domain.ImportRowResult, 0, len(rows))
 	for _, row := range rows {
-		result, err := s.applyImportRowTx(ctx, tx, row)
+		result, err := s.applyImportRowTx(ctx, tx, row, jobID)
 		if err != nil {
 			return nil, fmt.Errorf("import row %d: %w", row.RowNumber, err)
 		}
@@ -204,7 +202,7 @@ func (s *Store) ApplyImportRows(ctx context.Context, rows []domain.ImportRow) ([
 	return results, nil
 }
 
-func (s *Store) applyImportRowTx(ctx context.Context, tx *sql.Tx, row domain.ImportRow) (domain.ImportRowResult, error) {
+func (s *Store) applyImportRowTx(ctx context.Context, tx *sql.Tx, row domain.ImportRow, jobID string) (domain.ImportRowResult, error) {
 	result := domain.ImportRowResult{}
 	if strings.TrimSpace(row.Post.SourceID) == "" || strings.TrimSpace(row.Post.ExternalID) == "" {
 		return result, errors.New("import post source and external id are required")
@@ -218,7 +216,7 @@ func (s *Store) applyImportRowTx(ctx context.Context, tx *sql.Tx, row domain.Imp
 		result.MovieCreated = created
 	}
 
-	postCreated, err := upsertContentPostTx(ctx, tx, &row.Post)
+	postCreated, err := upsertContentPostTx(ctx, tx, &row.Post, jobID)
 	if err != nil {
 		return result, err
 	}
@@ -236,7 +234,7 @@ func (s *Store) applyImportRowTx(ctx context.Context, tx *sql.Tx, row domain.Imp
 		if resource.MovieID == "" && row.Movie != nil {
 			resource.MovieID = row.Movie.ID
 		}
-		created, err := s.upsertResourceTx(ctx, tx, resource)
+		created, err := s.upsertResourceTx(ctx, tx, resource, jobID)
 		if err != nil {
 			return result, err
 		}

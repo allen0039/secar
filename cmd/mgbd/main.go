@@ -669,7 +669,7 @@ func commandExchange(ctx context.Context, cfg config.Config, logger *slog.Logger
 			}
 		}
 		stats, err := application.ImportExchange(ctx, bundle, domain.ExchangeImportOptions{
-			DryRun: *dryRun, BatchSize: 250, ImportPosts: true,
+			FileName: *filePath, DryRun: *dryRun, BatchSize: 250, ImportPosts: true,
 		})
 		if err != nil {
 			printSafeCommandError("exchange import failed", err)

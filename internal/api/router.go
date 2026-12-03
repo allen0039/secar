@@ -75,6 +75,7 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Get("/sehuatang/forums", s.listSehuatangForums)
 		apiRouter.Post("/sehuatang/sync", s.syncSehuatang)
 		apiRouter.Get("/sehuatang/results", s.collectionResults)
+		apiRouter.Post("/resource-pool/cleanup", s.cleanResourcePool)
 		apiRouter.Get("/sehuatang/image", s.collectionImage)
 		apiRouter.Get("/collection-plans", s.listCollectionPlans)
 		apiRouter.Post("/collection-plans", s.saveCollectionPlan)

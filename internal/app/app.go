@@ -52,6 +52,7 @@ type App struct {
 
 	javdbAPIMu     sync.Mutex
 	javdbAPIClient *javdbapi.Client
+	poolWrites     sync.RWMutex
 }
 
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
@@ -188,6 +189,10 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 	forumID, typeID string, keywords *collectionPlanOptions,
 	progress func(int, string),
 ) (*sehuatangSyncOutcome, error) {
+	if !a.poolWrites.TryRLock() {
+		return nil, ErrPoolCleanupBusy
+	}
+	defer a.poolWrites.RUnlock()
 	forumID = strings.TrimSpace(forumID)
 	if forumID == "" {
 		forumID = sehuatang.DefaultForumID
@@ -806,6 +811,10 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 	}
 	return a.Tasks.StartWithOptions("momo:import", "momo_import", "Import x1080 CSV", 6*time.Hour,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
+			if !a.poolWrites.TryRLock() {
+				return nil, ErrPoolCleanupBusy
+			}
+			defer a.poolWrites.RUnlock()
 			progress(1, "analyzing CSV")
 			autoPushed := 0
 			autoFailed := 0

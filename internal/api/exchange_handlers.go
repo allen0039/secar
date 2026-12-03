@@ -147,7 +147,7 @@ func (s *Server) uploadExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	dryRun := upload.Fields.boolValue("dry_run")
 	stats, err := s.App.ImportExchange(r.Context(), bundle, domain.ExchangeImportOptions{
-		DryRun: dryRun, BatchSize: 250, ImportPosts: true,
+		FileName: upload.FileName, DryRun: dryRun, BatchSize: 250, ImportPosts: true,
 	})
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "exchange_import_failed", err.Error())

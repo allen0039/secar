@@ -39,7 +39,7 @@ type importStore interface {
 	UpdateImportJob(context.Context, *domain.ImportJob) error
 	TouchImportJob(context.Context, string, domain.ImportStats) error
 	AppendImportItems(context.Context, string, []domain.ImportItem) error
-	ApplyImportRows(context.Context, []domain.ImportRow) ([]domain.ImportRowResult, error)
+	ApplyImportRowsForJob(context.Context, string, []domain.ImportRow) ([]domain.ImportRowResult, error)
 }
 
 // Import analyzes the export and then applies it in bounded transactions.
@@ -67,12 +67,13 @@ func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, err
 		return nil, err
 	}
 	job := domain.ImportJob{
-		ID:        options.JobID,
-		Kind:      "momo_csv",
-		FileName:  filepath.Base(options.FileName),
-		Status:    "running",
-		Stats:     cloneStats(plan.Stats),
-		StartedAt: time.Now().UTC(),
+		ID:             options.JobID,
+		Kind:           "momo_csv",
+		TracksPoolData: true,
+		FileName:       filepath.Base(options.FileName),
+		Status:         "running",
+		Stats:          cloneStats(plan.Stats),
+		StartedAt:      time.Now().UTC(),
 	}
 	if job.ID == "" {
 		job.ID = randomJobID()
@@ -131,7 +132,7 @@ func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, err
 		if len(batch) == 0 {
 			return nil
 		}
-		results, err := st.ApplyImportRows(ctx, batch)
+		results, err := st.ApplyImportRowsForJob(ctx, job.ID, batch)
 		if err != nil {
 			return err
 		}

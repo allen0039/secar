@@ -140,10 +140,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.3.2
+docker pull ghcr.io/allen0039/secar:0.3.3
 ```
 
-`0.3.2` is the current public test release. Pin an exact version in production;
+`0.3.3` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -256,6 +256,14 @@ The resource pool can export Sehuatang or x1080 as a ZIP exchange bundle. A
 source export includes every captured post, including image-only posts and
 resources that are not matched to a movie, so it can be imported on another
 instance without losing images or forum metadata.
+
+In **资源池 → 清理资源池**, clear one source or the entire pool. To clean a
+single completed or failed CSV or exchange import, choose **查看导入批次** and
+**清理此批次**. Batch cleanup is available for imports recorded after this feature
+is installed. It removes data created exclusively by that batch and leaves
+updates to existing records in place. Cleanup keeps movies, download history,
+resources still referenced by other posts or delivery jobs, and collection
+plans. Enabled plans can populate the pool again.
 
 `subscribe create --kind sehuatang_sync` runs the configured forum list as a
 subscription. The first run is a baseline unless `--mode backfill` is used;

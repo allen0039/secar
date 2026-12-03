@@ -163,6 +163,35 @@ func TestConsoleUsesX1080LanguageAndSourceExports(t *testing.T) {
 	}
 }
 
+func TestConsoleShowsX1080UploadProgress(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`id="momo-upload-progress"`,
+		`id="momo-upload-progress-percent"`,
+		`id="momo-upload-progress-bar"`,
+	} {
+		if !strings.Contains(string(page), want) {
+			t.Fatalf("console upload progress markup is missing %q", want)
+		}
+	}
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`xhr.upload.addEventListener("progress"`,
+		`onProgress: ({ loaded, total, percent })`,
+		`q("#momo-upload-progress-percent")`,
+	} {
+		if !strings.Contains(string(script), want) {
+			t.Fatalf("console upload progress logic is missing %q", want)
+		}
+	}
+}
+
 func TestConsoleUsesServerCollectionPagination(t *testing.T) {
 	script, err := Files.ReadFile("console/app.js")
 	if err != nil {

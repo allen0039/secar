@@ -62,14 +62,15 @@ type ImportStats struct {
 
 // ImportJob is the persisted status of one import run.
 type ImportJob struct {
-	ID         string      `json:"id"`
-	Kind       string      `json:"kind"`
-	FileName   string      `json:"file_name"`
-	Status     string      `json:"status"`
-	Stats      ImportStats `json:"stats"`
-	Error      string      `json:"error,omitempty"`
-	StartedAt  time.Time   `json:"started_at"`
-	FinishedAt *time.Time  `json:"finished_at,omitempty"`
+	ID             string      `json:"id"`
+	Kind           string      `json:"kind"`
+	FileName       string      `json:"file_name"`
+	Status         string      `json:"status"`
+	TracksPoolData bool        `json:"tracks_pool_data"`
+	Stats          ImportStats `json:"stats"`
+	Error          string      `json:"error,omitempty"`
+	StartedAt      time.Time   `json:"started_at"`
+	FinishedAt     *time.Time  `json:"finished_at,omitempty"`
 }
 
 // ImportItem records a non-trivial per-row outcome. Created rows are not

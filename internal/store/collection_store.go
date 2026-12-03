@@ -293,8 +293,15 @@ func (s *Store) CollectionStatsForSources(ctx context.Context, sourceIDs []strin
 			FROM content_posts p WHERE p.source_id IN (`+filter+`)
 		) posts
 		CROSS JOIN (
-			SELECT count(*) AS total, count(DISTINCT movie_id) AS movies
-			FROM resources WHERE source_id IN (`+filter+`)
+			SELECT count(*) AS total, count(DISTINCT r.movie_id) AS movies
+			FROM resources r
+			JOIN (
+				SELECT r.id FROM resources r JOIN content_posts p ON p.id = r.post_id
+				WHERE p.source_id IN (`+filter+`)
+				UNION
+				SELECT link.resource_id FROM resource_posts link JOIN content_posts p ON p.id = link.post_id
+				WHERE p.source_id IN (`+filter+`)
+			) pool ON pool.id = r.id
 		) assets
 	`, args...).Scan(
 		&stats.Posts, &stats.Resources, &stats.Movies, &stats.ImagePosts, &lastCaptured,

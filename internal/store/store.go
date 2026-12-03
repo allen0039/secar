@@ -762,13 +762,13 @@ func (s *Store) UpsertResource(ctx context.Context, resource *domain.Resource) e
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := s.upsertResourceTx(ctx, tx, resource); err != nil {
+	if _, err := s.upsertResourceTx(ctx, tx, resource, ""); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (s *Store) upsertResourceTx(ctx context.Context, tx *sql.Tx, resource *domain.Resource) (bool, error) {
+func (s *Store) upsertResourceTx(ctx context.Context, tx *sql.Tx, resource *domain.Resource, jobID string) (bool, error) {
 	incomingPostID := strings.TrimSpace(resource.PostID)
 	requestedAssetType := strings.ToLower(strings.TrimSpace(resource.AssetType))
 	resource.SourceID = strings.TrimSpace(resource.SourceID)
@@ -800,14 +800,14 @@ func (s *Store) upsertResourceTx(ctx context.Context, tx *sql.Tx, resource *doma
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO resources(id, source_id, post_id, movie_id, asset_type, uri_encrypted, uri_hash,
 			infohash, ed2k_hash, torrent_sha1, name, size_bytes, quality_json, subtitle_json,
-			published_at, metadata_json, created_at)
-		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15, $16::jsonb, $17)
+			published_at, metadata_json, created_at, import_job_id)
+		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15, $16::jsonb, $17, $18)
 		ON CONFLICT DO NOTHING
 	`, resource.ID, resource.SourceID, nullable(resource.PostID), nullable(resource.MovieID),
 		resource.AssetType, encrypted, resource.URIHash, nullable(resource.Infohash),
 		nullable(resource.ED2KHash), nullable(resource.TorrentSHA1),
 		resource.Name, nullableInt64(resource.SizeBytes), string(quality), string(subtitles),
-		nullable(resource.PublishedAt), string(metadata), t)
+		nullable(resource.PublishedAt), string(metadata), t, nullable(jobID))
 	if err != nil {
 		return false, mapError(err)
 	}
@@ -848,9 +848,11 @@ func (s *Store) upsertResourceTx(ctx context.Context, tx *sql.Tx, resource *doma
 	}
 	if incomingPostID != "" {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO resource_posts(resource_id, post_id, created_at)
-			VALUES($1, $2, $3)
-			ON CONFLICT (resource_id, post_id) DO NOTHING`, resource.ID, incomingPostID, t); err != nil {
+			INSERT INTO resource_posts(resource_id, post_id, created_at, import_job_id)
+			VALUES($1, $2, $3, $4)
+			ON CONFLICT (resource_id, post_id) DO UPDATE SET import_job_id=NULL
+			WHERE resource_posts.import_job_id IS NOT NULL
+				AND resource_posts.import_job_id IS DISTINCT FROM excluded.import_job_id`, resource.ID, incomingPostID, t, nullable(jobID)); err != nil {
 			return false, mapError(err)
 		}
 	}
@@ -1047,13 +1049,13 @@ func (s *Store) UpsertContentPostRecord(ctx context.Context, post *domain.Conten
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := upsertContentPostTx(ctx, tx, post); err != nil {
+	if _, err := upsertContentPostTx(ctx, tx, post, ""); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func upsertContentPostTx(ctx context.Context, tx *sql.Tx, post *domain.ContentPost) (bool, error) {
+func upsertContentPostTx(ctx context.Context, tx *sql.Tx, post *domain.ContentPost, jobID string) (bool, error) {
 	post.SourceID = strings.TrimSpace(post.SourceID)
 	post.ExternalID = strings.TrimSpace(post.ExternalID)
 	if post.SourceID == "" || post.ExternalID == "" {
@@ -1077,18 +1079,20 @@ func upsertContentPostTx(ctx context.Context, tx *sql.Tx, post *domain.ContentPo
 	var created bool
 	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO content_posts(id, source_id, external_id, forum_id, title, url, author,
-			published_at, body_text, content_hash, parse_warnings_json, metadata_json, fetched_at)
-		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13)
+			published_at, body_text, content_hash, parse_warnings_json, metadata_json, fetched_at, import_job_id)
+	VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14)
 		ON CONFLICT(source_id, external_id) DO UPDATE SET forum_id=excluded.forum_id,
 			title=excluded.title, url=excluded.url, author=excluded.author,
 			published_at=excluded.published_at, body_text=excluded.body_text,
 			content_hash=excluded.content_hash, parse_warnings_json=excluded.parse_warnings_json,
 			metadata_json=content_posts.metadata_json || excluded.metadata_json,
+			import_job_id=CASE WHEN content_posts.import_job_id = excluded.import_job_id
+				THEN content_posts.import_job_id END,
 			fetched_at=excluded.fetched_at
 		RETURNING id, (xmax = 0)
 	`, post.ID, post.SourceID, post.ExternalID, nullable(post.ForumID), post.Title,
 		post.URL, nullable(post.Author), nullable(post.PublishedAt), nullable(post.BodyText),
-		post.ContentHash, string(warningsJSON), metadataJSON, t).Scan(&post.ID, &created); err != nil {
+		post.ContentHash, string(warningsJSON), metadataJSON, t, nullable(jobID)).Scan(&post.ID, &created); err != nil {
 		return false, mapError(err)
 	}
 	post.FetchedAt = t
@@ -1131,7 +1135,7 @@ func (s *Store) SaveContentBundle(ctx context.Context, post *domain.ContentPost,
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := upsertContentPostTx(ctx, tx, post); err != nil {
+	if _, err := upsertContentPostTx(ctx, tx, post, ""); err != nil {
 		return err
 	}
 	for i := range resources {
@@ -1141,7 +1145,7 @@ func (s *Store) SaveContentBundle(ctx context.Context, post *domain.ContentPost,
 		if resources[i].PostID == "" {
 			resources[i].PostID = post.ID
 		}
-		if _, err := s.upsertResourceTx(ctx, tx, &resources[i]); err != nil {
+		if _, err := s.upsertResourceTx(ctx, tx, &resources[i], ""); err != nil {
 			return err
 		}
 	}
