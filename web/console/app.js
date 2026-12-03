@@ -2443,14 +2443,25 @@ function renderImports(items) {
   }
 }
 
+function confirmPoolCleanup(title, message) {
+  const dialog = q("#pool-cleanup-confirm");
+  if (dialog.open) return Promise.resolve(false);
+  q("#pool-cleanup-confirm-title").textContent = title;
+  q("#pool-cleanup-confirm-message").textContent = message;
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true });
+  });
+}
+
 async function cleanPool(scope, value = "", label = "") {
   const description = scope === "all" ? "整个资源池" : scope === "source" ? label : `导入批次「${label || value}」`;
   const confirmation = scope === "all" ? "清空资源池" : value;
   const message = `将清理${description}中的帖子和资源。其他帖子共用的资源、投递记录引用的资源以及影片资料会保留。` +
     (scope === "import" ? "此操作只删除本批次独有的新增数据，不回滚对旧记录的更新。" : "");
-  if (scope === "all") {
-    if (window.prompt(`${message}\n\n请输入「${confirmation}」确认`) !== confirmation) return;
-  } else if (!window.confirm(message)) return;
+  const title = scope === "all" ? "清空资源池？" : `清理${description}？`;
+  if (!await confirmPoolCleanup(title, message)) return;
   const task = await api("/api/resource-pool/cleanup", {
     method: "POST",
     body: { scope, source: scope === "source" ? value : "", job_id: scope === "import" ? value : "", confirm: confirmation },
@@ -3805,7 +3816,7 @@ function bindEvents() {
   q("#collection-drawer-close").addEventListener("click", closeCollectionDrawer);
   q("#collection-drawer-backdrop").addEventListener("click", closeCollectionDrawer);
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || q("#pool-cleanup-confirm").open) return;
     const openSideDrawer = qAll(".side-drawer").some((node) => !node.hidden);
     if (openSideDrawer) closeAllDrawers();
     else if (!q("#collection-drawer").hidden) closeCollectionDrawer();

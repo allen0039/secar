@@ -728,6 +728,17 @@
     </div>
   </aside>
 
+  <dialog id="pool-cleanup-confirm" class="cleanup-dialog" aria-labelledby="pool-cleanup-confirm-title" aria-describedby="pool-cleanup-confirm-message">
+    <form method="dialog">
+      <h2 id="pool-cleanup-confirm-title"></h2>
+      <p id="pool-cleanup-confirm-message"></p>
+      <div class="cleanup-dialog-actions">
+        <button class="button subtle" type="submit" value="cancel" autofocus>取消</button>
+        <button class="button danger" type="submit" value="confirm">确认清理</button>
+      </div>
+    </form>
+  </dialog>
+
   <aside id="import-drawer" class="side-drawer" aria-labelledby="import-drawer-title" hidden>
     <div class="drawer-head">
       <div><p class="eyebrow">IMPORT</p><h2 id="import-drawer-title">导入 x1080 CSV</h2></div>
