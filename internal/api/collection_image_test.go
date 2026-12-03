@@ -54,6 +54,16 @@ func TestSehuatangCollectionImageProxy(t *testing.T) {
 	if err := env.app.Store.SaveContentBundle(context.Background(), &post, nil); err != nil {
 		t.Fatal(err)
 	}
+	importedURL := externalServer.URL + "/imported.jpg"
+	importedPost := domain.ContentPost{
+		SourceID: "agaghhh", ExternalID: "imported-image-proxy-post",
+		Title:  "imported image proxy fixture",
+		URL:    "https://1080xin.invalid/resources/imported-image",
+		Images: []string{importedURL},
+	}
+	if err := env.app.Store.SaveContentBundle(context.Background(), &importedPost, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	request, err := http.NewRequest(http.MethodGet,
 		env.http.URL+"/api/sehuatang/image?url="+url.QueryEscape(imageURL), nil)
@@ -89,6 +99,16 @@ func TestSehuatangCollectionImageProxy(t *testing.T) {
 	}
 	if !strings.Contains(externalUserAgent, "Mozilla/5.0") {
 		t.Fatalf("cross-site user agent = %q", externalUserAgent)
+	}
+
+	externalCookie, externalReferer = "", ""
+	status, _, _ = env.request(t, http.MethodGet,
+		"/api/sehuatang/image?url="+url.QueryEscape(importedURL), nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("imported image status = %d", status)
+	}
+	if externalCookie != "" || externalReferer != "https://1080xin.invalid/" {
+		t.Fatalf("imported image headers = referer %q cookie %q", externalReferer, externalCookie)
 	}
 
 	status, _, _ = env.request(t, http.MethodGet,

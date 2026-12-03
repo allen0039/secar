@@ -785,14 +785,14 @@ func (a *App) StartMomoImport(path string, dryRun bool, batchSize int) (*tasks.O
 func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int, cleanup func(string)) (*tasks.Operation, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return nil, errors.New("MOMO CSV path is required")
+		return nil, errors.New("x1080 CSV path is required")
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("read MOMO CSV: %w", err)
+		return nil, fmt.Errorf("read x1080 CSV: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("MOMO CSV path must be a regular file")
+		return nil, errors.New("x1080 CSV path must be a regular file")
 	}
 	if dryRun {
 		batchSize = 0
@@ -801,7 +801,7 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 	if cleanup != nil {
 		options.Done = func() { cleanup(path) }
 	}
-	return a.Tasks.StartWithOptions("momo:import", "momo_import", "Import MOMO CSV", 6*time.Hour,
+	return a.Tasks.StartWithOptions("momo:import", "momo_import", "Import x1080 CSV", 6*time.Hour,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			progress(1, "analyzing CSV")
 			autoPushed := 0

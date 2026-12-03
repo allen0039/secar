@@ -156,7 +156,7 @@ func formatImportNotification(result *domain.ImportStats) string {
 		return ""
 	}
 	return fmt.Sprintf(
-		"MOMO 导入完成：行 %d，资源新增 %d，跳过 %d，影片新增 %d，ED2K %d。",
+		"x1080 导入完成：行 %d，资源新增 %d，跳过 %d，影片新增 %d，ED2K %d。",
 		result.RowsTotal, result.ResourcesCreated, result.ResourcesSkipped,
 		result.MoviesCreated, result.ED2KLinks,
 	)

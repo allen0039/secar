@@ -200,7 +200,7 @@ func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, err
 	if err := st.UpdateImportJob(ctx, &job); err != nil {
 		return fail(err)
 	}
-	options.Logger.Info("MOMO import completed",
+	options.Logger.Info("x1080 CSV import completed",
 		"job_id", job.ID, "rows", stats.RowsTotal, "rows_analyzed", stats.RowsAnalyzed,
 		"resources_created", stats.ResourcesCreated,
 		"resources_skipped", stats.ResourcesSkipped)
@@ -382,8 +382,10 @@ func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem
 		URL:           row.URL,
 		Author:        row.Author,
 		PublishedAt:   row.PublishedAt,
+		Images:        row.Images,
 		BodyText:      row.Content,
 		ParseWarnings: uniqueStrings(degraded),
+		Metadata:      importPostMetadata(row),
 	}
 	importRow := domain.ImportRow{
 		Post:      post,
@@ -408,6 +410,31 @@ func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem
 		})
 	}
 	return importRow, items
+}
+
+func importPostMetadata(row *Row) map[string]any {
+	if row == nil {
+		return nil
+	}
+	metadata := map[string]any{
+		"import_source_site": row.SourceSite,
+		"forum_type":         row.ForumType,
+		"forum_kind":         "media",
+	}
+	forumName := strings.TrimSpace(row.ForumName)
+	if forumName == "" {
+		forumName = strings.TrimSpace(row.ForumType)
+	}
+	if forumName != "" {
+		metadata["forum_name"] = forumName
+	}
+	if row.CreatedAt != "" {
+		metadata["import_created_at"] = row.CreatedAt
+	}
+	if row.Resolution != "" {
+		metadata["resolution"] = row.Resolution
+	}
+	return metadata
 }
 
 func subtitleList(value bool) []string {

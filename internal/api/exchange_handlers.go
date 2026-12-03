@@ -12,9 +12,17 @@ import (
 
 func (s *Server) exportExchange(w http.ResponseWriter, r *http.Request) {
 	movieID := strings.TrimSpace(r.URL.Query().Get("movie_id"))
-	limit := parseLimit(r.URL.Query().Get("limit"), 5000, 50000)
+	sourceID := strings.TrimSpace(r.URL.Query().Get("source"))
+	if strings.EqualFold(sourceID, "x1080") {
+		sourceID = "agaghhh"
+	}
+	limit, maximum := 5000, 50000
+	if sourceID != "" {
+		limit, maximum = 500000, 500000
+	}
+	limit = parseLimit(r.URL.Query().Get("limit"), limit, maximum)
 	includePayload := r.URL.Query().Get("include_payload") == "1"
-	bundle, err := s.App.ExportExchange(r.Context(), movieID, limit, includePayload)
+	bundle, err := s.App.ExportExchange(r.Context(), movieID, sourceID, limit, includePayload)
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -26,7 +34,7 @@ func (s *Server) exportExchange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Disposition", `attachment; filename="mgb-exchange.zip"`)
+		w.Header().Set("Content-Disposition", `attachment; filename="`+exchangeExportName(sourceID, "zip")+`"`)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if err := exchange.EncodeArchive(w, bundle, attachments); err != nil {
@@ -35,12 +43,23 @@ func (s *Server) exportExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="mgb-exchange.json"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+exchangeExportName(sourceID, "json")+`"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if err := exchange.Encode(w, bundle); err != nil {
 		s.Logger.Warn("write exchange export", "error", err.Error())
 	}
+}
+
+func exchangeExportName(sourceID, extension string) string {
+	name := "mgb-exchange"
+	switch strings.TrimSpace(sourceID) {
+	case "sehuatang":
+		name = "sehuatang-exchange"
+	case "agaghhh", "x1080":
+		name = "x1080-exchange"
+	}
+	return name + "." + extension
 }
 
 func (s *Server) importExchange(w http.ResponseWriter, r *http.Request) {

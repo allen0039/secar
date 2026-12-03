@@ -107,6 +107,7 @@ type CollectionStats struct {
 	Posts          int        `json:"posts"`
 	Resources      int        `json:"resources"`
 	Movies         int        `json:"movies"`
+	ImagePosts     int        `json:"image_posts"`
 	LastCapturedAt *time.Time `json:"last_captured_at,omitempty"`
 }
 

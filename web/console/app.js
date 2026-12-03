@@ -18,12 +18,17 @@ const state = {
     items: [],
     stats: {},
     query: "",
+    source: "",
     forum: "",
     type: "",
     status: "",
     sort: "recent",
     page: 1,
     pageSize: 12,
+    pages: 1,
+    total: 0,
+    facets: { forums: [], resource_types: [] },
+    requestToken: 0,
   },
   forums: [],
   collectionForums: [],
@@ -41,6 +46,8 @@ const state = {
   editingCollectionPlanId: "",
   editingCollectionPlan: null,
 };
+
+let collectionSearchTimer = 0;
 
 const kindLabels = {
   hot_24h: "24 小时热度榜",
@@ -826,6 +833,7 @@ function createCollectionCard(item) {
     resourceStatus ? el("span", { className: `status-badge ${resourceStatus.className}`, text: resourceStatus.label }) : false,
   );
   const metaLine = [
+    item.source_name || "",
     item.forum_name || post.forum_id || "未标注板块",
     item.thread_type || "",
     post.author || "",
@@ -868,16 +876,15 @@ function createCollectionCard(item) {
   return card;
 }
 
-function renderCollectionStats(stats, items) {
+function renderCollectionStats(stats) {
   const statsNode = q("#collect-results-stats");
   if (!statsNode) return;
   clear(statsNode);
   statsNode.className = "stat-strip";
-  const imagePosts = items.filter((item) => Number(item.image_count || 0) > 0).length;
   const kpis = [
     ["采集帖子", Number(stats.posts || 0).toLocaleString("zh-CN")],
     ["下载资源", Number(stats.resources || 0).toLocaleString("zh-CN")],
-    ["图文帖", imagePosts.toLocaleString("zh-CN")],
+    ["图文帖", Number(stats.image_posts || 0).toLocaleString("zh-CN")],
     ["匹配影片", Number(stats.movies || 0).toLocaleString("zh-CN")],
   ];
   for (const [label, value] of kpis) {
@@ -893,19 +900,42 @@ function fillCollectionSelect(node, options, selected) {
   return node.value;
 }
 
-function renderCollectionFilterOptions(items) {
+function renderCollectionFilterOptions(items, availableSources = [], facets = {}) {
+  const sourceNode = q("#collect-source-filter");
+  if (sourceNode) {
+    const sources = new Map();
+    for (const source of availableSources) {
+      if (source?.id) sources.set(String(source.id), source.name || source.id);
+    }
+    for (const item of items) {
+      if (item.source_id) sources.set(item.source_id, item.source_name || item.source_id);
+    }
+    const options = [
+      { value: "", label: "全部来源" },
+      ...[...sources].map(([value, label]) => ({ value, label })),
+    ];
+    state.collection.source = fillCollectionSelect(sourceNode, options, state.collection.source);
+  }
   const forumNode = q("#collect-forum-filter");
   if (forumNode) {
     const previous = state.collection.forum;
     clear(forumNode);
     forumNode.append(el("option", { value: "", text: "全部板块" }));
     const groups = new Map();
-    for (const item of items) {
-      const id = item.post?.forum_id || "";
-      if (!id) continue;
-      const group = item.forum_group || "其他";
+    const forums = Array.isArray(facets?.forums) && facets.forums.length
+      ? facets.forums
+      : items.map((item) => ({
+        source_id: item.source_id,
+        forum_id: item.post?.forum_id,
+        name: item.forum_name,
+        group: item.forum_group,
+      }));
+    for (const forum of forums) {
+      const id = forum.forum_id || "";
+      if (!id || (state.collection.source && forum.source_id !== state.collection.source)) continue;
+      const group = forum.group || "其他";
       if (!groups.has(group)) groups.set(group, new Map());
-      groups.get(group).set(id, item.forum_name || id);
+      groups.get(group).set(`${forum.source_id || ""}:${id}`, forum.name || id);
     }
     for (const [group, forums] of groups) {
       const optgroup = el("optgroup", { label: group });
@@ -918,6 +948,7 @@ function renderCollectionFilterOptions(items) {
   const typeNode = q("#collect-type-filter");
   if (typeNode) {
     const types = new Set();
+    for (const type of facets?.resource_types || []) types.add(type);
     for (const item of items) for (const type of item.resource_types || []) types.add(type);
     const options = [
       { value: "", label: "全部资源" },
@@ -927,54 +958,6 @@ function renderCollectionFilterOptions(items) {
     ];
     state.collection.type = fillCollectionSelect(typeNode, options, state.collection.type);
   }
-}
-
-function collectionTimestamp(value) {
-  const text = String(value || "").trim();
-  if (!text) return 0;
-  const parsed = Date.parse(text.includes("T") ? text : text.replace(/-/g, "/"));
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-function filteredCollectionItems() {
-  const filters = state.collection;
-  const query = filters.query.trim().toLowerCase();
-  let items = state.collection.items.slice();
-  if (query) {
-    items = items.filter((item) => {
-      const text = [
-        item.search_text,
-        item.post?.title,
-        item.post?.author,
-        item.movie?.normalized_code,
-        item.forum_name,
-        item.thread_type,
-      ].filter(Boolean).join(" ").toLowerCase();
-      return text.includes(query);
-    });
-  }
-  if (filters.forum) items = items.filter((item) => String(item.post?.forum_id || "") === filters.forum);
-  if (filters.type === "none") items = items.filter((item) => !(item.resources || []).length);
-  else if (filters.type === "image") items = items.filter((item) => Number(item.image_count || 0) > 0);
-  else if (filters.type) items = items.filter((item) => (item.resource_types || []).includes(filters.type));
-  if (filters.status === "resources") items = items.filter((item) => (item.resources || []).length > 0);
-  else if (filters.status === "no-resources") items = items.filter((item) => !(item.resources || []).length);
-  else if (filters.status === "image") items = items.filter((item) => Number(item.image_count || 0) > 0);
-  else if (filters.status === "external") {
-    items = items.filter((item) => {
-      const types = item.resource_types || [];
-      return types.length === 1 && types[0] === "external_link";
-    });
-  } else if (filters.status) items = items.filter((item) => (item.movie_status || "unmatched") === filters.status);
-  const sorters = {
-    recent: (a, b) => collectionTimestamp(b.post?.fetched_at) - collectionTimestamp(a.post?.fetched_at),
-    published: (a, b) => collectionTimestamp(b.post?.published_at) - collectionTimestamp(a.post?.published_at),
-    resources: (a, b) => (b.resources || []).length - (a.resources || []).length,
-    images: (a, b) => Number(b.image_count || 0) - Number(a.image_count || 0),
-    title: (a, b) => String(a.post?.title || "").localeCompare(String(b.post?.title || ""), "zh-CN"),
-  };
-  items.sort(sorters[filters.sort] || sorters.recent);
-  return items;
 }
 
 function renderCollectionPagination(total, pages) {
@@ -988,7 +971,7 @@ function renderCollectionPagination(total, pages) {
   previous.disabled = filters.page <= 1;
   previous.addEventListener("click", () => {
     filters.page = Math.max(1, filters.page - 1);
-    applyCollectionFilters();
+    loadCollectionResults().catch(reportError);
   });
   node.append(previous);
   const start = Math.max(1, Math.min(filters.page - 2, pages - 4));
@@ -1000,7 +983,7 @@ function renderCollectionPagination(total, pages) {
     });
     button.addEventListener("click", () => {
       filters.page = page;
-      applyCollectionFilters();
+      loadCollectionResults().catch(reportError);
     });
     node.append(button);
   }
@@ -1008,7 +991,7 @@ function renderCollectionPagination(total, pages) {
   next.disabled = filters.page >= pages;
   next.addEventListener("click", () => {
     filters.page = Math.min(pages, filters.page + 1);
-    applyCollectionFilters();
+    loadCollectionResults().catch(reportError);
   });
   node.append(next);
   node.append(el("span", {
@@ -1020,11 +1003,8 @@ function renderCollectionPagination(total, pages) {
 function applyCollectionFilters() {
   const list = q("#collect-results");
   if (!list) return;
-  const items = filteredCollectionItems();
   const filters = state.collection;
-  const pages = Math.max(1, Math.ceil(items.length / filters.pageSize));
-  if (filters.page > pages) filters.page = pages;
-  const start = (filters.page - 1) * filters.pageSize;
+  const items = filters.items;
   list.className = "collection-grid";
   clear(list);
   if (!items.length) {
@@ -1032,15 +1012,15 @@ function applyCollectionFilters() {
       ? emptyState("当前筛选条件下没有结果，试试放宽关键词或切换板块。")
       : collectionEmptyState("还没有采集结果。前往采集页发起手动或定时采集，结果会自动汇聚到这里。"));
   } else {
-    for (const item of items.slice(start, start + filters.pageSize)) list.append(createCollectionCard(item));
+    for (const item of items) list.append(createCollectionCard(item));
   }
   const summary = q("#collect-filter-summary");
   if (summary) {
-    summary.textContent = state.collection.items.length
-      ? `显示 ${items.length.toLocaleString("zh-CN")} / ${state.collection.items.length.toLocaleString("zh-CN")} 帖`
+    summary.textContent = filters.total
+      ? `当前筛选共 ${Number(filters.total || 0).toLocaleString("zh-CN")} 帖`
       : "";
   }
-  renderCollectionPagination(items.length, pages);
+  renderCollectionPagination(filters.total, filters.pages);
 }
 
 function renderCollectionResults(data) {
@@ -1048,11 +1028,15 @@ function renderCollectionResults(data) {
   const items = Array.isArray(data?.items) ? data.items : [];
   state.collection.stats = stats;
   state.collection.items = items;
-  renderCollectionStats(stats, items);
-  renderCollectionFilterOptions(items);
+  state.collection.page = Number(data?.page) || 1;
+  state.collection.pages = Math.max(1, Number(data?.pages) || 1);
+  state.collection.total = Number(data?.total) || 0;
+  state.collection.facets = data?.facets || { forums: [], resource_types: [] };
+  renderCollectionStats(stats);
+  renderCollectionFilterOptions(items, data?.sources || [], state.collection.facets);
   const meta = q("#collect-results-meta");
   if (meta) {
-    meta.textContent = items.length
+    meta.textContent = Number(stats.posts || 0)
       ? `共 ${Number(stats.posts || 0).toLocaleString("zh-CN")} 个帖子 · ${Number(stats.resources || 0).toLocaleString("zh-CN")} 个资源，最近采集 ${formatTime(stats.last_captured_at)}`
       : "采集完成后，帖子、番号、图片和资源会直接显示在这里。";
   }
@@ -1061,11 +1045,33 @@ function renderCollectionResults(data) {
 
 async function loadCollectionResults() {
   const list = q("#collect-results");
+  const filters = state.collection;
+  const requestToken = ++filters.requestToken;
   showLoading(list, "正在读取采集结果…");
   try {
-    const data = await api("/api/sehuatang/results?limit=500");
+    const params = new URLSearchParams({
+      page: String(filters.page),
+      page_size: String(filters.pageSize),
+      sort: filters.sort,
+    });
+    if (filters.query.trim()) params.set("q", filters.query.trim());
+    let source = filters.source;
+    let forum = filters.forum;
+    if (forum.includes(":")) {
+      const separator = forum.indexOf(":");
+      const forumSource = forum.slice(0, separator);
+      forum = forum.slice(separator + 1);
+      if (!source) source = forumSource;
+    }
+    if (source) params.set("source", source);
+    if (forum) params.set("forum", forum);
+    if (filters.type) params.set("type", filters.type);
+    if (filters.status) params.set("status", filters.status);
+    const data = await api(`/api/sehuatang/results?${params.toString()}`);
+    if (requestToken !== filters.requestToken) return;
     renderCollectionResults(data);
   } catch (error) {
+    if (requestToken !== filters.requestToken) return;
     const statsNode = q("#collect-results-stats");
     clear(statsNode);
     statsNode.className = "stat-strip";
@@ -1110,6 +1116,7 @@ function renderCollectionDetail(item) {
     { className: "collection-detail-flags" },
     el("span", { className: `status-badge ${status.className}`, text: status.label }),
     resourceStatus ? el("span", { className: `status-badge ${resourceStatus.className}`, text: resourceStatus.label }) : false,
+    item.source_name ? el("span", { className: "tag", text: item.source_name }) : false,
     el("span", { className: "tag", text: item.forum_name || post.forum_id || "未标注板块" }),
     item.thread_type ? el("span", { className: "tag", text: item.thread_type }) : false,
   ));
@@ -1126,6 +1133,7 @@ function renderCollectionDetail(item) {
   }
   const meta = el("div", { className: "meta-grid" });
   for (const [label, value] of [
+    ["来源", item.source_name],
     ["大小", collectionSizeText(item)],
     ["分辨率", collectionResolution(item)],
     ["类型", collectionTypeText(item)],
@@ -2310,7 +2318,7 @@ async function savePushRuleFromForm(button) {
 
 async function uploadMomo(button) {
   const file = q("#momo-file").files?.[0];
-  if (!file) throw new Error("请选择 MOMO CSV 文件");
+  if (!file) throw new Error("请选择 x1080 CSV 文件");
   const data = new FormData();
   data.append("file", file);
   if (q("#momo-dry-run").checked) data.append("dry_run", "1");
@@ -2323,10 +2331,25 @@ async function uploadMomo(button) {
     throw error;
   }
   q("#momo-upload-status").textContent = "导入任务已启动，可在顶栏任务胶囊查看进度。";
-  toast("MOMO 导入已启动");
+  toast("x1080 导入已启动");
   await refreshTasks();
   await loadImports();
   highlightTask(result.operation?.id);
+}
+
+function exportSource(source, label) {
+  const params = new URLSearchParams({
+    source,
+    format: "zip",
+    limit: "500000",
+  });
+  const link = document.createElement("a");
+  link.href = `/api/exchange/export?${params.toString()}`;
+  link.download = `${label}-exchange.zip`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  toast(`正在导出 ${label} 资源包`);
 }
 
 async function loadImports() {
@@ -3496,6 +3519,7 @@ function bindEvents() {
   ).catch(reportError));
 
   q("#open-import-drawer").addEventListener("click", () => openDrawer("import"));
+  q("#open-collect-import-drawer").addEventListener("click", () => openDrawer("import"));
   q("#new-collection-plan").addEventListener("click", () => openCollectionPlanEditor());
   q("#refresh-collect-tasks").addEventListener("click", () => withBusy(
     q("#refresh-collect-tasks"), () => loadCollectTasks(),
@@ -3539,12 +3563,15 @@ function bindEvents() {
     event.preventDefault();
     withBusy(q("#momo-upload"), () => uploadMomo()).catch(reportError);
   });
+  q("#export-sehuatang").addEventListener("click", () => exportSource("sehuatang", "sehuatang"));
+  q("#export-x1080").addEventListener("click", () => exportSource("agaghhh", "x1080"));
   q("#refresh-collect-results").addEventListener("click", () => withBusy(
     q("#refresh-collect-results"),
     () => loadCollectionResults(),
   ).catch(reportError));
   const collectionFilters = {
     "#collect-search": "query",
+    "#collect-source-filter": "source",
     "#collect-forum-filter": "forum",
     "#collect-type-filter": "type",
     "#collect-status-filter": "status",
@@ -3555,13 +3582,25 @@ function bindEvents() {
     node.addEventListener(selector === "#collect-search" ? "input" : "change", (event) => {
       state.collection[key] = event.target.value;
       state.collection.page = 1;
-      applyCollectionFilters();
+      if (key === "source") state.collection.forum = "";
+      if (key === "forum" && event.target.value.includes(":")) {
+        state.collection.source = event.target.value.slice(0, event.target.value.indexOf(":"));
+        q("#collect-source-filter").value = state.collection.source;
+      }
+      if (key === "query") {
+        window.clearTimeout(collectionSearchTimer);
+        collectionSearchTimer = window.setTimeout(() => {
+          loadCollectionResults().catch(reportError);
+        }, 250);
+        return;
+      }
+      loadCollectionResults().catch(reportError);
     });
   }
   q("#collect-page-size").addEventListener("change", (event) => {
     state.collection.pageSize = Number(event.target.value) || 12;
     state.collection.page = 1;
-    applyCollectionFilters();
+    loadCollectionResults().catch(reportError);
   });
 
   for (const button of qAll("#download-tabs [data-download-tab]")) {

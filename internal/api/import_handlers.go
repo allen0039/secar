@@ -27,7 +27,7 @@ func (s *Server) createImport(w http.ResponseWriter, r *http.Request) {
 	operation, err := s.App.StartMomoImport(request.Path, request.DryRun, request.BatchSize)
 	if err != nil {
 		if errors.Is(err, tasks.ErrAlreadyRunning) {
-			writeError(w, http.StatusConflict, "task_running", "a MOMO import is already running")
+			writeError(w, http.StatusConflict, "task_running", "an x1080 import is already running")
 			return
 		}
 		writeError(w, http.StatusBadRequest, "invalid_import", err.Error())
@@ -57,7 +57,7 @@ func (s *Server) uploadImport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		_ = os.Remove(upload.Path)
 		if errors.Is(err, tasks.ErrAlreadyRunning) {
-			writeError(w, http.StatusConflict, "task_running", "a MOMO import is already running")
+			writeError(w, http.StatusConflict, "task_running", "an x1080 import is already running")
 			return
 		}
 		writeError(w, http.StatusBadRequest, "invalid_import", err.Error())

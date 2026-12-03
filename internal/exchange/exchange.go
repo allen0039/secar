@@ -21,11 +21,11 @@ import (
 )
 
 const (
-	MaxBundleBytes     = 128 << 20
+	MaxBundleBytes     = 768 << 20
 	MaxArchiveBytes    = 512 << 20
 	MaxArchiveExpanded = 1 << 30
 	MaxArchiveFile     = 32 << 20
-	MaxBundleMovies    = 100000
+	MaxBundleMovies    = 200000
 	MaxBundlePosts     = 200000
 	MaxBundleResources = 500000
 )

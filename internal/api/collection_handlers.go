@@ -9,13 +9,17 @@ import (
 	"strings"
 
 	"mgb-light/internal/delivery"
+	"mgb-light/internal/discovery/agaghhh"
 	"mgb-light/internal/discovery/sehuatang"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/fetch"
+	"mgb-light/internal/store"
 )
 
 type collectionItemView struct {
 	Post               domain.ContentPost `json:"post"`
+	SourceID           string             `json:"source_id,omitempty"`
+	SourceName         string             `json:"source_name,omitempty"`
 	ForumName          string             `json:"forum_name,omitempty"`
 	ForumGroup         string             `json:"forum_group,omitempty"`
 	ForumKind          string             `json:"forum_kind,omitempty"`
@@ -33,15 +37,40 @@ type collectionItemView struct {
 	SearchText         string             `json:"search_text,omitempty"`
 }
 
+var collectionSources = []struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}{
+	{ID: sehuatang.SourceID, Name: "色花堂"},
+	{ID: agaghhh.SourceID, Name: "x1080"},
+}
+
 func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
-	const sourceID = sehuatang.SourceID
-	limit := parseLimit(r.URL.Query().Get("limit"), 100, 500)
-	posts, err := s.App.Store.RecentContentPosts(r.Context(), sourceID, limit)
+	sourceIDs, sources := collectionSourceCatalog()
+	values := r.URL.Query()
+	page := 1
+	pageSize := parseLimit(values.Get("page_size"), 24, 100)
+	if strings.TrimSpace(values.Get("page")) == "" {
+		pageSize = parseLimit(values.Get("limit"), 100, 500)
+	} else {
+		page = parseLimit(values.Get("page"), 1, 1_000_000)
+	}
+	posts, total, err := s.App.Store.CollectionPosts(r.Context(), store.CollectionPostQuery{
+		SourceIDs:    sourceIDs,
+		SourceID:     values.Get("source"),
+		ForumID:      values.Get("forum"),
+		Search:       values.Get("q"),
+		ResourceType: values.Get("type"),
+		Status:       values.Get("status"),
+		Sort:         values.Get("sort"),
+		Page:         page,
+		PageSize:     pageSize,
+	})
 	if err != nil {
 		s.internalError(w, err)
 		return
 	}
-	stats, err := s.App.Store.CollectionStats(r.Context(), sourceID)
+	stats, err := s.App.Store.CollectionStatsForSources(r.Context(), sourceIDs)
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -55,13 +84,16 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, err)
 			return
 		}
-		forum, _ := sehuatang.ForumByID(post.ForumID)
+		sourceName := collectionSourceName(post.SourceID)
+		forumName, forumGroup, forumKind := collectionForumMetadata(post, sourceName)
 		item := collectionItemView{
 			Post:          post,
-			ForumName:     forumName(post.ForumID),
+			SourceID:      post.SourceID,
+			SourceName:    sourceName,
+			ForumName:     forumName,
 			Excerpt:       textExcerpt(post.BodyText, 280),
-			ForumGroup:    forum.Group,
-			ForumKind:     forum.Kind,
+			ForumGroup:    forumGroup,
+			ForumKind:     forumKind,
 			ThreadType:    metadataString(post.Metadata, "thread_type"),
 			Resources:     make([]resourceView, 0, len(resources)),
 			ResourceTypes: []string{},
@@ -70,7 +102,7 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		}
 		item.SizeHint = sizeHintFromText(post.Title + " " + item.Excerpt)
 		item.SearchText = strings.Join([]string{
-			post.Title, post.Author, item.ForumName, item.ThreadType, item.Excerpt,
+			post.Title, post.Author, sourceName, item.ForumName, item.ThreadType, item.Excerpt,
 		}, " ")
 		typeSet := map[string]bool{}
 		var movieID string
@@ -109,10 +141,50 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item)
 	}
 
+	facets, err := s.App.Store.CollectionForumFacets(r.Context(), sourceIDs)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	forumViews := make([]map[string]any, 0, len(facets))
+	for _, facet := range facets {
+		sourceName := collectionSourceName(facet.SourceID)
+		group := sourceName
+		name := facet.Name
+		if facet.SourceID == sehuatang.SourceID {
+			if forum, ok := sehuatang.ForumByID(facet.ForumID); ok {
+				name = forum.Name
+				group = forum.Group
+			}
+		}
+		if name == "" {
+			name = facet.ForumID
+		}
+		forumViews = append(forumViews, map[string]any{
+			"source_id": facet.SourceID,
+			"forum_id":  facet.ForumID,
+			"name":      name,
+			"group":     group,
+			"posts":     facet.Posts,
+		})
+	}
+	pages := 1
+	if total > 0 {
+		pages = (total + pageSize - 1) / pageSize
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"source": sourceID,
-		"stats":  stats,
-		"items":  items,
+		"source":    sehuatang.SourceID,
+		"sources":   sources,
+		"stats":     stats,
+		"items":     items,
+		"page":      page,
+		"page_size": pageSize,
+		"pages":     pages,
+		"total":     total,
+		"facets": map[string]any{
+			"forums":         forumViews,
+			"resource_types": []string{"magnet", "ed2k", "torrent_file", "subtitle_file", "archive_file", "image_file", "external_link"},
+		},
 	})
 }
 
@@ -124,7 +196,7 @@ func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_image_url", "invalid image URL")
 		return
 	}
-	allowed, err := s.App.Store.SourceImageCaptured(r.Context(), sehuatang.SourceID, rawURL)
+	owner, allowed, err := s.App.Store.FindCollectionImage(r.Context(), collectionSourceIDs(), rawURL)
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -138,10 +210,12 @@ func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 		"User-Agent": collectionImageUserAgent,
 		"Accept":     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 	}
-	if strings.TrimSpace(settings.SehuatangBaseURL) != "" {
+	if owner.SourceID == sehuatang.SourceID && strings.TrimSpace(settings.SehuatangBaseURL) != "" {
 		headers["Referer"] = strings.TrimRight(settings.SehuatangBaseURL, "/") + "/"
+	} else if referer := urlOrigin(owner.PostURL); referer != "" {
+		headers["Referer"] = referer
 	}
-	if sameSiteHost(rawURL, settings.SehuatangBaseURL) {
+	if owner.SourceID == sehuatang.SourceID && sameSiteHost(rawURL, settings.SehuatangBaseURL) {
 		if strings.TrimSpace(settings.SehuatangCookie) != "" {
 			headers["Cookie"] = settings.SehuatangCookie
 		}
@@ -150,7 +224,7 @@ func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 		SourceID: "cover",
 		URL:      rawURL,
 		Headers:  headers,
-		Purpose:  "sehuatang_image",
+		Purpose:  "collection_image",
 		NoCache:  true,
 	})
 	if err != nil {
@@ -200,12 +274,61 @@ func sameSiteHost(rawURL, baseURL string) bool {
 	return strings.HasSuffix(targetHost, "."+baseHost)
 }
 
-func forumName(forumID string) string {
-	forumID = strings.TrimSpace(forumID)
-	if forumID == "" {
+func collectionSourceCatalog() ([]string, []map[string]string) {
+	ids := make([]string, 0, len(collectionSources))
+	views := make([]map[string]string, 0, len(collectionSources))
+	for _, source := range collectionSources {
+		ids = append(ids, source.ID)
+		views = append(views, map[string]string{"id": source.ID, "name": source.Name})
+	}
+	return ids, views
+}
+
+func collectionSourceIDs() []string {
+	ids, _ := collectionSourceCatalog()
+	return ids
+}
+
+func collectionSourceName(sourceID string) string {
+	for _, source := range collectionSources {
+		if source.ID == sourceID {
+			return source.Name
+		}
+	}
+	return sourceID
+}
+
+func collectionForumMetadata(post domain.ContentPost, sourceName string) (string, string, string) {
+	if post.SourceID == sehuatang.SourceID {
+		if forum, ok := sehuatang.ForumByID(post.ForumID); ok {
+			return forum.Name, forum.Group, forum.Kind
+		}
+	}
+	name := metadataString(post.Metadata, "forum_name")
+	forumType := metadataString(post.Metadata, "forum_type")
+	if name == "" {
+		name = forumType
+	}
+	if name == "" {
+		name = strings.TrimSpace(post.ForumID)
+	}
+	group := metadataString(post.Metadata, "forum_group")
+	if group == "" {
+		group = sourceName
+	}
+	kind := metadataString(post.Metadata, "forum_kind")
+	if kind == "" && post.SourceID != sehuatang.SourceID {
+		kind = "media"
+	}
+	return name, group, kind
+}
+
+func urlOrigin(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return ""
 	}
-	return sehuatang.ForumName(forumID)
+	return parsed.Scheme + "://" + parsed.Host + "/"
 }
 
 func textExcerpt(value string, limit int) string {

@@ -7,16 +7,18 @@ const ExchangeFormat = "mgb-light.resource-exchange/v1"
 // ExchangePost is a portable content post. BodyText is intentionally not on
 // ContentPost's JSON contract, so it is carried explicitly in exchange bundles.
 type ExchangePost struct {
-	ID            string   `json:"id,omitempty"`
-	SourceID      string   `json:"source_id"`
-	ExternalID    string   `json:"external_id"`
-	ForumID       string   `json:"forum_id,omitempty"`
-	Title         string   `json:"title"`
-	URL           string   `json:"url,omitempty"`
-	Author        string   `json:"author,omitempty"`
-	PublishedAt   string   `json:"published_at,omitempty"`
-	BodyText      string   `json:"body_text,omitempty"`
-	ParseWarnings []string `json:"parse_warnings,omitempty"`
+	ID            string         `json:"id,omitempty"`
+	SourceID      string         `json:"source_id"`
+	ExternalID    string         `json:"external_id"`
+	ForumID       string         `json:"forum_id,omitempty"`
+	Title         string         `json:"title"`
+	URL           string         `json:"url,omitempty"`
+	Author        string         `json:"author,omitempty"`
+	PublishedAt   string         `json:"published_at,omitempty"`
+	Images        []string       `json:"images,omitempty"`
+	BodyText      string         `json:"body_text,omitempty"`
+	ParseWarnings []string       `json:"parse_warnings,omitempty"`
+	Metadata      map[string]any `json:"metadata,omitempty"`
 }
 
 type ExchangeResource struct {

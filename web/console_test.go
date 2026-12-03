@@ -93,6 +93,7 @@ func TestConsoleSeparatesCollectionWorkspace(t *testing.T) {
 	for _, want := range []string{
 		`data-view="collect"`,
 		`id="view-collect"`,
+		`id="open-collect-import-drawer"`,
 		`id="collection-plan-list"`,
 		`id="collect-tasks"`,
 	} {
@@ -124,6 +125,60 @@ func TestConsoleSeparatesCollectionWorkspace(t *testing.T) {
 	} {
 		if !strings.Contains(string(script), want) {
 			t.Fatalf("console collection forum filtering is missing %q", want)
+		}
+	}
+}
+
+func TestConsoleUsesX1080LanguageAndSourceExports(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(page)
+	for _, want := range []string{
+		`导入 x1080`,
+		`id="export-sehuatang"`,
+		`id="export-x1080"`,
+		`导出 x1080`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("console x1080 language/export control is missing %q", want)
+		}
+	}
+	if strings.Contains(source, `MOMO`) {
+		t.Fatal("console still shows MOMO branding")
+	}
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`function exportSource(source, label)`,
+		`exportSource("sehuatang", "sehuatang")`,
+		`exportSource("agaghhh", "x1080")`,
+	} {
+		if !strings.Contains(string(script), want) {
+			t.Fatalf("console source export is missing %q", want)
+		}
+	}
+}
+
+func TestConsoleUsesServerCollectionPagination(t *testing.T) {
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(script)
+	for _, want := range []string{
+		`page_size: String(filters.pageSize)`,
+		`params.set("q", filters.query.trim())`,
+		`state.collection.total = Number(data?.total) || 0`,
+		`state.collection.facets = data?.facets ||`,
+		`Number(stats.image_posts || 0)`,
+		`requestToken !== filters.requestToken`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("console collection pagination is missing %q", want)
 		}
 	}
 }

@@ -88,6 +88,17 @@ func TestImportIdempotent(t *testing.T) {
 	if first.Stats.ResourcesCreated != 5 || first.Stats.ResourcesSkipped != 0 {
 		t.Fatalf("first resource stats=%#v", first.Stats)
 	}
+	post, err := st.ContentPostByExternalID(ctx, "agaghhh", "momo:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(post.Images) != 1 || post.Images[0] != "https://img.test/1.jpg" {
+		t.Fatalf("imported post images = %#v", post.Images)
+	}
+	if post.Metadata["forum_name"] != "FC2HD" || post.Metadata["forum_type"] != "FC2HD" ||
+		post.Metadata["forum_kind"] != "media" {
+		t.Fatalf("imported post metadata = %#v", post.Metadata)
+	}
 	second, err := Import(ctx, st, fixture, Options{FileName: "fixture.csv", BatchSize: 2})
 	if err != nil {
 		t.Fatal(err)

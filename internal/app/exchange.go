@@ -11,8 +11,8 @@ import (
 	"mgb-light/internal/store"
 )
 
-func (a *App) ExportExchange(ctx context.Context, movieID string, limit int, includePayload bool) (*domain.ExchangeBundle, error) {
-	return a.Store.ExportExchange(ctx, movieID, limit, includePayload)
+func (a *App) ExportExchange(ctx context.Context, movieID, sourceID string, limit int, includePayload bool) (*domain.ExchangeBundle, error) {
+	return a.Store.ExportExchange(ctx, movieID, sourceID, limit, includePayload)
 }
 
 func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle, options domain.ExchangeImportOptions) (*domain.ExchangeImportStats, error) {
@@ -70,7 +70,8 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 			ID: bundled.ID, SourceID: bundled.SourceID, ExternalID: bundled.ExternalID,
 			ForumID: bundled.ForumID, Title: bundled.Title, URL: bundled.URL,
 			Author: bundled.Author, PublishedAt: bundled.PublishedAt,
-			BodyText: bundled.BodyText, ParseWarnings: bundled.ParseWarnings,
+			Images: bundled.Images, BodyText: bundled.BodyText,
+			ParseWarnings: bundled.ParseWarnings, Metadata: bundled.Metadata,
 		}
 		if post.SourceID == "" || post.ExternalID == "" || post.Title == "" {
 			return nil, errors.New("exchange post requires source_id, external_id, and title")
@@ -86,6 +87,7 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 
 	rows := make([]domain.ImportRow, 0, options.BatchSize)
 	rowIndex := map[string]int{}
+	usedPosts := map[string]bool{}
 	flush := func() error {
 		if len(rows) == 0 || options.DryRun {
 			if options.DryRun {
@@ -140,6 +142,8 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 		post, ok := posts[resource.PostID]
 		if !ok {
 			post = syntheticExchangePost(resource)
+		} else {
+			usedPosts[post.SourceID+"\x00"+post.ExternalID] = true
 		}
 		key := post.SourceID + "\x00" + post.ExternalID + "\x00" + resource.MovieID
 		position, exists := rowIndex[key]
@@ -159,6 +163,27 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 		}
 		resource.PostID = ""
 		rows[position].Resources = append(rows[position].Resources, resource)
+		if len(rows) >= options.BatchSize {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	seenPosts := map[string]bool{}
+	for _, post := range posts {
+		key := post.SourceID + "\x00" + post.ExternalID
+		if usedPosts[key] || seenPosts[key] {
+			continue
+		}
+		seenPosts[key] = true
+		rows = append(rows, domain.ImportRow{
+			Post:      post,
+			Resources: []domain.Resource{},
+			RowNumber: len(rows) + 1,
+		})
 		if len(rows) >= options.BatchSize {
 			if err := flush(); err != nil {
 				return nil, err

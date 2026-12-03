@@ -8,7 +8,7 @@ AVBase/AVFan 提供，JavDB 只作为可选的补充发现与补全来源，默�
   -> AVBase/AVFan 四类榜单、搜索与详情补全
   -> JavDB 可选搜索和 fill-only 字段补全
   -> SeHuaTang 论坛采集、论坛订阅与新增资源检测
-  -> MOMO CSV 导入，兼容磁力、ED2K 和附件
+  -> x1080 CSV 导入，兼容磁力、ED2K 和附件
   -> 自动推送规则、qBittorrent / CloudDrive2 投递
   -> Emby 库同步、webhook、封面修复、未刮削统计
   -> 推荐、资源交换包、Telegram 控制与通知
@@ -71,7 +71,12 @@ The root page provides:
 - one-click link copy and qBittorrent or CloudDrive2 delivery;
 - delivery history, status refresh, task progress, and cancellation;
 - encrypted runtime settings for AVFan, SeHuaTang, qBittorrent, and CD2;
-- MOMO CSV upload/import history, including streaming analysis progress;
+- x1080 CSV upload/import with source, forum, image metadata, streaming
+  analysis progress, and idempotent reruns;
+- a unified resource pool for Sehuatang and imported x1080 posts, with
+  source filters and server-side pagination/search across the full library;
+- source-scoped exchange export for both Sehuatang and x1080, including
+  image-only posts, unmatched resources, images, and post metadata;
 - push-rule create/edit/delete, preview, apply, and audit history;
 - Emby coverage, webhook ingestion, library sync, and missing-metadata counts;
 - local recommendations driven by views, rankings, and actor/maker/series/tag
@@ -105,7 +110,7 @@ with cover, performers, maker, series, rating, and description.
   code/actor/maker/series/tag filters as other subscriptions.
 - **JavDB App API subscription**: kind `javdb_api_search`; requires the signing
   key plus `MGB_JAVDB_DISCOVERY=true`.
-- **MOMO import**: `import_jobs` / `import_items`, streaming two-pass parser,
+- **x1080 import**: `import_jobs` / `import_items`, streaming two-pass parser,
   global magnet/ED2K dedupe, batched transactions, idempotent reruns, dry-run
   reports, and optional post-import automatic push.
 - **Emby**: library scan, `POST /emby/webhook`, code extraction, item-to-movie
@@ -136,10 +141,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.2.9
+docker pull ghcr.io/allen0039/secar:0.3.0
 ```
 
-`0.2.9` is the current public test release. Pin an exact version in production;
+`0.3.0` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -195,8 +200,8 @@ mgbd proxy reset
 mgbd sync avfan --kind hot_24h
 mgbd sync sehuatang --once
 mgbd sync sehuatang --fixture-manifest testdata/sehuatang/manifest.json --once
-mgbd import momo --file x1080x_all.csv --dry-run --report report.json
-mgbd import momo --file x1080x_all.csv --batch-size 1000
+mgbd import x1080 --file x1080x_all.csv --dry-run --report report.json
+mgbd import x1080 --file x1080x_all.csv --batch-size 1000
 mgbd search --code EBWH-361 --dry-run
 mgbd javdb search --q EBWH-361 --limit 20
 mgbd javdb app-search --q EBWH-361 --limit 20
@@ -238,13 +243,21 @@ job or call a delivery target. ED2K is never submitted to qBittorrent.
 The management console selects one Sehuatang forum per crawl and reports list
 page and per-thread progress. Requests stay serialized at the source's 2-second
 minimum interval, so a one-page run can still take over a minute.
-Captured posts are shown in a dedicated result gallery on the same console
-page, with forum, post time, detected code, image count, resource types, total
-size and a detail view for every magnet, torrent or ED2K link.
+Captured posts are shown in the dedicated resource pool, with source, forum,
+post time, detected code, image count, resource types, total size and a detail
+view for every magnet, torrent or ED2K link. Imported x1080 posts use the
+same pool and retain their CSV images and forum metadata.
 
-`import momo` supports MOMO CSV exports with magnet and ED2K links. Dry-run mode
-streams the file twice, reports link/degraded statistics, and never needs a
-database. A real import is globally deduplicated and safe to rerun.
+`import x1080` supports x1080x CSV exports with magnet and ED2K links.
+Dry-run mode streams the file twice, reports link/degraded statistics, and never
+needs a database. A real import writes images and source/forum metadata,
+deduplicates links globally, and is safe to rerun; reruns backfill metadata on
+posts imported by older versions.
+
+The resource pool can export Sehuatang or x1080 as a ZIP exchange bundle. A
+source export includes every captured post, including image-only posts and
+resources that are not matched to a movie, so it can be imported on another
+instance without losing images or forum metadata.
 
 `subscribe create --kind sehuatang_sync` runs the configured forum list as a
 subscription. The first run is a baseline unless `--mode backfill` is used;
@@ -411,7 +424,9 @@ It assumes one `mgbd` process; there is no PostgreSQL leader election.
 
 Key API groups:
 
-- `/api/imports` and `/api/imports/upload` for MOMO CSV jobs;
+- `/api/imports` and `/api/imports/upload` for x1080 CSV jobs;
+- `/api/exchange/export?source=sehuatang|x1080&format=zip` for source-scoped
+  Sehuatang or x1080 export;
 - `/api/subscriptions`, `/api/subscription-runs` for ranking/search/forum
   subscriptions;
 - `/api/push-rules`, `/api/push-runs`, `/api/movies/{id}/push` for rule

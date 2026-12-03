@@ -1785,7 +1785,7 @@ func (s *Store) SeedSources(ctx context.Context) error {
 		{"javdb", "discovery", "JavDB", "https://javdb.com"},
 		{"javdbapi", "discovery", "JavDB App API", ""},
 		{"sehuatang", "content", "SeHuaTang", ""},
-		{"agaghhh", "content", "1080", ""},
+		{"agaghhh", "content", "x1080", ""},
 		{"emby", "library", "Emby", ""},
 		{"telegram", "notification", "Telegram", ""},
 		{"qbittorrent", "delivery", "qBittorrent", ""},

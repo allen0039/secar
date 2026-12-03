@@ -217,6 +217,7 @@
           <p class="page-copy">手动抓取与定时计划集中在这里，采集结果统一写入资源池。</p>
         </div>
         <div class="heading-actions">
+          <button id="open-collect-import-drawer" class="button subtle" type="button">导入 x1080</button>
           <button class="button subtle" type="button" data-view="settings">配置来源</button>
           <button class="button primary" type="button" data-view="pool">
             <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>查看资源池
@@ -294,10 +295,12 @@
           <p id="collect-results-meta" class="page-copy">正在读取已落库的帖子与资源…</p>
         </div>
         <div class="heading-actions">
+          <button id="export-sehuatang" class="button subtle" type="button">导出色花堂</button>
+          <button id="export-x1080" class="button subtle" type="button">导出 x1080</button>
           <button class="button subtle" type="button" data-view="collect">
             <svg class="icon" aria-hidden="true"><use href="#i-radar"/></svg>去采集
           </button>
-          <button id="open-import-drawer" class="button subtle" type="button">导入 CSV</button>
+          <button id="open-import-drawer" class="button subtle" type="button">导入 x1080</button>
         </div>
       </div>
       <div id="collect-results-stats" class="stat-strip loading-block">正在统计…</div>
@@ -306,6 +309,9 @@
           <span class="sr-only">搜索采集结果</span>
           <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
           <input id="collect-search" type="search" placeholder="搜索标题、番号、作者…">
+        </label>
+        <label><span class="sr-only">来源筛选</span>
+          <select id="collect-source-filter"><option value="">全部来源</option></select>
         </label>
         <label><span class="sr-only">板块筛选</span>
           <select id="collect-forum-filter"><option value="">全部板块</option></select>
@@ -699,7 +705,7 @@
 
   <aside id="import-drawer" class="side-drawer" aria-labelledby="import-drawer-title" hidden>
     <div class="drawer-head">
-      <div><p class="eyebrow">IMPORT</p><h2 id="import-drawer-title">导入 MOMO CSV</h2></div>
+      <div><p class="eyebrow">IMPORT</p><h2 id="import-drawer-title">导入 x1080 CSV</h2></div>
       <button class="icon-button drawer-close" type="button" data-close-drawer="import" aria-label="关闭">
         <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
       </button>
@@ -712,7 +718,7 @@
         <label class="check-inline"><input id="momo-dry-run" type="checkbox"> 仅分析，不写数据库</label>
         <button id="momo-upload" class="button primary full" type="submit">上传并导入</button>
       </form>
-      <p id="momo-upload-status" class="fine-print">支持 MOMO 导出的 131 MB CSV，磁力与 ED2K 会自动去重。</p>
+      <p id="momo-upload-status" class="fine-print">支持 x1080x 导出的 CSV，磁力与 ED2K 会自动去重并汇入资源池。</p>
       <h3 class="drawer-subtitle">近期导入记录</h3>
       <div id="import-list" class="compact-list loading-block">正在读取导入记录…</div>
     </div>

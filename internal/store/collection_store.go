@@ -4,28 +4,58 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"mgb-light/internal/domain"
 )
 
+type CollectionImageOwner struct {
+	SourceID string
+	PostURL  string
+}
+
+type CollectionPostQuery struct {
+	SourceIDs    []string
+	SourceID     string
+	ForumID      string
+	Search       string
+	ResourceType string
+	Status       string
+	Sort         string
+	Page         int
+	PageSize     int
+}
+
+type CollectionForumFacet struct {
+	SourceID string
+	ForumID  string
+	Name     string
+	Posts    int
+}
+
 func (s *Store) RecentContentPosts(ctx context.Context, sourceID string, limit int) ([]domain.ContentPost, error) {
-	sourceID = strings.TrimSpace(sourceID)
-	if sourceID == "" {
+	return s.RecentContentPostsForSources(ctx, []string{sourceID}, limit)
+}
+
+func (s *Store) RecentContentPostsForSources(ctx context.Context, sourceIDs []string, limit int) ([]domain.ContentPost, error) {
+	filter, args := collectionSourceFilter(sourceIDs)
+	if filter == "" {
 		return []domain.ContentPost{}, nil
 	}
 	if limit <= 0 || limit > 500 {
 		limit = 30
 	}
+	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, source_id, external_id, coalesce(forum_id,''), title, url,
 			coalesce(author,''), coalesce(published_at,''), coalesce(body_text,''),
 			content_hash, coalesce(parse_warnings_json,'[]'::jsonb)::text,
 			coalesce(metadata_json,'{}'::jsonb)::text, fetched_at
 		FROM content_posts
-		WHERE source_id = $1
+		WHERE source_id IN (`+filter+`)
 		ORDER BY fetched_at DESC, id
-		LIMIT $2`, sourceID, limit)
+		LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +80,169 @@ func (s *Store) RecentContentPosts(ctx context.Context, sourceID string, limit i
 		posts = append(posts, post)
 	}
 	return posts, rows.Err()
+}
+
+func (s *Store) CollectionPosts(ctx context.Context, query CollectionPostQuery) ([]domain.ContentPost, int, error) {
+	filter, args := collectionSourceFilter(query.SourceIDs)
+	if filter == "" {
+		return []domain.ContentPost{}, 0, nil
+	}
+	where := []string{"p.source_id IN (" + filter + ")"}
+	add := func(value any) string {
+		args = append(args, value)
+		return "$" + strconv.Itoa(len(args))
+	}
+	if value := strings.TrimSpace(query.SourceID); value != "" {
+		where = append(where, "p.source_id = "+add(value))
+	}
+	if value := strings.TrimSpace(query.ForumID); value != "" {
+		where = append(where, "p.forum_id = "+add(value))
+	}
+	resourceType := strings.TrimSpace(query.ResourceType)
+	status := strings.TrimSpace(query.Status)
+	switch resourceType {
+	case "none":
+		where = append(where, "NOT "+collectionResourceExists(""))
+	case "image":
+		where = append(where, collectionPostHasImages())
+	case "":
+	default:
+		where = append(where, collectionResourceExists(" AND r.asset_type = "+add(resourceType)))
+	}
+	switch status {
+	case "resources":
+		where = append(where, collectionResourceExists(""))
+	case "no-resources":
+		where = append(where, "NOT "+collectionResourceExists(""))
+	case "image":
+		where = append(where, collectionPostHasImages())
+	case "external":
+		where = append(where, collectionResourceExists(" AND r.asset_type = 'external_link'"))
+		where = append(where, "NOT "+collectionResourceExists(" AND r.asset_type <> 'external_link'"))
+	case "matched":
+		where = append(where, collectionMovieComplete())
+	case "incomplete":
+		where = append(where, "("+collectionMovieExists()+")")
+		where = append(where, "NOT "+collectionMovieComplete())
+	case "unmatched":
+		where = append(where, "NOT "+collectionMovieExists())
+	}
+	orderBy := collectionPostOrder(query.Sort)
+	pageSize := query.PageSize
+	if pageSize <= 0 || pageSize > 100 {
+		pageSize = 24
+	}
+	page := query.Page
+	if page <= 0 {
+		page = 1
+	}
+	whereSQL := strings.Join(where, " AND ")
+	fromSQL := "content_posts p"
+	querySQL := "SELECT p.id FROM content_posts p WHERE " + whereSQL
+	var prefix string
+	if value := strings.TrimSpace(query.Search); value != "" {
+		placeholder := add("%" + strings.ToLower(escapeLike(value)) + "%")
+		textMatch := `lower(
+			coalesce(p.title,'') || ' ' ||
+			coalesce(p.author,'') || ' ' ||
+			coalesce(p.body_text,'') || ' ' ||
+			coalesce(p.metadata_json->>'forum_name','') || ' ' ||
+			coalesce(p.metadata_json->>'forum_type','') || ' ' ||
+			coalesce(p.metadata_json->>'thread_type','') || ' ' ||
+			CASE p.source_id
+					WHEN 'agaghhh' THEN 'x1080'
+				WHEN 'sehuatang' THEN '色花堂'
+				ELSE p.source_id
+			END
+		) LIKE ` + placeholder + ` ESCAPE '\'`
+		codeMatch := `p.id IN (
+			SELECT r.post_id FROM resources r
+			WHERE r.movie_id IN (
+				SELECT m.id FROM movies m
+				WHERE lower(coalesce(m.normalized_code,'')) LIKE ` + placeholder + ` ESCAPE '\'
+			)
+			UNION
+			SELECT rp.post_id FROM resource_posts rp
+			JOIN resources r ON r.id = rp.resource_id
+			WHERE r.movie_id IN (
+				SELECT m.id FROM movies m
+				WHERE lower(coalesce(m.normalized_code,'')) LIKE ` + placeholder + ` ESCAPE '\'
+			)
+		)`
+		prefix = `WITH candidates AS (
+			` + querySQL + ` AND (` + textMatch + `)
+			UNION
+			` + querySQL + ` AND ` + codeMatch + `
+		) `
+		fromSQL = "candidates c JOIN content_posts p ON p.id = c.id"
+		whereSQL = "TRUE"
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx,
+		prefix+`SELECT count(*) FROM `+fromSQL+` WHERE `+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	args = append(args, pageSize, (page-1)*pageSize)
+	rows, err := s.db.QueryContext(ctx, prefix+`
+		SELECT p.id, p.source_id, p.external_id, coalesce(p.forum_id,''), p.title, p.url,
+			coalesce(p.author,''), coalesce(p.published_at,''), coalesce(p.body_text,''),
+			p.content_hash, coalesce(p.parse_warnings_json,'[]'::jsonb)::text,
+			coalesce(p.metadata_json,'{}'::jsonb)::text, p.fetched_at
+		FROM `+fromSQL+`
+		WHERE `+whereSQL+`
+		ORDER BY `+orderBy+`
+		LIMIT $`+strconv.Itoa(len(args)-1)+` OFFSET $`+strconv.Itoa(len(args)), args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	posts := []domain.ContentPost{}
+	for rows.Next() {
+		var post domain.ContentPost
+		var forumID, author, published, body, warningsJSON, metadataJSON string
+		if err := rows.Scan(
+			&post.ID, &post.SourceID, &post.ExternalID, &forumID, &post.Title, &post.URL,
+			&author, &published, &body, &post.ContentHash, &warningsJSON, &metadataJSON, &post.FetchedAt,
+		); err != nil {
+			return nil, 0, err
+		}
+		post.ForumID = forumID
+		post.Author = author
+		post.PublishedAt = published
+		post.BodyText = body
+		_ = json.Unmarshal([]byte(warningsJSON), &post.ParseWarnings)
+		decodeContentPostMetadata(metadataJSON, &post)
+		posts = append(posts, post)
+	}
+	return posts, total, rows.Err()
+}
+
+func (s *Store) CollectionForumFacets(ctx context.Context, sourceIDs []string) ([]CollectionForumFacet, error) {
+	filter, args := collectionSourceFilter(sourceIDs)
+	if filter == "" {
+		return []CollectionForumFacet{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT source_id, coalesce(forum_id,''),
+			coalesce(nullif(metadata_json->>'forum_name',''), nullif(metadata_json->>'forum_type',''), ''),
+			count(*)
+		FROM content_posts
+		WHERE source_id IN (`+filter+`) AND coalesce(forum_id,'') <> ''
+		GROUP BY source_id, forum_id, 3
+		ORDER BY count(*) DESC, source_id, forum_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	facets := []CollectionForumFacet{}
+	for rows.Next() {
+		var facet CollectionForumFacet
+		if err := rows.Scan(&facet.SourceID, &facet.ForumID, &facet.Name, &facet.Posts); err != nil {
+			return nil, err
+		}
+		facets = append(facets, facet)
+	}
+	return facets, rows.Err()
 }
 
 func (s *Store) ResourcesForPost(ctx context.Context, postID string) ([]domain.Resource, error) {
@@ -82,17 +275,28 @@ func (s *Store) ResourcesForPost(ctx context.Context, postID string) ([]domain.R
 }
 
 func (s *Store) CollectionStats(ctx context.Context, sourceID string) (domain.CollectionStats, error) {
+	return s.CollectionStatsForSources(ctx, []string{sourceID})
+}
+
+func (s *Store) CollectionStatsForSources(ctx context.Context, sourceIDs []string) (domain.CollectionStats, error) {
 	var stats domain.CollectionStats
 	var lastCaptured sql.NullTime
+	filter, args := collectionSourceFilter(sourceIDs)
+	if filter == "" {
+		return stats, nil
+	}
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
-			(SELECT count(*) FROM content_posts WHERE source_id = $1),
-			(SELECT count(*) FROM resources WHERE source_id = $1),
+			(SELECT count(*) FROM content_posts WHERE source_id IN (`+filter+`)),
+			(SELECT count(*) FROM resources WHERE source_id IN (`+filter+`)),
 			(SELECT count(DISTINCT movie_id) FROM resources
-				WHERE source_id = $1 AND movie_id IS NOT NULL),
-			(SELECT max(fetched_at) FROM content_posts WHERE source_id = $1)
-	`, strings.TrimSpace(sourceID)).Scan(
-		&stats.Posts, &stats.Resources, &stats.Movies, &lastCaptured,
+				WHERE source_id IN (`+filter+`) AND movie_id IS NOT NULL),
+			(SELECT count(*) FROM content_posts
+				WHERE source_id IN (`+filter+`) AND jsonb_typeof(metadata_json->'images') = 'array'
+					AND jsonb_array_length(metadata_json->'images') > 0),
+			(SELECT max(fetched_at) FROM content_posts WHERE source_id IN (`+filter+`))
+	`, args...).Scan(
+		&stats.Posts, &stats.Resources, &stats.Movies, &stats.ImagePosts, &lastCaptured,
 	)
 	if err != nil {
 		return stats, err
@@ -102,6 +306,34 @@ func (s *Store) CollectionStats(ctx context.Context, sourceID string) (domain.Co
 		stats.LastCapturedAt = &value
 	}
 	return stats, nil
+}
+
+func (s *Store) FindCollectionImage(ctx context.Context, sourceIDs []string, imageURL string) (CollectionImageOwner, bool, error) {
+	imageURL = strings.TrimSpace(imageURL)
+	filter, args := collectionSourceFilter(sourceIDs)
+	if filter == "" || imageURL == "" {
+		return CollectionImageOwner{}, false, nil
+	}
+	encoded, err := json.Marshal([]string{imageURL})
+	if err != nil {
+		return CollectionImageOwner{}, false, err
+	}
+	args = append(args, string(encoded))
+	var owner CollectionImageOwner
+	err = s.db.QueryRowContext(ctx, `
+		SELECT source_id, coalesce(url, '')
+		FROM content_posts
+		WHERE source_id IN (`+filter+`)
+			AND metadata_json->'images' @> $`+strconv.Itoa(len(args))+`::jsonb
+		ORDER BY fetched_at DESC, id
+		LIMIT 1`, args...).Scan(&owner.SourceID, &owner.PostURL)
+	if err == sql.ErrNoRows {
+		return CollectionImageOwner{}, false, nil
+	}
+	if err != nil {
+		return CollectionImageOwner{}, false, err
+	}
+	return owner, true, nil
 }
 
 func (s *Store) SourceImageCaptured(ctx context.Context, sourceID, imageURL string) (bool, error) {
@@ -121,4 +353,102 @@ func (s *Store) SourceImageCaptured(ctx context.Context, sourceID, imageURL stri
 			WHERE source_id = $1 AND metadata_json->'images' @> $2::jsonb
 		)`, sourceID, string(filter)).Scan(&exists)
 	return exists, err
+}
+
+func collectionSourceFilter(sourceIDs []string) (string, []any) {
+	seen := make(map[string]bool, len(sourceIDs))
+	args := make([]any, 0, len(sourceIDs))
+	placeholders := make([]string, 0, len(sourceIDs))
+	for _, sourceID := range sourceIDs {
+		sourceID = strings.TrimSpace(sourceID)
+		if sourceID == "" || seen[sourceID] {
+			continue
+		}
+		seen[sourceID] = true
+		args = append(args, sourceID)
+		placeholders = append(placeholders, "$"+strconv.Itoa(len(args)))
+	}
+	return strings.Join(placeholders, ","), args
+}
+
+func collectionResourceExists(extra string) string {
+	return `(
+		EXISTS (
+			SELECT 1 FROM resources r
+			WHERE r.post_id = p.id` + extra + `
+		) OR EXISTS (
+			SELECT 1 FROM resource_posts rp
+			JOIN resources r ON r.id = rp.resource_id
+			WHERE rp.post_id = p.id` + extra + `
+		)
+	)`
+}
+
+func collectionPostHasImages() string {
+	return `(jsonb_typeof(p.metadata_json->'images') = 'array'
+		AND jsonb_array_length(p.metadata_json->'images') > 0)`
+}
+
+func collectionMovieExists() string {
+	return `(
+		EXISTS (
+			SELECT 1 FROM resources r
+			WHERE r.post_id = p.id AND r.movie_id IS NOT NULL
+		) OR EXISTS (
+			SELECT 1 FROM resource_posts rp
+			JOIN resources r ON r.id = rp.resource_id
+			WHERE rp.post_id = p.id AND r.movie_id IS NOT NULL
+		)
+	)`
+}
+
+func collectionMovieComplete() string {
+	return `(
+		EXISTS (
+			SELECT 1 FROM resources r
+			JOIN movies m ON m.id = r.movie_id
+			WHERE r.post_id = p.id
+				AND btrim(coalesce(m.cover_url,'')) <> ''
+				AND btrim(coalesce(m.description,'')) <> ''
+				AND jsonb_typeof(m.metadata_json->'performers') = 'array'
+				AND jsonb_array_length(m.metadata_json->'performers') > 0
+		) OR EXISTS (
+			SELECT 1 FROM resource_posts rp
+			JOIN resources r ON r.id = rp.resource_id
+			JOIN movies m ON m.id = r.movie_id
+			WHERE rp.post_id = p.id
+				AND btrim(coalesce(m.cover_url,'')) <> ''
+				AND btrim(coalesce(m.description,'')) <> ''
+				AND jsonb_typeof(m.metadata_json->'performers') = 'array'
+				AND jsonb_array_length(m.metadata_json->'performers') > 0
+		)
+	)`
+}
+
+func collectionPostOrder(sort string) string {
+	switch strings.TrimSpace(sort) {
+	case "published":
+		return "nullif(btrim(p.published_at),'') DESC NULLS LAST, p.id"
+	case "resources":
+		return `(
+			(SELECT count(*) FROM resources r WHERE r.post_id = p.id) +
+			(SELECT count(*) FROM resource_posts rp
+				JOIN resources r ON r.id = rp.resource_id
+				WHERE rp.post_id = p.id AND r.post_id IS DISTINCT FROM p.id)
+		) DESC, p.fetched_at DESC, p.id`
+	case "images":
+		return `CASE WHEN jsonb_typeof(p.metadata_json->'images') = 'array'
+			THEN jsonb_array_length(p.metadata_json->'images') ELSE 0 END DESC,
+			p.fetched_at DESC, p.id`
+	case "title":
+		return "lower(p.title), p.id"
+	default:
+		return "p.fetched_at DESC, p.id"
+	}
+}
+
+func escapeLike(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, `%`, `\%`)
+	return strings.ReplaceAll(value, `_`, `\_`)
 }

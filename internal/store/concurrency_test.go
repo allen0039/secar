@@ -51,7 +51,7 @@ func TestStoreQueriesDoNotDeadlock(t *testing.T) {
 				_, err := st.Rankings(runCtx, "avfan", "deadlock_24h", 20)
 				errs <- err
 			case 1:
-				_, err := st.ExportExchange(runCtx, movie.ID, 100, false)
+				_, err := st.ExportExchange(runCtx, movie.ID, "", 100, false)
 				errs <- err
 			default:
 				_, err := st.RecommendationSignals(runCtx, 365, 100)

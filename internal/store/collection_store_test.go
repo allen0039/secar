@@ -32,6 +32,25 @@ func TestRecentContentPostsResourcesAndCollectionStats(t *testing.T) {
 	if err := st.SaveContentBundle(ctx, &post, []domain.Resource{resource}); err != nil {
 		t.Fatal(err)
 	}
+	importedPost := domain.ContentPost{
+		SourceID: "agaghhh", ExternalID: "momo:1080-post", ForumID: "5206",
+		Title: "1080 imported fixture", URL: "https://1080xin.invalid/resources/imported",
+		Images: []string{"https://images.invalid/imported.jpg"},
+		Metadata: map[string]any{
+			"forum_name": "有码HD",
+			"forum_type": "有码HD",
+			"forum_kind": "media",
+		},
+	}
+	importedResource := domain.Resource{
+		SourceID: "agaghhh", MovieID: movie.ID, AssetType: "magnet",
+		URI:      "magnet:?xt=urn:btih:ffffffffffffffffffffffffffffffffffffffff",
+		Infohash: "ffffffffffffffffffffffffffffffffffffffff",
+		Name:     "COL-001 imported", SizeBytes: 4096,
+	}
+	if err := st.SaveContentBundle(ctx, &importedPost, []domain.Resource{importedResource}); err != nil {
+		t.Fatal(err)
+	}
 
 	posts, err := st.RecentContentPosts(ctx, "sehuatang", 10)
 	if err != nil {
@@ -73,7 +92,72 @@ func TestRecentContentPostsResourcesAndCollectionStats(t *testing.T) {
 	if stats.Posts != 1 || stats.Resources != 1 || stats.Movies != 1 {
 		t.Fatalf("collection stats = %#v", stats)
 	}
+	if stats.ImagePosts != 1 {
+		t.Fatalf("collection image posts = %#v", stats)
+	}
 	if stats.LastCapturedAt == nil {
 		t.Fatal("collection stats did not expose the latest capture time")
+	}
+
+	posts, err = st.RecentContentPostsForSources(ctx, []string{"sehuatang", "agaghhh"}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 2 {
+		t.Fatalf("multi-source recent posts = %#v", posts)
+	}
+	stats, err = st.CollectionStatsForSources(ctx, []string{"sehuatang", "agaghhh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Posts != 2 || stats.Resources != 2 || stats.Movies != 1 {
+		t.Fatalf("multi-source collection stats = %#v", stats)
+	}
+	if stats.ImagePosts != 2 {
+		t.Fatalf("multi-source image posts = %#v", stats)
+	}
+	page, total, err := st.CollectionPosts(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang", "agaghhh"}, Page: 1, PageSize: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(page) != 1 {
+		t.Fatalf("collection page total=%d posts=%#v", total, page)
+	}
+	page, total, err = st.CollectionPosts(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang", "agaghhh"}, SourceID: "agaghhh",
+		ForumID: "5206", Search: "imported", ResourceType: "magnet", Status: "incomplete",
+		Page: 1, PageSize: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(page) != 1 || page[0].ID != importedPost.ID {
+		t.Fatalf("filtered collection total=%d posts=%#v", total, page)
+	}
+	page, total, err = st.CollectionPosts(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang", "agaghhh"}, ResourceType: "none", Page: 1, PageSize: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 0 || len(page) != 0 {
+		t.Fatalf("resource-less collection total=%d posts=%#v", total, page)
+	}
+	facets, err := st.CollectionForumFacets(ctx, []string{"sehuatang", "agaghhh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facets) != 2 {
+		t.Fatalf("collection forum facets = %#v", facets)
+	}
+	owner, allowed, err := st.FindCollectionImage(ctx, []string{"sehuatang", "agaghhh"},
+		importedPost.Images[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allowed || owner.SourceID != "agaghhh" || owner.PostURL != importedPost.URL {
+		t.Fatalf("imported image owner = %#v allowed=%v", owner, allowed)
 	}
 }

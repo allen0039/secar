@@ -88,10 +88,10 @@ func run(args []string) int {
 	case "search":
 		return commandSearch(ctx, cfg, logger, rest[1:])
 	case "import":
-		if len(rest) >= 2 && rest[1] == "momo" {
+		if len(rest) >= 2 && (rest[1] == "x1080" || rest[1] == "momo") {
 			return commandImportMomo(ctx, cfg, logger, rest[2:])
 		}
-		fmt.Fprintln(os.Stderr, "usage: mgbd import momo --file export.csv [--dry-run] [--report report.json]")
+		fmt.Fprintln(os.Stderr, "usage: mgbd import x1080 --file export.csv [--dry-run] [--report report.json]")
 		return 2
 	case "exchange":
 		return commandExchange(ctx, cfg, logger, rest[1:])
@@ -573,6 +573,7 @@ func commandExchange(ctx context.Context, cfg config.Config, logger *slog.Logger
 		flags.SetOutput(os.Stderr)
 		out := flags.String("out", "mgb-exchange.json", "output JSON path")
 		movieID := flags.String("movie", "", "movie id or code")
+		sourceID := flags.String("source", "", "source id (sehuatang or x1080/agaghhh)")
 		limit := flags.Int("limit", 5000, "maximum resources")
 		includePayload := flags.Bool("include-payload", false, "include encrypted torrent payloads as base64")
 		if err := flags.Parse(args[1:]); err != nil {
@@ -590,7 +591,7 @@ func commandExchange(ctx context.Context, cfg config.Config, logger *slog.Logger
 			}
 			identifier = movie.ID
 		}
-		bundle, err := application.ExportExchange(ctx, identifier, *limit, *includePayload)
+		bundle, err := application.ExportExchange(ctx, identifier, strings.TrimSpace(*sourceID), *limit, *includePayload)
 		if err != nil {
 			printSafeCommandError("exchange export failed", err)
 			return 1
@@ -1116,9 +1117,9 @@ func commandSyncSehuatang(ctx context.Context, cfg config.Config, logger *slog.L
 }
 
 func commandImportMomo(ctx context.Context, cfg config.Config, logger *slog.Logger, args []string) int {
-	importFlags := flag.NewFlagSet("import momo", flag.ContinueOnError)
+	importFlags := flag.NewFlagSet("import x1080", flag.ContinueOnError)
 	importFlags.SetOutput(os.Stderr)
-	filePath := importFlags.String("file", "", "MOMO CSV export")
+	filePath := importFlags.String("file", "", "x1080 CSV export")
 	dryRun := importFlags.Bool("dry-run", false, "analyze and report without writing")
 	reportPath := importFlags.String("report", "", "write the JSON report to this path")
 	batchSize := importFlags.Int("batch-size", 1000, "rows per database transaction")
@@ -1126,7 +1127,7 @@ func commandImportMomo(ctx context.Context, cfg config.Config, logger *slog.Logg
 		return 2
 	}
 	if strings.TrimSpace(*filePath) == "" {
-		fmt.Fprintln(os.Stderr, "import momo requires --file")
+		fmt.Fprintln(os.Stderr, "import x1080 requires --file")
 		return 2
 	}
 	open := func() (io.ReadCloser, error) {
@@ -1156,7 +1157,7 @@ func commandImportMomo(ctx context.Context, cfg config.Config, logger *slog.Logg
 				return
 			}
 			lastProgress = stats.RowsTotal
-			logger.Info("MOMO import progress",
+			logger.Info("x1080 CSV import progress",
 				"rows", stats.RowsTotal,
 				"rows_analyzed", stats.RowsAnalyzed,
 				"movies_created", stats.MoviesCreated,
@@ -1170,7 +1171,7 @@ func commandImportMomo(ctx context.Context, cfg config.Config, logger *slog.Logg
 	}
 	if application != nil {
 		application.Notify(ctx, fmt.Sprintf(
-			"MOMO 导入完成：行 %d，资源新增 %d，跳过 %d，影片新增 %d。",
+			"x1080 导入完成：行 %d，资源新增 %d，跳过 %d，影片新增 %d。",
 			result.Stats.RowsTotal, result.Stats.ResourcesCreated,
 			result.Stats.ResourcesSkipped, result.Stats.MoviesCreated))
 	}

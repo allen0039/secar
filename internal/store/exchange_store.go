@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"mgb-light/internal/domain"
@@ -13,17 +14,39 @@ import (
 // ExportExchange returns a bounded, portable snapshot. It is intentionally not
 // wired into list endpoints because it contains decrypted resource URIs and can
 // contain torrent payloads when includePayload is true.
-func (s *Store) ExportExchange(ctx context.Context, movieID string, limit int, includePayload bool) (*domain.ExchangeBundle, error) {
-	if limit <= 0 || limit > 50000 {
+func (s *Store) ExportExchange(ctx context.Context, movieID, sourceID string, limit int, includePayload bool) (*domain.ExchangeBundle, error) {
+	if limit <= 0 {
 		limit = 5000
 	}
-	movieID = strings.TrimSpace(movieID)
-	args := []any{limit}
-	where := `WHERE r.movie_id IS NOT NULL`
-	if movieID != "" {
-		where += ` AND r.movie_id = $2`
-		args = append(args, movieID)
+	maxLimit := 50000
+	if strings.TrimSpace(sourceID) != "" {
+		maxLimit = 500000
 	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	movieID = strings.TrimSpace(movieID)
+	sourceID = strings.TrimSpace(sourceID)
+	if strings.EqualFold(sourceID, "x1080") {
+		sourceID = "agaghhh"
+	}
+	args := []any{}
+	add := func(value any) string {
+		args = append(args, value)
+		return "$" + strconv.Itoa(len(args))
+	}
+	where := []string{}
+	if movieID != "" {
+		where = append(where, "r.movie_id = "+add(movieID))
+	}
+	if sourceID != "" {
+		source := add(sourceID)
+		where = append(where, "(r.source_id = "+source+" OR p.source_id = "+source+")")
+	} else if movieID == "" {
+		where = append(where, "r.movie_id IS NOT NULL")
+	}
+	args = append(args, limit)
+	whereSQL := "WHERE " + strings.Join(where, " AND ")
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT r.id, r.source_id, coalesce(r.post_id,''), coalesce(r.movie_id,''), r.asset_type,
 			r.uri_hash, coalesce(r.infohash,''), coalesce(r.ed2k_hash,''), coalesce(r.torrent_sha1,''),
@@ -32,8 +55,8 @@ func (s *Store) ExportExchange(ctx context.Context, movieID string, limit int, i
 			coalesce(r.metadata_json,'{}'::jsonb)::text, r.created_at,
 			coalesce(p.body_text,'')
 		FROM resources r LEFT JOIN content_posts p ON p.id = r.post_id
-		`+where+`
-		ORDER BY r.created_at DESC, r.id LIMIT $1`, args...)
+		`+whereSQL+`
+		ORDER BY r.created_at DESC, r.id LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -43,6 +66,20 @@ func (s *Store) ExportExchange(ctx context.Context, movieID string, limit int, i
 		Movies:     []domain.Movie{},
 		Posts:      []domain.ExchangePost{},
 		Resources:  []domain.ExchangeResource{},
+	}
+	movieIDs := map[string]bool{}
+	postIDs := map[string]bool{}
+	// A source export includes image-only posts that have no resource rows.
+	if sourceID != "" {
+		posts, postErr := s.contentPostsBySource(ctx, sourceID, 200000)
+		if postErr != nil {
+			rows.Close()
+			return nil, postErr
+		}
+		for _, post := range posts {
+			postIDs[post.ID] = true
+			bundle.Posts = append(bundle.Posts, exchangePost(post))
+		}
 	}
 	// Read the whole resource list first, then close the cursor before the
 	// per-resource ResourceURI/LoadResourcePayload lookups. Interleaving them
@@ -61,8 +98,6 @@ func (s *Store) ExportExchange(ctx context.Context, movieID string, limit int, i
 		return nil, err
 	}
 	rows.Close()
-	movieIDs := map[string]bool{}
-	postIDs := map[string]bool{}
 	for _, resource := range resources {
 		uri, err := s.ResourceURI(ctx, resource.ID)
 		if err != nil {
@@ -136,7 +171,43 @@ func exchangePost(post domain.ContentPost) domain.ExchangePost {
 	return domain.ExchangePost{
 		ID: post.ID, SourceID: post.SourceID, ExternalID: post.ExternalID,
 		ForumID: post.ForumID, Title: post.Title, URL: post.URL, Author: post.Author,
-		PublishedAt: post.PublishedAt, BodyText: post.BodyText,
-		ParseWarnings: post.ParseWarnings,
+		PublishedAt: post.PublishedAt, Images: post.Images, BodyText: post.BodyText,
+		ParseWarnings: post.ParseWarnings, Metadata: post.Metadata,
 	}
+}
+
+func (s *Store) contentPostsBySource(ctx context.Context, sourceID string, limit int) ([]domain.ContentPost, error) {
+	if limit <= 0 || limit > 200000 {
+		limit = 200000
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, source_id, external_id, coalesce(forum_id,''), title, url,
+			coalesce(author,''), coalesce(published_at,''), coalesce(body_text,''),
+			content_hash, coalesce(parse_warnings_json,'[]'::jsonb)::text,
+			coalesce(metadata_json,'{}'::jsonb)::text, fetched_at
+		FROM content_posts WHERE source_id = $1
+		ORDER BY fetched_at DESC, id LIMIT $2`, sourceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	posts := []domain.ContentPost{}
+	for rows.Next() {
+		var post domain.ContentPost
+		var forumID, author, published, body, warningsJSON, metadataJSON string
+		if err := rows.Scan(
+			&post.ID, &post.SourceID, &post.ExternalID, &forumID, &post.Title, &post.URL,
+			&author, &published, &body, &post.ContentHash, &warningsJSON, &metadataJSON, &post.FetchedAt,
+		); err != nil {
+			return nil, err
+		}
+		post.ForumID = forumID
+		post.Author = author
+		post.PublishedAt = published
+		post.BodyText = body
+		_ = json.Unmarshal([]byte(warningsJSON), &post.ParseWarnings)
+		decodeContentPostMetadata(metadataJSON, &post)
+		posts = append(posts, post)
+	}
+	return posts, rows.Err()
 }
