@@ -4,6 +4,7 @@ package exchange
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
@@ -43,19 +44,86 @@ type Archive struct {
 }
 
 func Decode(reader io.Reader) (*domain.ExchangeBundle, error) {
-	decoder := json.NewDecoder(io.LimitReader(reader, MaxBundleBytes+1))
+	limited := &io.LimitedReader{R: reader, N: MaxBundleBytes + 1}
+	decoder := json.NewDecoder(limited)
 	decoder.DisallowUnknownFields()
-	var bundle domain.ExchangeBundle
-	if err := decoder.Decode(&bundle); err != nil {
+	bundle, err := decodeBundle(decoder)
+	if err != nil {
 		return nil, fmt.Errorf("decode exchange bundle: %w", err)
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+	if _, err := decoder.Token(); err != io.EOF {
+		if err != nil {
+			return nil, fmt.Errorf("exchange bundle must contain one JSON object: %w", err)
+		}
 		return nil, errors.New("exchange bundle must contain one JSON object")
 	}
-	if err := Validate(&bundle); err != nil {
+	if limited.N == 0 {
+		return nil, errors.New("exchange bundle exceeds byte limit")
+	}
+	if err := Validate(bundle); err != nil {
 		return nil, err
 	}
-	return &bundle, nil
+	return bundle, nil
+}
+
+func decodeBundle(decoder *json.Decoder) (*domain.ExchangeBundle, error) {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if token != json.Delim('{') {
+		return nil, errors.New("expected a JSON object")
+	}
+	var bundle domain.ExchangeBundle
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		field := token.(string)
+		switch {
+		case strings.EqualFold(field, "format"):
+			err = decoder.Decode(&bundle.Format)
+		case strings.EqualFold(field, "exported_at"):
+			err = decoder.Decode(&bundle.ExportedAt)
+		case strings.EqualFold(field, "movies"):
+			bundle.Movies, err = decodeBundleItems[domain.Movie](decoder, MaxBundleMovies)
+		case strings.EqualFold(field, "posts"):
+			bundle.Posts, err = decodeBundleItems[domain.ExchangePost](decoder, MaxBundlePosts)
+		case strings.EqualFold(field, "resources"):
+			bundle.Resources, err = decodeBundleItems[domain.ExchangeResource](decoder, MaxBundleResources)
+		default:
+			return nil, fmt.Errorf("unknown field %q", field)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	_, err = decoder.Token()
+	return &bundle, err
+}
+
+func decodeBundleItems[Item any](decoder *json.Decoder, limit int) ([]Item, error) {
+	token, err := decoder.Token()
+	if err != nil || token == nil {
+		return nil, err
+	}
+	if token != json.Delim('[') {
+		return nil, errors.New("expected a JSON array")
+	}
+	items := []Item{}
+	for decoder.More() {
+		if len(items) == limit {
+			return nil, errors.New("exchange bundle exceeds item limits")
+		}
+		var item Item
+		if err := decoder.Decode(&item); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	_, err = decoder.Token()
+	return items, err
 }
 
 func Encode(writer io.Writer, bundle *domain.ExchangeBundle) error {
@@ -71,9 +139,58 @@ func Encode(writer io.Writer, bundle *domain.ExchangeBundle) error {
 	if err := Validate(bundle); err != nil {
 		return err
 	}
-	encoder := json.NewEncoder(writer)
+	buffer := bufio.NewWriter(writer)
+	encoder := json.NewEncoder(buffer)
 	encoder.SetEscapeHTML(false)
-	return encoder.Encode(bundle)
+	if _, err := buffer.WriteString(`{"format":`); err != nil {
+		return err
+	}
+	if err := encoder.Encode(bundle.Format); err != nil {
+		return err
+	}
+	if _, err := buffer.WriteString(`,"exported_at":`); err != nil {
+		return err
+	}
+	if err := encoder.Encode(bundle.ExportedAt); err != nil {
+		return err
+	}
+	if err := encodeBundleItems(buffer, encoder, `,"movies":`, bundle.Movies); err != nil {
+		return err
+	}
+	if err := encodeBundleItems(buffer, encoder, `,"posts":`, bundle.Posts); err != nil {
+		return err
+	}
+	if err := encodeBundleItems(buffer, encoder, `,"resources":`, bundle.Resources); err != nil {
+		return err
+	}
+	if _, err := buffer.WriteString("}\n"); err != nil {
+		return err
+	}
+	return buffer.Flush()
+}
+
+func encodeBundleItems[Item any](buffer *bufio.Writer, encoder *json.Encoder, field string, items []Item) error {
+	if _, err := buffer.WriteString(field); err != nil {
+		return err
+	}
+	if items == nil {
+		_, err := buffer.WriteString("null")
+		return err
+	}
+	if err := buffer.WriteByte('['); err != nil {
+		return err
+	}
+	for index := range items {
+		if index > 0 {
+			if err := buffer.WriteByte(','); err != nil {
+				return err
+			}
+		}
+		if err := encoder.Encode(&items[index]); err != nil {
+			return err
+		}
+	}
+	return buffer.WriteByte(']')
 }
 
 func Validate(bundle *domain.ExchangeBundle) error {
@@ -251,16 +368,13 @@ func ReadArchive(reader io.ReaderAt, size int64) (*Archive, error) {
 	if bundle == nil {
 		return nil, errors.New("exchange archive has no bundle.json")
 	}
+	resourceIDs := make(map[string]struct{}, len(bundle.Resources))
+	for index := range bundle.Resources {
+		resourceIDs[bundle.Resources[index].ID] = struct{}{}
+	}
 	for index := range attachments {
 		attachment := &attachments[index]
-		found := false
-		for _, resource := range bundle.Resources {
-			if resource.ID == attachment.ResourceID {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if _, ok := resourceIDs[attachment.ResourceID]; !ok {
 			return nil, fmt.Errorf("attachment %s references an unknown resource", attachment.ResourceID)
 		}
 	}

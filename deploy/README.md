@@ -98,6 +98,30 @@ MGB_PROXY_URL=http://host.docker.internal:7890
 
 不要填写 `http://127.0.0.1:7890`；在容器里 `127.0.0.1` 指向 mgbd 容器自身。
 
+### 资源占用
+
+单机 Compose 默认使用以下配置，均可通过 `.env` 覆盖。
+
+| 容器 | 默认配置 | 调整项 |
+| --- | --- | --- |
+| PostgreSQL | 256 MiB 容器上限，32 MiB 共享缓冲，24 个连接，关闭并行工作进程和 JIT | `MGB_POSTGRES_MEM_LIMIT`、`MGB_POSTGRES_SHARED_BUFFERS`、`MGB_POSTGRES_MAX_CONNECTIONS`、`MGB_POSTGRES_PARALLEL_WORKERS` |
+| mgbd | 96 MiB Go 内存软目标，Go 并行度 2，容器无硬上限 | `MGB_APP_GO_MEM_LIMIT`、`MGB_APP_GO_MAX_PROCS`、`MGB_APP_MEM_LIMIT` |
+| Caddy | 128 MiB 容器上限，48 MiB Go 内存软目标，Go 并行度 2 | `MGB_CADDY_MEM_LIMIT`、`MGB_CADDY_GO_MEM_LIMIT`、`MGB_CADDY_GO_MAX_PROCS` |
+
+Go 软目标由垃圾回收器调节。大批量交换导入、导出和外部解压进程可使
+mgbd 容器超过 96 MiB。若为 NAS 设置 `MGB_APP_MEM_LIMIT`，请用实际最大
+批量任务验证余量；达到容器上限时，Docker 可能终止进程。PostgreSQL 的
+低内存配置可能使大查询增加临时磁盘 I/O；可按需提高对应容器上限和
+`.env.example` 中的查询或维护内存参数。外部数据库需在其服务端单独配置。
+如果不需要自动更新榜单，在管理台关闭 AVFan 自动同步可减少后台采集；
+已有部署的管理台设置优先于 `.env`。
+
+已有部署可在保留现有 `.env`、Compose 项目名和数据卷配置的情况下，
+更新项目文件并执行 `docker compose up -d --build`。这会重建配置有变的
+容器，期间服务会短暂中断。首次升级还会重建采集搜索索引，已有大量采集
+记录时请为启动预留时间。用 `docker compose stats --no-stream` 分别查看
+空闲及采集、导入或导出期间的内存与 CPU。
+
 ## 3. 启动和验证
 
 ```bash
@@ -123,7 +147,7 @@ docker inspect --format '{{.State.Health.Status}}' \
 ```
 
 第一条请求应返回 `401`（JSON，不再触发浏览器登录弹窗），证明访问控制生效；
-第二条应返回 `status: ok` 且 `migration: 009_archive`。脚本和健康检查仍可
+第二条应返回 `status: ok` 及当前 `migration` 版本。脚本和健康检查仍可
 使用 HTTP Basic Auth，浏览器则使用登录页 Cookie 会话。管理台与代理设置页位于：
 
 ```text

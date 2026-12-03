@@ -85,7 +85,16 @@ func TestCacheExpiresAfterTTL(t *testing.T) {
 	if first.FromCache {
 		t.Fatal("first response unexpectedly came from cache")
 	}
-	time.Sleep(40 * time.Millisecond)
+	deadline := time.Now().Add(time.Second)
+	for {
+		if entries, bytes := fetcher.CacheStats(); entries == 0 && bytes == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expired body remains in the cache without subsequent requests")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	second, err := fetcher.Get(context.Background(), Request{SourceID: "avfan", URL: server.URL})
 	if err != nil {
 		t.Fatal(err)
@@ -95,5 +104,34 @@ func TestCacheExpiresAfterTTL(t *testing.T) {
 	}
 	if requests.Load() != 2 {
 		t.Fatalf("requests = %d, want 2", requests.Load())
+	}
+}
+
+func TestCacheDropsResponseWithoutValidators(t *testing.T) {
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch call := requests.Add(1); call {
+		case 1:
+			w.Header().Set("ETag", `"first"`)
+		case 2:
+			if got := r.Header.Get("If-None-Match"); got != `"first"` {
+				t.Errorf("conditional header = %q", got)
+			}
+		default:
+			if got := r.Header.Get("If-None-Match"); got != "" {
+				t.Errorf("stale conditional header = %q", got)
+			}
+		}
+		_, _ = w.Write([]byte("body"))
+	}))
+	defer server.Close()
+	fetcher := newTestFetcher(t, 0, 1<<20, 0)
+	for call := 1; call <= 3; call++ {
+		if _, err := fetcher.Get(context.Background(), Request{SourceID: "avfan", URL: server.URL}); err != nil {
+			t.Fatal(err)
+		}
+		if entries, bytes := fetcher.CacheStats(); call > 1 && (entries != 0 || bytes != 0) {
+			t.Fatalf("response without validators was retained: %d entries, %d bytes", entries, bytes)
+		}
 	}
 }

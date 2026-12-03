@@ -91,7 +91,6 @@ type cacheEntry struct {
 	Body         []byte
 	ETag         string
 	LastModified string
-	ContentHash  string
 	Header       http.Header
 	FinalURL     string
 	StoredAt     time.Time
@@ -118,6 +117,7 @@ type Fetcher struct {
 	mu                sync.RWMutex
 	cache             map[string]cacheEntry
 	cacheBytes        int64
+	cacheTimer        *time.Timer
 	logger            *slog.Logger
 	backoff           time.Duration
 	challengeCooldown time.Duration
@@ -130,9 +130,9 @@ type Fetcher struct {
 // every response forever: an unbounded map grew with every unique URL,
 // including Telegram's monotonically increasing getUpdates offsets.
 const (
-	defaultCacheMaxEntries = 512
-	defaultCacheMaxBytes   = 64 << 20
-	defaultCacheTTL        = 15 * time.Minute
+	defaultCacheMaxEntries = 128
+	defaultCacheMaxBytes   = 8 << 20
+	defaultCacheTTL        = 5 * time.Minute
 )
 
 func New(provider TransportProvider, cfg config.Config, logger *slog.Logger) *Fetcher {
@@ -542,7 +542,7 @@ func (f *Fetcher) getCache(key string) (cacheEntry, bool) {
 	if !ok {
 		return cacheEntry{}, false
 	}
-	if f.cacheTTL > 0 && now.Sub(entry.StoredAt) > f.cacheTTL {
+	if f.cacheTTL > 0 && now.Sub(entry.StoredAt) >= f.cacheTTL {
 		f.cacheBytes -= int64(len(entry.Body))
 		delete(f.cache, key)
 		return cacheEntry{}, false
@@ -556,29 +556,68 @@ func (f *Fetcher) storeCache(key string, response *Response) {
 	if response.Status != http.StatusOK || len(response.Body) == 0 {
 		return
 	}
-	if f.cacheMaxBytes > 0 && int64(len(response.Body)) > f.cacheMaxBytes {
+	etag := response.Header.Get("ETag")
+	lastModified := response.Header.Get("Last-Modified")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cache == nil {
+		return
+	}
+	if previous, ok := f.cache[key]; ok {
+		f.cacheBytes -= int64(len(previous.Body))
+		delete(f.cache, key)
+	}
+	if (etag == "" && lastModified == "") || int64(len(response.Body)) > f.cacheMaxBytes {
 		return
 	}
 	now := time.Now()
 	entry := cacheEntry{
 		Body:         append([]byte(nil), response.Body...),
-		ETag:         response.Header.Get("ETag"),
-		LastModified: response.Header.Get("Last-Modified"),
+		ETag:         etag,
+		LastModified: lastModified,
 		Header:       response.Header.Clone(),
 		FinalURL:     response.FinalURL,
 		StoredAt:     now,
 		LastUsed:     now,
 	}
-	sum := sha256.Sum256(response.Body)
-	entry.ContentHash = hex.EncodeToString(sum[:])
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if previous, ok := f.cache[key]; ok {
-		f.cacheBytes -= int64(len(previous.Body))
-	}
 	f.cache[key] = entry
 	f.cacheBytes += int64(len(entry.Body))
 	f.pruneCacheLocked(now)
+	if f.cacheTimer == nil && f.cacheTTL > 0 {
+		f.cacheTimer = time.AfterFunc(f.cacheTTL, f.expireCache)
+	}
+}
+
+func (f *Fetcher) expireCache() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cacheTimer == nil {
+		return
+	}
+	f.pruneCacheLocked(time.Now())
+	var next time.Time
+	for _, entry := range f.cache {
+		expires := entry.StoredAt.Add(f.cacheTTL)
+		if next.IsZero() || expires.Before(next) {
+			next = expires
+		}
+	}
+	if next.IsZero() {
+		f.cacheTimer = nil
+		return
+	}
+	f.cacheTimer.Reset(time.Until(next))
+}
+
+func (f *Fetcher) Close() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cacheTimer != nil {
+		f.cacheTimer.Stop()
+		f.cacheTimer = nil
+	}
+	f.cache = nil
+	f.cacheBytes = 0
 }
 
 // pruneCacheLocked enforces the TTL, entry-count, and total-byte limits. It
@@ -586,21 +625,13 @@ func (f *Fetcher) storeCache(key string, response *Response) {
 func (f *Fetcher) pruneCacheLocked(now time.Time) {
 	if f.cacheTTL > 0 {
 		for key, entry := range f.cache {
-			if now.Sub(entry.StoredAt) > f.cacheTTL {
+			if now.Sub(entry.StoredAt) >= f.cacheTTL {
 				f.cacheBytes -= int64(len(entry.Body))
 				delete(f.cache, key)
 			}
 		}
 	}
-	maxEntries := f.cacheMaxEntries
-	if maxEntries <= 0 {
-		maxEntries = defaultCacheMaxEntries
-	}
-	maxBytes := f.cacheMaxBytes
-	if maxBytes <= 0 {
-		maxBytes = defaultCacheMaxBytes
-	}
-	for len(f.cache) > maxEntries || f.cacheBytes > maxBytes {
+	for len(f.cache) > f.cacheMaxEntries || f.cacheBytes > f.cacheMaxBytes {
 		oldestKey := ""
 		var oldest time.Time
 		for key, entry := range f.cache {

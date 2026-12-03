@@ -100,6 +100,9 @@ func (a *App) Close() error {
 	if a.Tasks != nil {
 		a.Tasks.CancelAll()
 	}
+	if a.Fetcher != nil {
+		a.Fetcher.Close()
+	}
 	return a.Store.Close()
 }
 

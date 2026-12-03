@@ -61,28 +61,34 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 		}
 	}
 
-	posts := make(map[string]domain.ContentPost, len(bundle.Posts))
+	posts := make(map[string]int, len(bundle.Posts))
+	sources := make(map[string]bool)
+	ensureSource := func(sourceID string) error {
+		sourceID = strings.TrimSpace(sourceID)
+		if sourceID == "" || sources[sourceID] {
+			return nil
+		}
+		if err := a.ensureExchangeSource(ctx, sourceID); err != nil {
+			return err
+		}
+		sources[sourceID] = true
+		return nil
+	}
 	// Every source_id referenced by the bundle must exist before resources are
 	// written; resources.source_id is a foreign key and "exchange"/"momo" are
 	// not part of the seed set.
-	for _, bundled := range bundle.Posts {
-		post := domain.ContentPost{
-			ID: bundled.ID, SourceID: bundled.SourceID, ExternalID: bundled.ExternalID,
-			ForumID: bundled.ForumID, Title: bundled.Title, URL: bundled.URL,
-			Author: bundled.Author, PublishedAt: bundled.PublishedAt,
-			Images: bundled.Images, BodyText: bundled.BodyText,
-			ParseWarnings: bundled.ParseWarnings, Metadata: bundled.Metadata,
-		}
+	for index := range bundle.Posts {
+		post := &bundle.Posts[index]
 		if post.SourceID == "" || post.ExternalID == "" || post.Title == "" {
 			return nil, errors.New("exchange post requires source_id, external_id, and title")
 		}
-		if err := a.ensureExchangeSource(ctx, post.SourceID); err != nil {
+		if err := ensureSource(post.SourceID); err != nil {
 			return nil, err
 		}
 		if post.ID != "" {
-			posts[post.ID] = post
+			posts[post.ID] = index
 		}
-		posts[post.SourceID+"\x00"+post.ExternalID] = post
+		posts[post.SourceID+"\x00"+post.ExternalID] = index
 	}
 
 	rows := make([]domain.ImportRow, 0, options.BatchSize)
@@ -120,7 +126,7 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 		if resource.SourceID == "" {
 			resource.SourceID = "exchange"
 		}
-		if err := a.ensureExchangeSource(ctx, resource.SourceID); err != nil {
+		if err := ensureSource(resource.SourceID); err != nil {
 			return nil, fmt.Errorf("resource source %q: %w", resource.SourceID, err)
 		}
 		if resource.AssetType == "" {
@@ -139,10 +145,12 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 			resource.Payload = payload
 			stats.Attachments++
 		}
-		post, ok := posts[resource.PostID]
+		var post domain.ContentPost
+		postIndex, ok := posts[resource.PostID]
 		if !ok {
 			post = syntheticExchangePost(resource)
 		} else {
+			post = exchangeContentPost(bundle.Posts[postIndex])
 			usedPosts[post.SourceID+"\x00"+post.ExternalID] = true
 		}
 		key := post.SourceID + "\x00" + post.ExternalID + "\x00" + resource.MovieID
@@ -173,7 +181,8 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 		return nil, err
 	}
 	seenPosts := map[string]bool{}
-	for _, post := range posts {
+	for _, postIndex := range posts {
+		post := exchangeContentPost(bundle.Posts[postIndex])
 		key := post.SourceID + "\x00" + post.ExternalID
 		if usedPosts[key] || seenPosts[key] {
 			continue
@@ -194,6 +203,16 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 		return nil, err
 	}
 	return stats, nil
+}
+
+func exchangeContentPost(post domain.ExchangePost) domain.ContentPost {
+	return domain.ContentPost{
+		ID: post.ID, SourceID: post.SourceID, ExternalID: post.ExternalID,
+		ForumID: post.ForumID, Title: post.Title, URL: post.URL,
+		Author: post.Author, PublishedAt: post.PublishedAt,
+		Images: post.Images, BodyText: post.BodyText,
+		ParseWarnings: post.ParseWarnings, Metadata: post.Metadata,
+	}
 }
 
 // ensureExchangeSource upserts a source row for an imported bundle. Ported

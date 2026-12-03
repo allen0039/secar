@@ -10,10 +10,11 @@ import (
 )
 
 // TestStoreQueriesDoNotDeadlock reproduces the old pattern where each method
-// held an outer cursor open while issuing inner queries. With MaxOpenConns=16,
-// 24 concurrent callers used to exhaust the pool and hang forever.
+// held an outer cursor open while issuing inner queries. Concurrent callers
+// used to exhaust the pool and hang forever.
 func TestStoreQueriesDoNotDeadlock(t *testing.T) {
 	st := newTestStore(t)
+	st.DB().SetMaxOpenConns(1)
 	ctx := context.Background()
 	if err := st.SeedSources(ctx); err != nil {
 		t.Fatal(err)
@@ -46,12 +47,15 @@ func TestStoreQueriesDoNotDeadlock(t *testing.T) {
 		wait.Add(1)
 		go func(index int) {
 			defer wait.Done()
-			switch index % 3 {
+			switch index % 4 {
 			case 0:
 				_, err := st.Rankings(runCtx, "avfan", "deadlock_24h", 20)
 				errs <- err
 			case 1:
 				_, err := st.ExportExchange(runCtx, movie.ID, "", 100, false)
+				errs <- err
+			case 2:
+				_, err := st.ExportExchange(runCtx, "", "sehuatang", 100, false)
 				errs <- err
 			default:
 				_, err := st.RecommendationSignals(runCtx, 365, 100)

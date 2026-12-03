@@ -150,7 +150,7 @@ func (s *Store) CollectionPosts(ctx context.Context, query CollectionPostQuery) 
 			coalesce(p.metadata_json->>'forum_type','') || ' ' ||
 			coalesce(p.metadata_json->>'thread_type','') || ' ' ||
 			CASE p.source_id
-					WHEN 'agaghhh' THEN 'x1080'
+				WHEN 'agaghhh' THEN 'x1080'
 				WHEN 'sehuatang' THEN '色花堂'
 				ELSE p.source_id
 			END
@@ -286,15 +286,16 @@ func (s *Store) CollectionStatsForSources(ctx context.Context, sourceIDs []strin
 		return stats, nil
 	}
 	err := s.db.QueryRowContext(ctx, `
-		SELECT
-			(SELECT count(*) FROM content_posts WHERE source_id IN (`+filter+`)),
-			(SELECT count(*) FROM resources WHERE source_id IN (`+filter+`)),
-			(SELECT count(DISTINCT movie_id) FROM resources
-				WHERE source_id IN (`+filter+`) AND movie_id IS NOT NULL),
-			(SELECT count(*) FROM content_posts
-				WHERE source_id IN (`+filter+`) AND jsonb_typeof(metadata_json->'images') = 'array'
-					AND jsonb_array_length(metadata_json->'images') > 0),
-			(SELECT max(fetched_at) FROM content_posts WHERE source_id IN (`+filter+`))
+		SELECT posts.total, assets.total, assets.movies, posts.images, posts.last_capture
+		FROM (
+			SELECT count(*) AS total, count(*) FILTER (WHERE `+collectionPostHasImages()+`) AS images,
+				max(fetched_at) AS last_capture
+			FROM content_posts p WHERE p.source_id IN (`+filter+`)
+		) posts
+		CROSS JOIN (
+			SELECT count(*) AS total, count(DISTINCT movie_id) AS movies
+			FROM resources WHERE source_id IN (`+filter+`)
+		) assets
 	`, args...).Scan(
 		&stats.Posts, &stats.Resources, &stats.Movies, &stats.ImagePosts, &lastCaptured,
 	)
@@ -385,8 +386,8 @@ func collectionResourceExists(extra string) string {
 }
 
 func collectionPostHasImages() string {
-	return `(jsonb_typeof(p.metadata_json->'images') = 'array'
-		AND jsonb_array_length(p.metadata_json->'images') > 0)`
+	return `(CASE WHEN jsonb_typeof(p.metadata_json->'images') = 'array'
+		THEN jsonb_array_length(p.metadata_json->'images') > 0 ELSE false END)`
 }
 
 func collectionMovieExists() string {

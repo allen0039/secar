@@ -137,6 +137,12 @@ func TestRecentContentPostsResourcesAndCollectionStats(t *testing.T) {
 		t.Fatalf("filtered collection total=%d posts=%#v", total, page)
 	}
 	page, total, err = st.CollectionPosts(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang", "agaghhh"}, Search: "x1080", Page: 1, PageSize: 10,
+	})
+	if err != nil || total != 1 || len(page) != 1 || page[0].ID != importedPost.ID {
+		t.Fatalf("source alias search total=%d posts=%#v err=%v", total, page, err)
+	}
+	page, total, err = st.CollectionPosts(ctx, CollectionPostQuery{
 		SourceIDs: []string{"sehuatang", "agaghhh"}, ResourceType: "none", Page: 1, PageSize: 10,
 	})
 	if err != nil {

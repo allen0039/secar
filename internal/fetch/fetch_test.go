@@ -102,6 +102,7 @@ func newTestFetcher(t *testing.T, retries int, maxBytes int64, minInterval time.
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	fetcher := New(staticProvider{transport: &http.Transport{}}, cfg, logger)
+	t.Cleanup(fetcher.Close)
 	fetcher.backoff = time.Millisecond
 	return fetcher
 }

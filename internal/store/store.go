@@ -58,10 +58,10 @@ func Open(ctx context.Context, dsn string, box *secret.Box) (*Store, error) {
 		connConfig.RuntimeParams["timezone"] = "UTC"
 	}
 	db := stdlib.OpenDB(*connConfig)
-	db.SetMaxOpenConns(16)
-	db.SetMaxIdleConns(8)
+	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(2)
 	db.SetConnMaxLifetime(30 * time.Minute)
-	db.SetConnMaxIdleTime(5 * time.Minute)
+	db.SetConnMaxIdleTime(time.Minute)
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {

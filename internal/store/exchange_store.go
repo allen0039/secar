@@ -47,6 +47,21 @@ func (s *Store) ExportExchange(ctx context.Context, movieID, sourceID string, li
 	}
 	args = append(args, limit)
 	whereSQL := "WHERE " + strings.Join(where, " AND ")
+	bundle := &domain.ExchangeBundle{
+		Format:     domain.ExchangeFormat,
+		ExportedAt: now(),
+		Movies:     []domain.Movie{},
+		Posts:      []domain.ExchangePost{},
+		Resources:  []domain.ExchangeResource{},
+	}
+	movieIDs := map[string]bool{}
+	postIDs := map[string]bool{}
+	// A source export includes image-only posts that have no resource rows.
+	if sourceID != "" {
+		if err := s.appendExchangeSourcePosts(ctx, bundle, postIDs, sourceID); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT r.id, r.source_id, coalesce(r.post_id,''), coalesce(r.movie_id,''), r.asset_type,
 			r.uri_hash, coalesce(r.infohash,''), coalesce(r.ed2k_hash,''), coalesce(r.torrent_sha1,''),
@@ -60,62 +75,39 @@ func (s *Store) ExportExchange(ctx context.Context, movieID, sourceID string, li
 	if err != nil {
 		return nil, err
 	}
-	bundle := &domain.ExchangeBundle{
-		Format:     domain.ExchangeFormat,
-		ExportedAt: now(),
-		Movies:     []domain.Movie{},
-		Posts:      []domain.ExchangePost{},
-		Resources:  []domain.ExchangeResource{},
-	}
-	movieIDs := map[string]bool{}
-	postIDs := map[string]bool{}
-	// A source export includes image-only posts that have no resource rows.
-	if sourceID != "" {
-		posts, postErr := s.contentPostsBySource(ctx, sourceID, 200000)
-		if postErr != nil {
-			rows.Close()
-			return nil, postErr
-		}
-		for _, post := range posts {
-			postIDs[post.ID] = true
-			bundle.Posts = append(bundle.Posts, exchangePost(post))
-		}
-	}
+	defer rows.Close()
 	// Read the whole resource list first, then close the cursor before the
 	// per-resource ResourceURI/LoadResourcePayload lookups. Interleaving them
 	// would take a second pooled connection per row while the first is held.
-	resources := []domain.Resource{}
 	for rows.Next() {
-		var resource domain.Resource
-		if err := scanResourceRow(rows, &resource); err != nil {
-			rows.Close()
+		var resource domain.ExchangeResource
+		if err := scanResourceRow(rows, &resource.Resource); err != nil {
 			return nil, err
 		}
-		resources = append(resources, resource)
+		bundle.Resources = append(bundle.Resources, resource)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return nil, err
 	}
 	rows.Close()
-	for _, resource := range resources {
+	for index := range bundle.Resources {
+		resource := &bundle.Resources[index]
 		uri, err := s.ResourceURI(ctx, resource.ID)
 		if err != nil {
 			return nil, err
 		}
-		exported := domain.ExchangeResource{Resource: resource, URI: uri}
+		resource.URI = uri
 		if includePayload {
 			payload, payloadErr := s.LoadResourcePayload(ctx, resource.ID)
 			if payloadErr == nil && payload != nil {
-				exported.PayloadBase64 = base64.StdEncoding.EncodeToString(payload.Data)
-				exported.PayloadName = payload.FileName
-				exported.PayloadMIME = payload.MIMEType
-				exported.PayloadSHA256 = payload.SHA256
+				resource.PayloadBase64 = base64.StdEncoding.EncodeToString(payload.Data)
+				resource.PayloadName = payload.FileName
+				resource.PayloadMIME = payload.MIMEType
+				resource.PayloadSHA256 = payload.SHA256
 			} else if payloadErr != nil && !errors.Is(payloadErr, ErrNotFound) {
 				return nil, payloadErr
 			}
 		}
-		bundle.Resources = append(bundle.Resources, exported)
 		movieIDs[resource.MovieID] = true
 		if resource.PostID != "" && !postIDs[resource.PostID] {
 			postIDs[resource.PostID] = true
@@ -176,38 +168,30 @@ func exchangePost(post domain.ContentPost) domain.ExchangePost {
 	}
 }
 
-func (s *Store) contentPostsBySource(ctx context.Context, sourceID string, limit int) ([]domain.ContentPost, error) {
-	if limit <= 0 || limit > 200000 {
-		limit = 200000
-	}
+func (s *Store) appendExchangeSourcePosts(ctx context.Context, bundle *domain.ExchangeBundle, postIDs map[string]bool, sourceID string) error {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, source_id, external_id, coalesce(forum_id,''), title, url,
 			coalesce(author,''), coalesce(published_at,''), coalesce(body_text,''),
-			content_hash, coalesce(parse_warnings_json,'[]'::jsonb)::text,
-			coalesce(metadata_json,'{}'::jsonb)::text, fetched_at
+			coalesce(parse_warnings_json,'[]'::jsonb)::text, coalesce(metadata_json,'{}'::jsonb)::text
 		FROM content_posts WHERE source_id = $1
-		ORDER BY fetched_at DESC, id LIMIT $2`, sourceID, limit)
+		ORDER BY fetched_at DESC, id LIMIT 200000`, sourceID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	posts := []domain.ContentPost{}
 	for rows.Next() {
 		var post domain.ContentPost
-		var forumID, author, published, body, warningsJSON, metadataJSON string
+		var warningsJSON, metadataJSON string
 		if err := rows.Scan(
-			&post.ID, &post.SourceID, &post.ExternalID, &forumID, &post.Title, &post.URL,
-			&author, &published, &body, &post.ContentHash, &warningsJSON, &metadataJSON, &post.FetchedAt,
+			&post.ID, &post.SourceID, &post.ExternalID, &post.ForumID, &post.Title, &post.URL,
+			&post.Author, &post.PublishedAt, &post.BodyText, &warningsJSON, &metadataJSON,
 		); err != nil {
-			return nil, err
+			return err
 		}
-		post.ForumID = forumID
-		post.Author = author
-		post.PublishedAt = published
-		post.BodyText = body
 		_ = json.Unmarshal([]byte(warningsJSON), &post.ParseWarnings)
 		decodeContentPostMetadata(metadataJSON, &post)
-		posts = append(posts, post)
+		bundle.Posts = append(bundle.Posts, exchangePost(post))
+		postIDs[post.ID] = true
 	}
-	return posts, rows.Err()
+	return rows.Err()
 }
