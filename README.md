@@ -134,17 +134,16 @@ with cover, performers, maker, series, rating, and description.
 
 ## Docker deployment
 
-The repository includes a multi-stage image, Compose stack, Caddy reverse
-proxy, persistent data volumes, container health checks, and backup/restore
+The repository includes a multi-stage image, two-service Compose stack (mgbd and PostgreSQL), persistent data volumes, container health checks, and backup/restore
 scripts. Detailed instructions are in `deploy/README.md`.
 
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.3.1
+docker pull ghcr.io/allen0039/secar:0.3.2
 ```
 
-`0.3.1` is the current public test release. Pin an exact version in production;
+`0.3.2` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -156,18 +155,17 @@ docker compose up -d
 docker compose ps
 ```
 
-The default public listener is `http://127.0.0.1:18088/`. The application port
-is not published directly; all traffic goes through Caddy. The default stack is
-HTTP and loopback-only. Use `deploy/Caddyfile.tls.example` for a domain with
-automatic HTTPS, or place the loopback listener behind an existing TLS reverse
-proxy.
+mgbd serves HTTP directly at `http://127.0.0.1:18088/` by default. PostgreSQL
+is reachable only inside Compose. For HTTPS, point your existing host reverse
+proxy at this listener. When upgrading from the three-container stack, keep the
+same project name, `.env`, and volume configuration. Run `docker compose up -d --remove-orphans` with the same Compose files to retire the old proxy.
 
 To keep source, configuration, and runtime data inside one directory, use the
 bind-mount Compose override:
 
 ```bash
 cd /srv/secar
-mkdir -p data/app data/postgres data/caddy-data data/caddy-config
+mkdir -p data/app data/postgres
 sudo chown -R 10001:10001 data/app
 sudo chown -R 70:70 data/postgres
 docker compose \

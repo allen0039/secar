@@ -5,16 +5,12 @@
 ```text
 Browser / API client
         |
-  Caddy :80/:443        reverse proxy, headers, request limit
-        |
   mgbd :8080            non-root, read-only root filesystem
         |
   postgres :5432        PostgreSQL 17, pg_data volume
-         |
-  mgb-light-data        master.key (and the retired mgb.db rollback file)
 ```
 
-应用不直接发布端口。管理台位于 `/`，高级代理设置位于
+应用直接提供 HTTP 服务。管理台位于 `/`，高级代理设置位于
 `/settings/proxy`。Compose 强制要求 `MGB_AUTH_USER` / `MGB_AUTH_PASSWORD`
 登录账号；未登录时首页会显示登录卡片，登录一次后 Cookie 会话保持 30 天。
 默认只绑定宿主机回环地址 `127.0.0.1:18088`。
@@ -23,7 +19,7 @@ Browser / API client
 
 - Docker Engine 24+ 或 Docker Desktop
 - Docker Compose v2
-- 至少 1 CPU、1 GB 内存（PostgreSQL + mgbd + Caddy）
+- 至少 1 CPU、1 GB 内存（PostgreSQL + mgbd）
 - 两个持久化 Docker 数据卷：`mgb-light-pg-data` 和 `mgb-light-data`
 
 迁移到 PostgreSQL 后仍然只运行一个 `mgbd` 实例。AVFan 自动更新、任务管理
@@ -104,9 +100,8 @@ MGB_PROXY_URL=http://host.docker.internal:7890
 
 | 容器 | 默认配置 | 调整项 |
 | --- | --- | --- |
-| PostgreSQL | 256 MiB 容器上限，32 MiB 共享缓冲，24 个连接，关闭并行工作进程和 JIT | `MGB_POSTGRES_MEM_LIMIT`、`MGB_POSTGRES_SHARED_BUFFERS`、`MGB_POSTGRES_MAX_CONNECTIONS`、`MGB_POSTGRES_PARALLEL_WORKERS` |
+| PostgreSQL | 256 MiB 容器上限，16 MiB 共享缓冲，24 个连接，关闭并行工作进程和 JIT | `MGB_POSTGRES_MEM_LIMIT`、`MGB_POSTGRES_SHARED_BUFFERS`、`MGB_POSTGRES_MAX_CONNECTIONS`、`MGB_POSTGRES_PARALLEL_WORKERS` |
 | mgbd | 96 MiB Go 内存软目标，Go 并行度 2，容器无硬上限 | `MGB_APP_GO_MEM_LIMIT`、`MGB_APP_GO_MAX_PROCS`、`MGB_APP_MEM_LIMIT` |
-| Caddy | 128 MiB 容器上限，48 MiB Go 内存软目标，Go 并行度 2 | `MGB_CADDY_MEM_LIMIT`、`MGB_CADDY_GO_MEM_LIMIT`、`MGB_CADDY_GO_MAX_PROCS` |
 
 Go 软目标由垃圾回收器调节。大批量交换导入、导出和外部解压进程可使
 mgbd 容器超过 96 MiB。若为 NAS 设置 `MGB_APP_MEM_LIMIT`，请用实际最大
@@ -117,7 +112,7 @@ mgbd 容器超过 96 MiB。若为 NAS 设置 `MGB_APP_MEM_LIMIT`，请用实际�
 已有部署的管理台设置优先于 `.env`。
 
 已有部署可在保留现有 `.env`、Compose 项目名和数据卷配置的情况下，
-更新项目文件并执行 `docker compose up -d --build`。这会重建配置有变的
+沿用相同的 Compose 文件组合，更新项目文件并执行 `docker compose up -d --build --remove-orphans`，移除旧代理容器并将原 HTTP 端口交给 mgbd。若旧代理负责 HTTPS，升级前请先在宿主机反向代理配置域名与证书。这会重建配置有变的
 容器，期间服务会短暂中断。首次升级还会重建采集搜索索引，已有大量采集
 记录时请为启动预留时间。用 `docker compose stats --no-stream` 分别查看
 空闲及采集、导入或导出期间的内存与 CPU。
@@ -130,11 +125,10 @@ docker compose up -d --build
 docker compose ps
 ```
 
-`postgres`、`mgbd` 和 `reverse-proxy` 都应显示 `healthy`。`mgbd` 通过
+`postgres` 和 `mgbd` 都应显示 `healthy`。`mgbd` 通过
 `depends_on: postgres: condition: service_healthy` 等待数据库就绪后才启动。
 应用容器健康检查会使用 `MGB_AUTH_USER` / `MGB_AUTH_PASSWORD` 请求
-`/healthz`，因此能同时验证 HTTP 服务、数据库连接和迁移状态。Caddy 使用内部
-`/__caddy_health` 检查自身进程。
+`/healthz`，因此能同时验证 HTTP 服务、数据库连接和迁移状态。
 
 验证入口：
 
@@ -168,42 +162,15 @@ http://127.0.0.1:18088/settings/proxy
 查看日志：
 
 ```bash
-docker compose logs --tail=100 postgres mgbd reverse-proxy
+docker compose logs --tail=100 postgres mgbd
 ```
 
 ## 4. 网络、反向代理和 HTTPS
 
-默认 Caddyfile 是纯 HTTP，只绑定回环地址，适合本机使用或作为已有 TLS
-反向代理的上游。
+mgbd 直接提供 HTTP，默认只监听宿主机回环地址。
 
 如果本机以外需要直接访问，先把 `MGB_BIND_ADDR` 改成 `0.0.0.0`，并配置
 主机防火墙。不要在不可信网络上直接暴露 HTTP。
-
-### 使用 Caddy 自动 HTTPS
-
-1. 将域名 A/AAAA 记录指向部署主机。
-2. 允许入站 TCP `80` 和 `443`。
-3. 在 `.env` 中设置：
-
-```dotenv
-MGB_BIND_ADDR=0.0.0.0
-MGB_PUBLIC_PORT=80
-MGB_HTTPS_PORT=443
-CADDYFILE_PATH=./deploy/Caddyfile.tls.example
-MGB_SITE_ADDRESS=mgb.example.com
-```
-
-4. 重建代理容器：
-
-```bash
-docker compose up -d --force-recreate reverse-proxy
-docker compose logs --tail=100 reverse-proxy
-```
-
-Caddy 会自动申请和续期证书，证书保存在 `mgb-light-caddy-data` 卷。
-`Caddyfile.tls.example` 保留 HTTP 健康检查，并将普通访问重定向到 HTTPS。
-打开外部 HTTPS 时，mgbd 会根据 `X-Forwarded-Proto: https` 给 CSRF Cookie
-加 `Secure`。
 
 如果已有 Nginx、Traefik、Cloudflare Tunnel 或 NAS 反向代理，保持默认
 `MGB_BIND_ADDR=127.0.0.1`，让上游访问
@@ -212,13 +179,11 @@ Caddy 会自动申请和续期证书，证书保存在 `mgb-light-caddy-data` �
 
 ## 5. 数据持久化
 
-以下四个卷由 Compose 管理：
+以下两个卷由 Compose 管理：
 
 ```text
 mgb-light-pg-data       PostgreSQL 17 PGDATA
 mgb-light-data          /data: master.key (旧 mgb.db 仅作回滚保留)
-mgb-light-caddy-data    /data: Caddy certificates/account data
-mgb-light-caddy-config  /config: Caddy runtime config
 ```
 
 查看位置：
@@ -238,7 +203,7 @@ docker compose exec mgbd mgbd db stats
 `mgbd db stats` 输出的 `path` 是脱敏 DSN（密码固定为 `xxxxx`），
 `journal_mode` 为 `postgresql`，`integrity_result` 为 `ok`。
 
-不要用 `docker compose down -v`，除非确定要删除全部数据库和证书。
+不要用 `docker compose down -v`，除非确定要删除数据库和应用密钥。
 普通停服使用 `docker compose down`，不要加 `-v`。
 
 如果部署规范要求 **所有运行数据都必须位于 Compose 项目目录内**，使用绑定
@@ -246,11 +211,9 @@ docker compose exec mgbd mgbd db stats
 
 ```bash
 cd /srv/secar
-mkdir -p data/app data/postgres data/caddy-data data/caddy-config
+mkdir -p data/app data/postgres
 sudo chown -R 10001:10001 data/app
 sudo chown -R 70:70 data/postgres
-# 官方 caddy 镜像默认以 root 运行，不要套用 mgbd 的 10001；
-# data/caddy-data 与 data/caddy-config 保持 root 属主即可。
 docker compose \
   -f compose.yaml \
   -f deploy/compose.bind.yaml \
@@ -258,8 +221,7 @@ docker compose \
 ```
 
 此时 `master.key` 位于 `./data/app`，PostgreSQL 数据位于
-`./data/postgres`，Caddy 证书和状态位于 `./data/caddy-data` 与
-`./data/caddy-config`，不会创建项目外的命名卷。Alpine 版 `postgres` 镜像以
+`./data/postgres`。Alpine 版 `postgres` 镜像以
 UID/GID `70:70` 运行，绑定挂载的 `data/postgres` 必须归该用户所有（以
 `docker compose exec postgres id postgres` 的实测值为准）。根文件系统是只读
 的，`/tmp` 与 `/var/run/postgresql` 通过 tmpfs 提供；不要改成
@@ -312,24 +274,6 @@ mgb-light-YYYYMMDDTHHMMSSZ.tar.gz.sha256
 
 备份包含 `master.key`，应按机密资料保存：至少 `0600`，离机前加密，并限制
 备份目录访问。`.env` 不在归档内，应单独放入密码管理器或部署平台 Secret。
-
-当前默认 Caddyfile 是纯 HTTP，因此不需要备份证书。以后启用自动 HTTPS 时，
-Caddy 的账户、证书和私钥会持久化在 `data/caddy-data` 与
-`data/caddy-config`；若要保留 ACME 账户状态，可在停止代理后单独归档：
-
-```bash
-timestamp=$(date -u +%Y%m%dT%H%M%SZ)
-docker compose -f compose.yaml -f deploy/compose.bind.yaml \
-  stop reverse-proxy
-tar -C data -czf "backups/caddy-state-$timestamp.tar.gz" \
-  caddy-data caddy-config
-chmod 600 "backups/caddy-state-$timestamp.tar.gz"
-docker compose -f compose.yaml -f deploy/compose.bind.yaml \
-  start reverse-proxy
-```
-
-这个归档也包含私钥，必须按机密资料保存。通常也可以保留该归档而让 Caddy
-重新签发证书。
 
 恢复前先为当前数据做一次新备份：
 

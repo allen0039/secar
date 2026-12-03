@@ -15,7 +15,7 @@ services:
     command:
       - postgres
       - -c
-      - shared_buffers=${MGB_POSTGRES_SHARED_BUFFERS:-32MB}
+      - shared_buffers=${MGB_POSTGRES_SHARED_BUFFERS:-16MB}
       - -c
       - work_mem=${MGB_POSTGRES_WORK_MEM:-2MB}
       - -c
@@ -56,8 +56,8 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        MGB_VERSION: ${MGB_VERSION:-0.3.1}
-    image: ${MGB_IMAGE:-ghcr.io/allen0039/secar:0.3.1}
+        MGB_VERSION: ${MGB_VERSION:-0.3.2}
+    image: ${MGB_IMAGE:-ghcr.io/allen0039/secar:0.3.2}
     restart: unless-stopped
     mem_limit: ${MGB_APP_MEM_LIMIT:-0}
     init: true
@@ -93,7 +93,7 @@ services:
       MGB_AUTH_PASSWORD: ${MGB_AUTH_PASSWORD:?set MGB_AUTH_PASSWORD in .env}
       MGB_MASTER_KEY: ${MGB_MASTER_KEY:-}
       MGB_PROXY_URL: ${MGB_PROXY_URL:-}
-      MGB_NO_PROXY: ${MGB_NO_PROXY:-localhost,127.0.0.1,::1,mgbd,postgres,reverse-proxy,host.docker.internal}
+      MGB_NO_PROXY: ${MGB_NO_PROXY:-localhost,127.0.0.1,::1,mgbd,postgres,host.docker.internal}
       MGB_PROXY_CONNECT_TIMEOUT: ${MGB_PROXY_CONNECT_TIMEOUT:-10s}
       MGB_PROXY_REQUEST_TIMEOUT: ${MGB_PROXY_REQUEST_TIMEOUT:-30s}
       MGB_PROXY_LOCK: ${MGB_PROXY_LOCK:-0}
@@ -147,8 +147,8 @@ services:
       MGB_ARCHIVE_EXTRACT_PASSWORDS: ${MGB_ARCHIVE_EXTRACT_PASSWORDS:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    expose:
-      - "8080"
+    ports:
+      - "${MGB_BIND_ADDR:-127.0.0.1}:${MGB_PUBLIC_PORT:-18088}:8080"
     volumes:
       - mgb_data:/data
     healthcheck:
@@ -162,48 +162,13 @@ services:
       - egress
     logging: *default-logging
 
-  reverse-proxy:
-    image: caddy:2.10.2-alpine
-    restart: unless-stopped
-    mem_limit: ${MGB_CADDY_MEM_LIMIT:-128m}
-    depends_on:
-      mgbd:
-        condition: service_healthy
-    ports:
-      - "${MGB_BIND_ADDR:-127.0.0.1}:${MGB_PUBLIC_PORT:-18088}:80"
-      - "${MGB_BIND_ADDR:-127.0.0.1}:${MGB_HTTPS_PORT:-18443}:443"
-    environment:
-      TZ: ${TZ:-Asia/Shanghai}
-      GOMEMLIMIT: ${MGB_CADDY_GO_MEM_LIMIT:-48MiB}
-      GOMAXPROCS: ${MGB_CADDY_GO_MAX_PROCS:-2}
-      MGB_SITE_ADDRESS: ${MGB_SITE_ADDRESS:-mgb.example.com}
-    volumes:
-      - ${CADDYFILE_PATH:-./deploy/Caddyfile}:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/__caddy_health"]
-      interval: 30s
-      timeout: 5s
-      start_period: 10s
-      retries: 5
-    networks:
-      - edge
-      - backend
-    logging: *default-logging
-
 volumes:
   mgb_data:
     name: ${MGB_DATA_VOLUME:-mgb-light-data}
   pg_data:
     name: ${MGB_PG_DATA_VOLUME:-mgb-light-pg-data}
-  caddy_data:
-    name: ${MGB_CADDY_DATA_VOLUME:-mgb-light-caddy-data}
-  caddy_config:
-    name: ${MGB_CADDY_CONFIG_VOLUME:-mgb-light-caddy-config}
 
 networks:
-  edge:
   backend:
     internal: true
   egress:
