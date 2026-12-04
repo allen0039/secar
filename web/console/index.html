@@ -34,6 +34,10 @@
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.5" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15l.9 2.1L21.5 18l-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.6 18h8.9a4.1 4.1 0 0 0 .5-8.1A5.6 5.6 0 0 0 6.5 9.3 4.4 4.4 0 0 0 7.6 18z"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4h10.5L19 7.5V20H5z"/><path d="M9 4v5h6V4"/><path d="M8.5 15h7"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5"/><path d="M7 8h10v3a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></symbol>
   </svg>
 
   <header class="topbar">
@@ -571,180 +575,299 @@
     </section>
 
     <section id="view-settings" class="view" aria-labelledby="settings-title">
-      <div class="page-heading row">
+      <div class="page-heading">
         <div>
           <p class="eyebrow">SETTINGS</p>
           <h1 id="settings-title">设置</h1>
-          <p class="page-copy">秘密字段留空会保留已加密保存的旧值。所有凭据加密存储，页面不会回显。</p>
+          <p class="page-copy">各项配置独立保存，修改后立即生效，无需重启；敏感凭据加密存储且不会回显。</p>
         </div>
-        <a class="button subtle" href="/settings/proxy">独立代理页 ↗</a>
       </div>
-      <div id="settings-tabs" class="segmented scrollable settings-tabs" role="group" aria-label="设置分类">
-        <button class="segment is-active" type="button" data-settings-tab="sources">数据源</button>
-        <button class="segment" type="button" data-settings-tab="downloaders">下载器</button>
-        <button class="segment" type="button" data-settings-tab="network">网络代理 &amp; 外观</button>
-      </div>
+      <nav class="settings-jumpbar" aria-label="设置分类速览">
+        <button class="settings-jump" type="button" data-settings-jump="sources">数据源</button>
+        <button class="settings-jump" type="button" data-settings-jump="downloaders">下载器</button>
+        <button class="settings-jump" type="button" data-settings-jump="network">网络代理</button>
+        <button class="settings-jump" type="button" data-settings-jump="appearance">外观</button>
+      </nav>
 
-      <section id="settings-panel-sources" class="settings-panel">
-        <form id="settings-form" class="settings-grid">
-          <section class="panel settings-card">
-            <div class="settings-heading"><span class="service-badge av">AV</span><div><h2>AVFan</h2><p>榜单、番号、女优和片商资料</p></div></div>
-            <label>站点地址
-              <input id="setting-avfan-url" type="url" placeholder="https://avfan.com">
-            </label>
-            <label>登录 Cookie（完整）
-              <textarea id="setting-avfan-cookie" rows="3" placeholder="粘贴完整 Cookie；留空保留已保存值" spellcheck="false"></textarea>
-            </label>
-            <p class="fine-print">只复制 sess_af 不足以登录。请在 DevTools → Network → 最新文档请求 → Cookie 复制整段，至少保留 sess_af 和 remember_token。</p>
-            <div class="test-row">
-              <span id="avfan-secret-state" class="secret-state"></span>
-              <button id="login-avfan" class="button subtle" type="button">验证并保存登录态</button>
+      <div class="settings-stack">
+        <form id="settings-section-sources" class="settings-card-clean" data-settings-card="avfan" aria-labelledby="settings-avfan-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-avfan-title">AVFan 配置</h2>
+              <p>配置榜单、番号、女优与片商数据来源及自动更新频率</p>
             </div>
+            <span id="avfan-status" class="setting-status-pill is-unconfigured">未配置登录态</span>
+          </div>
+          <div class="setting-fields">
+            <label class="setting-field" for="setting-avfan-url">站点地址
+              <input id="setting-avfan-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://avfan.com">
+              <small class="field-hint">格式：https://avfan.com</small>
+            </label>
+            <label class="setting-field" for="setting-avfan-cookie">登录 Cookie
+              <textarea id="setting-avfan-cookie" rows="2" spellcheck="false" placeholder="粘贴完整 Cookie，至少包含 sess_af 与 remember_token"></textarea>
+              <small class="field-hint">请复制完整 Cookie（至少包含 sess_af 与 remember_token）</small>
+            </label>
             <div class="toggle-tile">
               <label class="switch-row">
-                <span class="switch-text"><b>自动更新榜单</b><small>按设定频率后台同步 AVFan 榜单</small></span>
+                <span class="switch-text"><b>自动更新榜单</b><small>按设定间隔在后台同步 AVFan 榜单</small></span>
                 <input id="setting-auto-sync" class="switch-input" type="checkbox">
               </label>
-              <label class="toggle-tile-number">间隔（分钟）
+              <label class="toggle-tile-number">更新间隔（分钟）
                 <input id="setting-sync-interval" type="number" min="5" max="1440" step="5">
               </label>
             </div>
-          </section>
-
-          <section class="panel settings-card">
-            <div class="settings-heading"><span class="service-badge sh">SH</span><div><h2>SeHuaTang</h2><p>论坛采集所需的站点与登录 Cookie</p></div></div>
-            <label>站点地址
-              <input id="setting-sehuatang-url" type="url" placeholder="https://sehuatang.net">
-            </label>
-            <label>Cookie
-              <textarea id="setting-sehuatang-cookie" rows="3" placeholder="留空保留已保存的 Cookie" spellcheck="false"></textarea>
-            </label>
-            <span id="sehuatang-secret-state" class="secret-state"></span>
-          </section>
-
-          <div class="settings-footer panel">
-            <p>AVFan 登录态验证会实际访问站点；Cookie 不完整时会直接提示缺少字段。</p>
-            <button id="save-settings" class="button primary" type="submit">保存数据源设置</button>
+          </div>
+          <div class="setting-actions">
+            <button id="login-avfan" class="button" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>验证登录态
+            </button>
+            <button id="save-avfan" class="button primary" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
+            </button>
+          </div>
+          <p id="avfan-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
+          <div class="settings-callout is-info">
+            <p class="settings-callout-title">获取登录 Cookie</p>
+            <ol class="settings-callout-list">
+              <li>浏览器登录 AVFan 并打开任意页面。</li>
+              <li>DevTools → Network → 找到最新文档请求 → 复制请求头的整段 Cookie。</li>
+              <li>粘贴到上方「登录 Cookie」，点击「验证登录态」后即加密保存。</li>
+            </ol>
+            <p class="settings-callout-note">登录态加密存储，页面不会回显；留空即保持不变。</p>
           </div>
         </form>
-      </section>
 
-      <section id="settings-panel-downloaders" class="settings-panel" hidden>
-        <form id="downloader-form" class="settings-grid">
-          <section class="panel settings-card">
-            <div class="settings-heading"><span class="service-badge qb">qB</span><div><h2>qBittorrent</h2><p>推送磁力和种子附件</p></div></div>
-            <label>Web API 地址
-              <input id="setting-qb-url" type="url" placeholder="http://host.docker.internal:8080">
-            </label>
-            <div class="two-col">
-              <label>用户名<input id="setting-qb-user" type="text" autocomplete="username"></label>
-              <label>密码<input id="setting-qb-pass" type="password" autocomplete="new-password" placeholder="留空保留旧密码"></label>
+        <form class="settings-card-clean" data-settings-card="sehuatang" aria-labelledby="settings-sehuatang-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-sehuatang-title">SeHuaTang 配置</h2>
+              <p>配置论坛采集站点地址与登录 Cookie，修改后对所有采集任务立即生效</p>
             </div>
-            <label>容器内保存根目录
-              <input id="setting-qb-save" type="text" placeholder="/downloads">
+            <span id="sehuatang-status" class="setting-status-pill is-unconfigured">未配置</span>
+          </div>
+          <div class="setting-fields">
+            <label class="setting-field" for="setting-sehuatang-url">站点地址
+              <input id="setting-sehuatang-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://sehuatang.net">
+              <small class="field-hint">格式：https://sehuatang.net（更换可用域名后直接保存，无需重启）</small>
             </label>
-            <p class="fine-print">保存路径按 <code>根目录/sehuatang/年份/番号</code> 自动生成。</p>
-            <div class="test-row">
-              <span id="qb-secret-state" class="secret-state"></span>
-              <button class="button subtle" type="button" data-test-integration="qbittorrent">测试连接</button>
-            </div>
-          </section>
+            <label class="setting-field" for="setting-sehuatang-cookie">登录 Cookie
+              <textarea id="setting-sehuatang-cookie" rows="2" spellcheck="false" placeholder="粘贴完整 Cookie"></textarea>
+              <small class="field-hint">留空表示保留已加密保存的 Cookie</small>
+            </label>
+          </div>
+          <div class="setting-actions">
+            <button id="save-sehuatang" class="button primary" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
+            </button>
+          </div>
+          <p id="sehuatang-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
+          <div class="settings-callout is-note">
+            <p>Cookie 使用本机密钥加密存储，接口与页面都不会回显；更换站点地址后立即对新建的采集任务生效。</p>
+          </div>
+        </form>
 
-          <section class="panel settings-card">
-            <div class="settings-heading"><span class="service-badge cd">C2</span><div><h2>CloudDrive2</h2><p>通过官方 gRPC 添加磁力离线任务</p></div></div>
-            <label>gRPC 地址
-              <input id="setting-cd2-url" type="url" placeholder="http://host.docker.internal:19798">
+        <form id="settings-section-downloaders" class="settings-card-clean" data-settings-card="qbittorrent" aria-labelledby="settings-qbittorrent-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-qbittorrent-title">qBittorrent 配置</h2>
+              <p>推送磁力链接与种子附件到 qBittorrent</p>
+            </div>
+            <span id="qbittorrent-status" class="setting-status-pill is-unconfigured">未配置</span>
+          </div>
+          <div class="setting-fields">
+            <label class="setting-field" for="setting-qb-url">Web API 地址
+              <input id="setting-qb-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.10:8080">
+              <small class="field-hint">格式：http://你的IP:8080（Docker 环境请用宿主机 IP 或 host.docker.internal）</small>
             </label>
-            <label>认证方式
+            <div class="setting-field-row">
+              <label class="setting-field" for="setting-qb-user">用户名
+                <input id="setting-qb-user" type="text" autocomplete="username">
+              </label>
+              <label class="setting-field" for="setting-qb-pass">密码
+                <input id="setting-qb-pass" type="password" autocomplete="new-password" placeholder="留空表示不修改">
+              </label>
+            </div>
+            <label class="setting-field" for="setting-qb-save">容器内保存根目录
+              <input id="setting-qb-save" type="text" autocomplete="off" spellcheck="false" placeholder="/downloads">
+              <small class="field-hint">下载内容将自动归类到 根目录/sehuatang/年份/番号</small>
+            </label>
+          </div>
+          <div class="setting-actions">
+            <button class="button" type="button" data-test-integration="qbittorrent">
+              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>测试连接
+            </button>
+            <button id="save-qbittorrent" class="button primary" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
+            </button>
+          </div>
+          <p id="qbittorrent-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
+          <div class="settings-callout is-note">
+            <p>测试连接会先保存当前草稿，空白密码不会覆盖已加密保存的旧值。</p>
+            <p>qBittorrent 默认直连，不经过全局代理；如需经由代理请在网络代理的高级选项中单独设置。</p>
+          </div>
+        </form>
+
+        <form class="settings-card-clean" data-settings-card="cd2" aria-labelledby="settings-cd2-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-cd2-title">CloudDrive2 配置</h2>
+              <p>通过官方 gRPC 接口提交磁力离线下载任务</p>
+            </div>
+            <span id="cd2-status" class="setting-status-pill is-unconfigured">未配置</span>
+          </div>
+          <div class="setting-fields">
+            <label class="setting-field" for="setting-cd2-url">gRPC 地址
+              <input id="setting-cd2-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.10:19798">
+              <small class="field-hint">格式：http://你的IP:19798</small>
+            </label>
+            <label class="setting-field" for="setting-cd2-auth">认证方式
               <select id="setting-cd2-auth">
                 <option value="password">账号密码（自动换取并刷新 Token）</option>
                 <option value="token">API Token</option>
               </select>
             </label>
-            <div id="cd2-password-fields" class="two-col">
-              <label>CD2 用户名<input id="setting-cd2-user" type="text" autocomplete="username" placeholder="CloudDrive2 登录邮箱"></label>
-              <label>CD2 密码<input id="setting-cd2-pass" type="password" autocomplete="new-password" placeholder="留空保留旧密码"></label>
+            <div id="cd2-password-fields" class="setting-field-row">
+              <label class="setting-field" for="setting-cd2-user">CD2 用户名
+                <input id="setting-cd2-user" type="text" autocomplete="username" placeholder="CloudDrive2 登录邮箱">
+              </label>
+              <label class="setting-field" for="setting-cd2-pass">CD2 密码
+                <input id="setting-cd2-pass" type="password" autocomplete="new-password" placeholder="留空表示不修改">
+              </label>
             </div>
-            <label id="cd2-token-field">API Token
-              <input id="setting-cd2-token" type="password" autocomplete="new-password" placeholder="留空保留旧 Token">
+            <label id="cd2-token-field" class="setting-field" for="setting-cd2-token">API Token
+              <input id="setting-cd2-token" type="password" autocomplete="new-password" placeholder="留空表示不修改">
             </label>
-            <label>默认保存目录
-              <input id="setting-cd2-save" type="text" placeholder="/115open/云下载">
+            <label class="setting-field" for="setting-cd2-save">默认保存目录
+              <input id="setting-cd2-save" type="text" autocomplete="off" spellcheck="false" placeholder="/115open/云下载">
+              <small class="field-hint">必须是 CloudDrive2 中已存在的绝对路径（例如：/115open/云下载）</small>
             </label>
-            <p class="fine-print">保存目录必须是 CloudDrive2 中已存在的绝对路径，连接测试会校验权限。</p>
-            <div class="test-row">
-              <span id="cd2-secret-state" class="secret-state"></span>
-              <button class="button subtle" type="button" data-test-integration="cd2">测试连接</button>
-            </div>
-          </section>
-
-          <div class="settings-footer panel">
-            <p>测试连接会先保存当前草稿，空白秘密字段不会覆盖已加密保存的旧值。</p>
-            <button id="save-downloader" class="button primary" type="submit">保存下载器设置</button>
+          </div>
+          <div class="setting-actions">
+            <button class="button" type="button" data-test-integration="cd2">
+              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>测试连接
+            </button>
+            <button id="save-cd2" class="button primary" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
+            </button>
+          </div>
+          <p id="cd2-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
+          <div class="settings-callout is-note">
+            <p>测试连接会同时校验保存目录的读写权限。CloudDrive2 默认直连，不经过全局代理。</p>
           </div>
         </form>
-      </section>
 
-      <section id="settings-panel-network" class="settings-panel" hidden>
-        <section class="panel appearance-panel">
-          <div>
-            <h2>外观</h2>
-            <p class="fine-print">默认跟随系统。手动选择会写入本机 <code>localStorage</code>，并实时同步到其他已打开的页面。</p>
+        <form id="settings-section-network" class="settings-card-clean" data-settings-card="proxy" aria-labelledby="settings-proxy-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-proxy-title">网络代理</h2>
+              <p>为外网数据源抓取提供代理通道；下载器默认直连，修改后立即生效，无需重启</p>
+            </div>
+            <span id="proxy-status" class="setting-status-pill is-unconfigured">未启用</span>
           </div>
-          <div id="theme-choices" class="theme-choices" role="group" aria-label="主题模式">
-            <button class="theme-choice" type="button" data-theme-mode="system">
-              <span class="theme-preview preview-system"></span><b>跟随系统</b>
-            </button>
-            <button class="theme-choice" type="button" data-theme-mode="light">
-              <span class="theme-preview preview-light"></span><b>浅色</b>
-            </button>
-            <button class="theme-choice" type="button" data-theme-mode="dark">
-              <span class="theme-preview preview-dark"></span><b>深色</b>
-            </button>
-          </div>
-        </section>
-
-        <form id="proxy-form" class="settings-grid proxy-settings">
-          <section id="proxy-notice" class="notice" role="status" aria-live="polite">正在读取网络代理配置…</section>
-          <section class="panel settings-card">
-            <div class="settings-heading settings-heading-split">
-              <div class="settings-heading-main">
-                <span class="service-badge net">NET</span>
-                <div><h2>全局代理</h2><p>为使用 inherit 的分源启用代理</p></div>
-              </div>
-              <label class="switch-inline" aria-label="启用全局代理">
-                <span>启用</span>
+          <div class="setting-fields">
+            <p id="proxy-lock-alert" class="settings-callout is-warn" hidden>检测到代理配置已被部署环境变量（MGB_PROXY_LOCK）锁定，当前为只读状态；请在 Compose 或宿主机环境中修改。</p>
+            <p id="proxy-load-alert" class="settings-callout is-warn" hidden>已保存的运行时代理配置无效，当前正使用引导配置，重新保存即可覆盖。</p>
+            <div class="toggle-tile is-single">
+              <label class="switch-row">
+                <span class="switch-text"><b>启用全局代理</b><small>开启后，数据源请求将通过下方代理发出</small></span>
                 <input id="proxy-enabled" class="switch-input" type="checkbox">
               </label>
             </div>
-            <label>代理 URL
-              <input id="proxy-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://host:port">
+            <label class="setting-field" for="proxy-url">
+              <span class="setting-field-label">代理地址<span id="proxy-credential-badge" class="field-tag" hidden>已保存凭据</span></span>
+              <input id="proxy-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.50.3:7890">
+              <small class="field-hint">支持 http://、https://、socks5://、socks5h://；支持账号密码，同一地址留空凭据将保留旧值</small>
             </label>
-            <label>no_proxy
-              <textarea id="proxy-no-proxy" rows="3" spellcheck="false"></textarea>
-            </label>
-            <div class="two-col">
-              <label>连接超时<input id="proxy-connect-timeout" type="text" placeholder="10s"></label>
-              <label>请求超时<input id="proxy-request-timeout" type="text" placeholder="30s"></label>
+          </div>
+          <div class="setting-actions">
+            <button id="proxy-test" class="button" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>测试连接
+            </button>
+            <button id="proxy-save" class="button primary" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
+            </button>
+          </div>
+          <p id="proxy-notice" class="card-feedback" role="status" aria-live="polite" hidden></p>
+
+          <details id="proxy-advanced" class="settings-advanced">
+            <summary class="settings-advanced-summary">
+              <span class="settings-advanced-text"><b>高级选项</b><small>分源路由、免代理地址与超时设置</small></span>
+              <span id="proxy-advanced-badge" class="settings-advanced-badge" hidden></span>
+              <svg class="icon settings-advanced-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </summary>
+            <div class="settings-advanced-body">
+              <div class="settings-advanced-block">
+                <h3>分源路由</h3>
+                <p class="settings-advanced-hint">为单个数据源指定出口；仅「单独代理」需要填写地址。</p>
+                <div id="proxy-sources" class="proxy-source-list"></div>
+              </div>
+              <div class="settings-advanced-block">
+                <h3>免代理地址与超时</h3>
+                <label class="setting-field" for="proxy-no-proxy">免代理地址（no_proxy）
+                  <textarea id="proxy-no-proxy" rows="3" spellcheck="false" placeholder="reverse-proxy&#10;host.docker.internal&#10;192.168.50.0/24"></textarea>
+                  <small class="field-hint">每行一个域名/IP/CIDR；内网地址与容器服务名填写在此处以绕过代理</small>
+                </label>
+                <div class="setting-field-row">
+                  <label class="setting-field" for="proxy-connect-timeout">连接超时
+                    <input id="proxy-connect-timeout" type="text" autocomplete="off" spellcheck="false" placeholder="10s">
+                  </label>
+                  <label class="setting-field" for="proxy-request-timeout">请求超时
+                    <input id="proxy-request-timeout" type="text" autocomplete="off" spellcheck="false" placeholder="30s">
+                  </label>
+                </div>
+              </div>
+              <div class="settings-advanced-block">
+                <h3>应用策略与恢复默认</h3>
+                <div class="toggle-tile is-single">
+                  <label class="switch-row">
+                    <span class="switch-text"><b>保存前自动验证 AVFan 连通性</b><small>保存时先用当前草稿探测固定目标，失败则不写入</small></span>
+                    <input id="proxy-test-before" class="switch-input" type="checkbox">
+                  </label>
+                </div>
+                <div class="settings-advanced-footer">
+                  <p id="proxy-meta" class="settings-meta">生效来源：数据库 · 版本 r0 · <a href="/settings/proxy">独立代理页 ↗</a></p>
+                  <button id="proxy-reset" class="button danger small-button" type="button">恢复引导配置</button>
+                </div>
+              </div>
             </div>
-          </section>
-          <section class="panel settings-card">
-            <div class="settings-heading"><span class="service-badge net">RT</span><div><h2>分源路由</h2><p>inherit / direct / custom</p></div></div>
-            <div id="proxy-sources" class="proxy-sources"></div>
-          </section>
-          <div class="settings-footer panel">
-            <label class="switch-row compact footer-switch">
-              <span class="switch-text"><b>保存前探测固定 AVFan 目标</b></span>
-              <input id="proxy-test-before" class="switch-input" type="checkbox">
-            </label>
-            <div class="heading-actions">
-              <button id="proxy-reset" class="button ghost danger-text" type="button">恢复引导配置</button>
-              <button id="proxy-test" class="button subtle" type="button">测试当前草稿</button>
-              <button id="proxy-save" class="button primary" type="submit">保存并应用</button>
-            </div>
+          </details>
+
+          <div class="settings-callout is-note">
+            <p>• 常规使用只需开启「启用全局代理」并填写代理地址，无需修改高级选项。</p>
+            <p>• Docker 容器内访问宿主机代理请填写局域网 IP 或 host.docker.internal，不要使用 localhost。</p>
+            <p>• 代理异常时不会静默回退直连，保存前可先点击「测试连接」验证可用性。</p>
           </div>
         </form>
-      </section>
+
+        <section id="settings-section-appearance" class="settings-card-clean" aria-labelledby="settings-appearance-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-appearance-title">外观设置</h2>
+              <p>选择界面显示主题，切换后实时生效</p>
+            </div>
+            <span id="theme-status" class="setting-status-pill is-configured">跟随系统</span>
+          </div>
+          <div class="setting-fields">
+            <div id="theme-choices" class="theme-choices" role="group" aria-label="主题模式">
+              <button class="theme-choice" type="button" data-theme-mode="system">
+                <span class="theme-preview preview-system"></span><b>跟随系统</b>
+              </button>
+              <button class="theme-choice" type="button" data-theme-mode="light">
+                <span class="theme-preview preview-light"></span><b>浅色</b>
+              </button>
+              <button class="theme-choice" type="button" data-theme-mode="dark">
+                <span class="theme-preview preview-dark"></span><b>深色</b>
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
     </section>
   </main>
 

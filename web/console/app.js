@@ -14,7 +14,7 @@ const state = {
   taskStateFilter: "",
   taskKindFilter: "",
   ruleTab: "subscription",
-  settingsTab: "sources",
+  settingsTab: "",
   collection: {
     items: [],
     stats: {},
@@ -180,12 +180,38 @@ const deliveryStateLabels = {
   failed: "失败",
 };
 
+// proxySourceLabels mirrors internal/proxy/proxy.go knownSourceNames so every
+// routable source has a readable Chinese label in the settings card.
 const proxySourceLabels = {
-  avfan: "AVFan",
-  sehuatang: "SeHuaTang",
-  agaghhh: "AGAGHHH",
-  qbittorrent: "qBittorrent",
-  ["clouddrive2"]: "CloudDrive2",
+  avfan: "AVFan（榜单与影片）",
+  sehuatang: "SeHuaTang（论坛采集）",
+  agaghhh: "x1080 / AGAGHHH",
+  javdb: "JavDB 网页",
+  javdbapi: "JavDB API",
+  cover: "封面图片",
+  telegram: "Telegram 通知",
+  emby: "Emby 媒体库",
+  qbittorrent: "qBittorrent（默认直连）",
+  ["clouddrive2"]: "CloudDrive2（默认直连）",
+};
+
+const proxySourceOrder = [
+  "avfan",
+  "sehuatang",
+  "agaghhh",
+  "javdb",
+  "javdbapi",
+  "cover",
+  "telegram",
+  "emby",
+  "qbittorrent",
+  "clouddrive2",
+];
+
+const proxyModeLabels = {
+  inherit: "跟随全局",
+  direct: "直连",
+  custom: "单独代理",
 };
 
 function taskErrorMessage(error, kind = "") {
@@ -3091,82 +3117,118 @@ function highlightTask(id) {
   }, 250);
 }
 
+// Settings cards are saved independently. Every card renders at once, so the
+// jump bar only scrolls instead of hiding the other cards behind tabs.
+const settingsAnchorMap = {
+  sources: "settings-section-sources",
+  downloaders: "settings-section-downloaders",
+  network: "settings-section-network",
+  appearance: "settings-section-appearance",
+};
+
 async function loadSettings() {
-  const data = await api("/api/settings/integrations");
-  state.csrf = data.csrf_token || state.csrf;
-  state.settings = data.settings;
-  fillSettings(data.settings);
-  syncSettingsTabs();
-  if (state.settingsTab === "network") await loadProxySettings();
+  // Both endpoints are requested in parallel so every card and status pill is
+  // ready at once; one failing endpoint must not blank the other cards.
+  const [integrations, proxy] = await Promise.allSettled([
+    api("/api/settings/integrations"),
+    api("/api/settings/proxy"),
+  ]);
+  if (integrations.status === "fulfilled") {
+    const data = integrations.value;
+    state.csrf = data.csrf_token || state.csrf;
+    state.settings = data.settings;
+    fillSettings(data.settings);
+  }
+  if (proxy.status === "fulfilled") {
+    fillProxySettings(proxy.value);
+  } else {
+    showCardFeedback(q("#proxy-notice"), "读取网络代理配置失败，请稍后重试。", "is-error");
+  }
+  if (state.settingsTab) {
+    scrollToSettingsSection(state.settingsTab);
+    state.settingsTab = "";
+  }
+  if (integrations.status === "rejected") throw integrations.reason;
+  if (proxy.status === "rejected") throw proxy.reason;
 }
 
-function syncSettingsTabs() {
-  for (const button of qAll("#settings-tabs [data-settings-tab]")) {
-    button.classList.toggle("is-active", button.dataset.settingsTab === state.settingsTab);
-  }
-  for (const panel of qAll(".settings-panel")) panel.hidden = panel.id !== `settings-panel-${state.settingsTab}`;
+function scrollToSettingsSection(group, behavior = "smooth") {
+  const anchor = settingsAnchorMap[group];
+  if (!anchor) return;
+  const target = document.getElementById(anchor);
+  if (target) target.scrollIntoView({ behavior, block: "start" });
+}
+
+function setCardStatus(node, label, tone) {
+  if (!node) return;
+  node.className = `setting-status-pill ${tone}`;
+  node.textContent = label;
+}
+
+// Saved secrets never round-trip through the API, so a filled field means
+// "leave unchanged" and the placeholder has to say so.
+function setSecretPlaceholder(node, present, hint) {
+  if (!node) return;
+  node.placeholder = present ? "已配置，留空表示不修改" : hint;
+}
+
+function showCardFeedback(node, message, tone = "") {
+  if (!node) return;
+  node.textContent = message || "";
+  node.className = `card-feedback ${tone}`.trim();
+  node.hidden = !message;
 }
 
 function fillSettings(settings) {
   if (!settings) return;
   q("#setting-avfan-url").value = settings.avfan_base_url || "";
-  q("#setting-avfan-cookie").value = "";
+  const avfanCookie = q("#setting-avfan-cookie");
+  avfanCookie.value = "";
+  setSecretPlaceholder(avfanCookie, settings.avfan_cookie_present, "粘贴完整 Cookie，至少包含 sess_af 与 remember_token");
   q("#setting-auto-sync").checked = Boolean(settings.auto_sync);
   q("#setting-sync-interval").value = settings.sync_interval_minutes || 30;
   q("#setting-sehuatang-url").value = settings.sehuatang_base_url || "";
-  q("#setting-sehuatang-cookie").value = "";
+  const sehuatangCookie = q("#setting-sehuatang-cookie");
+  sehuatangCookie.value = "";
+  setSecretPlaceholder(sehuatangCookie, settings.sehuatang_cookie_present, "粘贴完整 Cookie");
   q("#setting-qb-url").value = settings.qbittorrent_url || "";
   q("#setting-qb-user").value = settings.qbittorrent_user || "";
-  q("#setting-qb-pass").value = "";
+  const qbPasswordField = q("#setting-qb-pass");
+  qbPasswordField.value = "";
+  setSecretPlaceholder(qbPasswordField, settings.qbittorrent_password_present, "请输入 qBittorrent 密码");
   q("#setting-qb-save").value = settings.qbittorrent_save_dir || "";
   q("#setting-cd2-url").value = settings.cd2_url || "";
   q("#setting-cd2-auth").value = settings.cd2_auth_mode === "password" ? "password" : "token";
   q("#setting-cd2-user").value = settings.cd2_username || "";
-  q("#setting-cd2-pass").value = "";
-  q("#setting-cd2-token").value = "";
+  const cd2PasswordField = q("#setting-cd2-pass");
+  cd2PasswordField.value = "";
+  setSecretPlaceholder(cd2PasswordField, settings.cd2_password_present, "请输入 CloudDrive2 密码");
+  const cd2TokenField = q("#setting-cd2-token");
+  cd2TokenField.value = "";
+  setSecretPlaceholder(cd2TokenField, settings.cd2_token_present, "请输入 CloudDrive2 API Token");
   q("#setting-cd2-save").value = settings.cd2_save_dir || "";
   syncCD2AuthFields();
-  setSecretState(q("#avfan-secret-state"), settings.avfan_cookie_present, "登录态");
-  setSecretState(q("#sehuatang-secret-state"), settings.sehuatang_cookie_present, "Cookie");
-  setSecretState(q("#qb-secret-state"), settings.qbittorrent_password_present, "密码");
-  const cd2Mode = settings.cd2_auth_mode === "password" ? "password" : "token";
-  const cd2Present = cd2Mode === "password"
-    ? Boolean(settings.cd2_password_present)
-    : Boolean(settings.cd2_token_present);
-  setSecretState(q("#cd2-secret-state"), cd2Present, cd2Mode === "password" ? "密码" : "Token");
+  setCardStatus(
+    q("#avfan-status"),
+    settings.avfan_cookie_present ? "已登录" : "未配置登录态",
+    settings.avfan_cookie_present ? "is-configured" : "is-unconfigured",
+  );
+  setCardStatus(
+    q("#sehuatang-status"),
+    settings.integrated_sources_ready ? "已配置" : "未配置",
+    settings.integrated_sources_ready ? "is-configured" : "is-unconfigured",
+  );
+  setCardStatus(
+    q("#qbittorrent-status"),
+    settings.qbittorrent_ready ? "已配置" : "未配置",
+    settings.qbittorrent_ready ? "is-configured" : "is-unconfigured",
+  );
+  setCardStatus(
+    q("#cd2-status"),
+    settings.cd2_ready ? "已配置" : "未配置",
+    settings.cd2_ready ? "is-configured" : "is-unconfigured",
+  );
   if (settings.load_warning) toast(settings.load_warning, true);
-}
-
-function setSecretState(node, present, label) {
-  if (!node) return;
-  node.className = present ? "secret-state is-present" : "secret-state";
-  node.textContent = present ? `${label}已加密保存` : `${label}尚未保存`;
-}
-
-function collectSettings() {
-  const update = {
-    avfan_base_url: q("#setting-avfan-url").value.trim(),
-    sehuatang_base_url: q("#setting-sehuatang-url").value.trim(),
-    qbittorrent_url: q("#setting-qb-url").value.trim(),
-    qbittorrent_user: q("#setting-qb-user").value.trim(),
-    qbittorrent_save_dir: q("#setting-qb-save").value.trim(),
-    cd2_url: q("#setting-cd2-url").value.trim(),
-    cd2_auth_mode: q("#setting-cd2-auth").value,
-    cd2_save_dir: q("#setting-cd2-save").value.trim(),
-    auto_sync: q("#setting-auto-sync").checked,
-    sync_interval_minutes: Number(q("#setting-sync-interval").value) || 30,
-  };
-  const cookie = q("#setting-sehuatang-cookie").value.trim();
-  const qbPassword = q("#setting-qb-pass").value;
-  if (cookie) update.sehuatang_cookie = cookie;
-  if (qbPassword) update.qbittorrent_password = qbPassword;
-  const cd2User = q("#setting-cd2-user").value.trim();
-  if (cd2User) update.cd2_username = cd2User;
-  const cd2Password = q("#setting-cd2-pass").value;
-  if (cd2Password) update.cd2_password = cd2Password;
-  const cd2Token = q("#setting-cd2-token").value.trim();
-  if (cd2Token) update.cd2_token = cd2Token;
-  return update;
 }
 
 function syncCD2AuthFields() {
@@ -3177,25 +3239,108 @@ function syncCD2AuthFields() {
   if (tokenField) tokenField.hidden = passwordMode;
 }
 
-async function saveSettings(silent = false, button = null) {
+// integrationBaseline rebuilds a complete integrations.Update payload from the
+// last saved settings. internal/integrations/manager.go assigns AutoSync
+// directly instead of via firstNonEmpty, so a per-card save has to submit the
+// whole baseline and then override only its own fields — otherwise saving one
+// card would flip another card's auto-sync or blank its endpoints. Blank secret
+// fields are omitted, which keeps the encrypted values stored server-side.
+function integrationBaseline() {
+  const settings = state.settings || {};
+  return {
+    avfan_base_url: settings.avfan_base_url || "",
+    sehuatang_base_url: settings.sehuatang_base_url || "",
+    qbittorrent_url: settings.qbittorrent_url || "",
+    qbittorrent_user: settings.qbittorrent_user || "",
+    qbittorrent_save_dir: settings.qbittorrent_save_dir || "",
+    cd2_url: settings.cd2_url || "",
+    cd2_auth_mode: settings.cd2_auth_mode || "token",
+    cd2_username: settings.cd2_username || "",
+    cd2_save_dir: settings.cd2_save_dir || "",
+    auto_sync: Boolean(settings.auto_sync),
+    sync_interval_minutes: Number(settings.sync_interval_minutes) || 30,
+  };
+}
+
+async function saveIntegrationPatch(patch, button = null, feedback = null) {
+  const payload = Object.assign(integrationBaseline(), patch || {});
   const operation = async () => {
     const data = await api("/api/settings/integrations", {
       method: "PUT",
-      body: collectSettings(),
+      body: payload,
     });
     state.settings = data.settings;
     state.csrf = data.csrf_token || state.csrf;
     fillSettings(data.settings);
-    if (!silent) toast("设置已加密保存");
     return data.settings;
   };
-  return button ? withBusy(button, operation) : operation();
+  if (!button && !feedback) return operation();
+  return withCardFeedback(button, feedback, operation);
+}
+
+// withCardFeedback keeps every card's result (success, timing, or the exact
+// error) next to the button that produced it instead of a shared footer bar.
+async function withCardFeedback(button, feedback, operation) {
+  try {
+    return await withBusy(button, operation);
+  } catch (error) {
+    showCardFeedback(feedback, error?.message || "操作失败，请稍后重试。", "is-error");
+    throw error;
+  }
+}
+
+function syncIntervalFromForm() {
+  const raw = Number(q("#setting-sync-interval").value);
+  if (!Number.isFinite(raw)) return 30;
+  return Math.min(1440, Math.max(5, Math.round(raw)));
+}
+
+async function saveAVFanCard(button) {
+  const feedback = q("#avfan-feedback");
+  const cookieInput = q("#setting-avfan-cookie");
+  const cookie = cookieInput.value.trim();
+  await withCardFeedback(button, feedback, async () => {
+    await saveIntegrationPatch({
+      avfan_base_url: q("#setting-avfan-url").value.trim(),
+      auto_sync: q("#setting-auto-sync").checked,
+      sync_interval_minutes: syncIntervalFromForm(),
+    });
+    if (!cookie) {
+      showCardFeedback(feedback, "AVFan 基础配置已保存。", "is-ok");
+      toast("AVFan 配置已保存");
+      return;
+    }
+    // A pasted cookie is only useful once the login endpoint verifies and
+    // encrypts it, so saving the card chains straight into that call instead of
+    // silently dropping what the user just typed.
+    try {
+      const data = await api("/api/settings/integrations/avfan/login", {
+        method: "POST",
+        body: { cookie },
+      });
+      state.settings = data.settings;
+      state.csrf = data.csrf_token || state.csrf;
+      fillSettings(data.settings);
+      showCardFeedback(feedback, "AVFan 登录态验证成功，Cookie 已加密保存。", "is-ok");
+      toast("AVFan 配置与登录态已保存");
+    } catch (error) {
+      // fillSettings() cleared the field above; restore the pasted cookie so a
+      // transient verification failure does not force the user to paste again.
+      cookieInput.value = cookie;
+      throw new Error(`AVFan 基础配置已保存，但登录态验证失败：${error?.message || "请检查 Cookie 是否完整"}`);
+    }
+  });
 }
 
 async function loginAVFan(button) {
-  await withBusy(button, async () => {
-    const cookie = q("#setting-avfan-cookie").value.trim();
-    if (!cookie) throw new Error("请先粘贴 AVFan 登录 Cookie");
+  const feedback = q("#avfan-feedback");
+  const cookie = q("#setting-avfan-cookie").value.trim();
+  if (!cookie) {
+    showCardFeedback(feedback, "请先粘贴 AVFan 登录 Cookie。", "is-error");
+    toast("请先粘贴 AVFan 登录 Cookie", true);
+    return;
+  }
+  await withCardFeedback(button, feedback, async () => {
     const data = await api("/api/settings/integrations/avfan/login", {
       method: "POST",
       body: { cookie },
@@ -3203,37 +3348,90 @@ async function loginAVFan(button) {
     state.settings = data.settings;
     state.csrf = data.csrf_token || state.csrf;
     fillSettings(data.settings);
+    showCardFeedback(feedback, "AVFan 登录态验证成功，Cookie 已加密保存。", "is-ok");
     toast("AVFan 登录态验证成功并已加密保存");
   });
 }
 
+async function saveSehuatangCard(button) {
+  const feedback = q("#sehuatang-feedback");
+  const cookie = q("#setting-sehuatang-cookie").value.trim();
+  const patch = { sehuatang_base_url: q("#setting-sehuatang-url").value.trim() };
+  if (cookie) patch.sehuatang_cookie = cookie;
+  await withCardFeedback(button, feedback, async () => {
+    await saveIntegrationPatch(patch);
+    showCardFeedback(
+      feedback,
+      cookie ? "站点地址与登录 Cookie 已加密保存。" : "站点地址已保存，留空的 Cookie 保持不变。",
+      "is-ok",
+    );
+    toast("SeHuaTang 配置已保存");
+  });
+}
+
+// downloaderDraft collects only the fields one downloader card owns, so "test
+// connection" can persist that card's unsaved draft without disturbing others.
+function downloaderDraft(target) {
+  if (target === "qbittorrent") {
+    const patch = {
+      qbittorrent_url: q("#setting-qb-url").value.trim(),
+      qbittorrent_user: q("#setting-qb-user").value.trim(),
+      qbittorrent_save_dir: q("#setting-qb-save").value.trim(),
+    };
+    const qbPassword = q("#setting-qb-pass").value;
+    if (qbPassword) patch.qbittorrent_password = qbPassword;
+    return patch;
+  }
+  const patch = {
+    cd2_url: q("#setting-cd2-url").value.trim(),
+    cd2_auth_mode: q("#setting-cd2-auth").value,
+    cd2_username: q("#setting-cd2-user").value.trim(),
+    cd2_save_dir: q("#setting-cd2-save").value.trim(),
+  };
+  if (q("#setting-cd2-auth").value === "password") {
+    const cd2Password = q("#setting-cd2-pass").value;
+    if (cd2Password) patch.cd2_password = cd2Password;
+  } else {
+    const token = q("#setting-cd2-token").value.trim();
+    if (token) patch.cd2_token = token;
+  }
+  return patch;
+}
+
+function downloaderFeedbackId(target) {
+  return target === "cd2" ? "cd2-feedback" : "qbittorrent-feedback";
+}
+
+function downloaderLabel(target) {
+  return target === "cd2" ? "CloudDrive2" : "qBittorrent";
+}
+
+async function saveDownloaderCard(target, button) {
+  const feedback = q(`#${downloaderFeedbackId(target)}`);
+  await withCardFeedback(button, feedback, async () => {
+    await saveIntegrationPatch(downloaderDraft(target));
+    showCardFeedback(feedback, `${downloaderLabel(target)} 配置已保存。`, "is-ok");
+    toast(`${downloaderLabel(target)} 配置已保存`);
+  });
+}
+
 async function testIntegration(target, button) {
-  await withBusy(button, async () => {
-    await saveSettings(true);
+  const feedback = q(`#${downloaderFeedbackId(target)}`);
+  await withCardFeedback(button, feedback, async () => {
+    showCardFeedback(feedback, "正在保存当前草稿并测试连接…");
+    await saveIntegrationPatch(downloaderDraft(target));
     const result = await api("/api/settings/integrations/test", {
       method: "POST",
       body: { target },
     });
-    toast(`${target === "cd2" ? "CloudDrive2" : "qBittorrent"} 连接正常 · ${result.latency_ms ?? 0} ms`);
+    const message = `${downloaderLabel(target)} 连接正常 · ${result.latency_ms ?? 0} ms`;
+    showCardFeedback(feedback, message, "is-ok");
+    toast(message);
   });
 }
 
-async function loadProxySettings() {
-  const notice = q("#proxy-notice");
-  if (!notice) return;
-  notice.className = "notice";
-  notice.textContent = "正在读取网络代理配置…";
-  try {
-    const data = await api("/api/settings/proxy");
-    state.proxy = data;
-    fillProxySettings(data);
-  } catch (error) {
-    notice.className = "notice is-error";
-    notice.textContent = error.message;
-  }
-}
-
 function fillProxySettings(data) {
+  if (!data) return;
   state.proxy = data;
   state.csrf = data.csrf_token || state.csrf;
   const locked = Boolean(data.locked);
@@ -3242,63 +3440,97 @@ function fillProxySettings(data) {
   q("#proxy-no-proxy").value = (data.no_proxy || []).join("\n");
   q("#proxy-connect-timeout").value = data.connect_timeout || "";
   q("#proxy-request-timeout").value = data.request_timeout || "";
-  const discovered = Object.keys(data.sources || {});
-  const ordered = ["avfan", "sehuatang", "agaghhh", "qbittorrent", "clouddrive2"];
-  state.proxySourceIds = ordered.filter((id) => discovered.includes(id));
-  for (const id of discovered) if (!state.proxySourceIds.includes(id)) state.proxySourceIds.push(id);
-  for (const node of qAll("#proxy-form input, #proxy-form textarea, #proxy-form select, #proxy-form button")) {
+  q("#proxy-credential-badge").hidden = !data.credential_present;
+  q("#proxy-lock-alert").hidden = !locked;
+  q("#proxy-load-alert").hidden = !data.load_warning;
+  if (locked) setCardStatus(q("#proxy-status"), "环境锁定", "is-locked");
+  else if (Boolean(data.enabled) && Boolean(data.url)) setCardStatus(q("#proxy-status"), "已启用", "is-configured");
+  else setCardStatus(q("#proxy-status"), "未启用", "is-unconfigured");
+
+  // Only form controls are disabled while locked: <details> must stay
+  // expandable to inspect the read-only configuration, and #proxy-test still
+  // probes whatever is currently active. This runs before the source rows are
+  // rendered so the loop cannot override proxySourceRow's own rule, which keeps
+  // a hidden non-custom URL input disabled.
+  for (const node of qAll('[data-settings-card="proxy"] input, [data-settings-card="proxy"] textarea, [data-settings-card="proxy"] select, [data-settings-card="proxy"] button')) {
     if (node.id !== "proxy-test") node.disabled = locked;
   }
+  const discovered = Object.keys(data.sources || {});
+  state.proxySourceIds = proxySourceOrder.filter((id) => discovered.includes(id));
+  for (const id of discovered) if (!state.proxySourceIds.includes(id)) state.proxySourceIds.push(id);
   const root = q("#proxy-sources");
   clear(root);
-  for (const id of state.proxySourceIds) root.append(proxySourceCard(id, data.sources?.[id], locked));
-  if (locked) {
-    q("#proxy-save").disabled = true;
-    q("#proxy-reset").disabled = true;
-    q("#proxy-notice").className = "notice is-warn";
-    q("#proxy-notice").textContent = "代理配置已被 MGB_PROXY_LOCK 锁定，当前为只读模式。";
-  } else {
-    const origin = data.config_source || "default";
-    const warning = data.load_warning ? " 已保存的运行时配置无效，当前使用引导值。" : "";
-    q("#proxy-notice").className = data.load_warning ? "notice is-error" : "notice";
-    q("#proxy-notice").textContent = `当前配置来源：${origin}。${warning}`;
-  }
+  for (const id of state.proxySourceIds) root.append(proxySourceRow(id, data.sources?.[id], locked));
+  updateProxyAdvancedBadge();
+  renderProxyMeta(data);
 }
 
-function proxySourceCard(id, value, locked) {
-  const card = el("div", { className: "proxy-source-card" });
-  const head = el("div", { className: "proxy-source-head" }, el("b", { text: proxySourceLabels[id] || id }));
-  if (value?.credential_present) head.append(el("span", { className: "credential-badge", text: "已保存凭据" }));
-  card.append(head);
-  const mode = el("select", { attrs: { "aria-label": `${id} 路由模式` } });
-  for (const optionValue of ["inherit", "direct", "custom"]) {
-    mode.append(el("option", { value: optionValue, text: optionValue }));
+function renderProxyMeta(data) {
+  const meta = q("#proxy-meta");
+  if (!meta) return;
+  const origin = data.config_source === "database" ? "数据库" : "引导配置";
+  clear(meta);
+  meta.append(
+    document.createTextNode(`生效来源：${origin} · 版本 r${data.revision || 0} · `),
+    el("a", { href: "/settings/proxy", text: "独立代理页 ↗" }),
+  );
+}
+
+function proxySourceRow(id, value, locked) {
+  const row = el("div", { className: "proxy-source-row", dataset: { sourceId: id } });
+  row.append(el("span", { className: "proxy-source-name", text: proxySourceLabels[id] || id }));
+  const mode = el("select", {
+    className: "proxy-source-mode",
+    attrs: { "aria-label": `${proxySourceLabels[id] || id} 路由模式` },
+  });
+  for (const [optionValue, label] of Object.entries(proxyModeLabels)) {
+    mode.append(el("option", { value: optionValue, text: label }));
   }
   mode.value = value?.mode || (id === "qbittorrent" || id === "clouddrive2" ? "direct" : "inherit");
   mode.disabled = locked;
-  const url = el("input", { type: "url", value: value?.url || "", placeholder: "仅 custom 模式使用", autocomplete: "off" });
+  const url = el("input", {
+    type: "url",
+    className: "proxy-source-url",
+    autocomplete: "off",
+    placeholder: "http://192.168.50.3:7890",
+  });
   url.spellcheck = false;
+  // internal/api/proxy_handlers.go fills sources[].url with the global URL for
+  // inherit mode, so the field is hydrated only for genuinely custom sources.
+  // Otherwise flipping to custom would silently reuse the global proxy.
+  url.value = value?.mode === "custom" ? (value?.url || "") : "";
   const sync = () => {
     const custom = mode.value === "custom";
+    url.hidden = !custom;
     url.disabled = locked || !custom;
-    url.required = custom;
+    updateProxyAdvancedBadge();
   };
   mode.addEventListener("change", sync);
-  card.append(el("label", {}, "模式", mode), el("label", {}, "自定义 URL", url));
   sync();
-  return card;
+  row.append(mode, url);
+  return row;
+}
+
+// The badge stops a forgotten per-source override from hiding inside a
+// collapsed <details>.
+function updateProxyAdvancedBadge() {
+  const badge = q("#proxy-advanced-badge");
+  if (!badge) return;
+  const count = qAll("#proxy-sources [data-source-id]").filter((row) => q("select", row)?.value === "custom").length;
+  badge.hidden = count === 0;
+  badge.textContent = count ? `已自定义 ${count} 个分源` : "";
 }
 
 function proxyPayload() {
   const sources = {};
-  for (const id of state.proxySourceIds) {
-    const card = q(`#proxy-sources .proxy-source-card:nth-child(${state.proxySourceIds.indexOf(id) + 1})`);
-    if (!card) continue;
-    sources[id] = {
-      mode: card.querySelector("select").value,
-      url: card.querySelector('input[type="url"]').value.trim(),
-    };
+  for (const row of qAll("#proxy-sources [data-source-id]")) {
+    const id = row.dataset.sourceId;
+    if (!id) continue;
+    const mode = q("select", row)?.value || "inherit";
+    const url = q('input[type="url"]', row)?.value.trim() || "";
+    sources[id] = { mode, url: mode === "custom" ? url : "" };
   }
+  // Advanced inputs stay in the payload even while the <details> is collapsed.
   return {
     enabled: q("#proxy-enabled").checked,
     url: q("#proxy-url").value.trim(),
@@ -3310,35 +3542,68 @@ function proxyPayload() {
   };
 }
 
+// validateProxyCustomSources replaces the browser's native required check:
+// an empty custom URL would otherwise live inside a collapsed <details>, where
+// the native bubble cannot be shown and the form just silently refuses to submit.
+function validateProxyCustomSources() {
+  for (const row of qAll("#proxy-sources [data-source-id]")) {
+    if (q("select", row)?.value !== "custom") continue;
+    const url = q('input[type="url"]', row);
+    if (!url || url.value.trim()) continue;
+    const details = q("#proxy-advanced");
+    if (details) details.open = true;
+    const label = proxySourceLabels[row.dataset.sourceId] || row.dataset.sourceId;
+    showCardFeedback(
+      q("#proxy-notice"),
+      `请为「${label}」填写单独代理地址，或切换回跟随全局 / 直连。`,
+      "is-error",
+    );
+    url.focus();
+    toast("请为单独代理的分源填写地址", true);
+    return true;
+  }
+  return false;
+}
+
 async function saveProxy(button) {
-  await withBusy(button, async () => {
+  if (state.proxy?.locked) return;
+  if (validateProxyCustomSources()) return;
+  const feedback = q("#proxy-notice");
+  await withCardFeedback(button, feedback, async () => {
     const data = await api("/api/settings/proxy", { method: "PUT", body: proxyPayload() });
     fillProxySettings(data);
-    q("#proxy-notice").className = "notice is-ok";
-    q("#proxy-notice").textContent = `配置已应用，版本 r${data.revision}，无需重启服务。`;
+    showCardFeedback(feedback, `配置已保存并生效，版本 r${data.revision}，无需重启服务。`, "is-ok");
     toast("网络代理设置已保存");
   });
 }
 
 async function testProxy(button) {
-  await withBusy(button, async () => {
+  const feedback = q("#proxy-notice");
+  await withCardFeedback(button, feedback, async () => {
+    showCardFeedback(feedback, "正在用当前草稿探测代理连通性…");
     const result = await api("/api/settings/proxy/test", { method: "POST", body: proxyPayload() });
-    q("#proxy-notice").className = "notice is-ok";
-    q("#proxy-notice").textContent = `代理探测成功，耗时 ${result.latency_ms} ms；设置尚未修改。`;
+    showCardFeedback(feedback, `代理探测成功，耗时 ${result.latency_ms} ms；设置尚未修改。`, "is-ok");
     toast("代理连接正常");
   });
 }
 
 async function resetProxy(button) {
+  if (state.proxy?.locked) return;
   if (!window.confirm("删除数据库中的代理覆盖并恢复引导配置？")) return;
-  await withBusy(button, async () => {
+  const feedback = q("#proxy-notice");
+  await withCardFeedback(button, feedback, async () => {
     const data = await api("/api/settings/proxy/reset", { method: "POST", body: {} });
     fillProxySettings(data);
-    q("#proxy-notice").className = "notice is-ok";
-    q("#proxy-notice").textContent = "已移除运行时覆盖，恢复引导配置。";
+    showCardFeedback(feedback, "已移除运行时覆盖，恢复引导配置。", "is-ok");
     toast("已恢复引导配置");
   });
 }
+
+const themeModeLabels = {
+  system: "跟随系统",
+  light: "浅色",
+  dark: "深色",
+};
 
 function initTheme() {
   const manager = window.__secarTheme;
@@ -3348,6 +3613,7 @@ function initTheme() {
   for (const button of qAll("#theme-choices [data-theme-mode]")) {
     button.classList.toggle("is-active", button.dataset.themeMode === mode);
   }
+  setCardStatus(q("#theme-status"), themeModeLabels[mode] || "跟随系统", "is-configured");
 }
 
 function toggleTheme() {
@@ -4059,20 +4325,24 @@ function bindEvents() {
     highlightTask(task.id);
   }).catch(reportError));
 
-  for (const button of qAll("#settings-tabs [data-settings-tab]")) {
-    button.addEventListener("click", async () => {
-      state.settingsTab = button.dataset.settingsTab;
-      syncSettingsTabs();
-      if (state.settingsTab === "network") await loadProxySettings();
-    });
+  for (const button of qAll(".settings-jump[data-settings-jump]")) {
+    button.addEventListener("click", () => scrollToSettingsSection(button.dataset.settingsJump));
   }
-  q("#settings-form").addEventListener("submit", (event) => {
+  q('[data-settings-card="avfan"]').addEventListener("submit", (event) => {
     event.preventDefault();
-    saveSettings(false, q("#save-settings")).catch(reportError);
+    saveAVFanCard(q("#save-avfan")).catch(reportError);
   });
-  q("#downloader-form").addEventListener("submit", (event) => {
+  q('[data-settings-card="sehuatang"]').addEventListener("submit", (event) => {
     event.preventDefault();
-    saveSettings(false, q("#save-downloader")).catch(reportError);
+    saveSehuatangCard(q("#save-sehuatang")).catch(reportError);
+  });
+  q('[data-settings-card="qbittorrent"]').addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveDownloaderCard("qbittorrent", q("#save-qbittorrent")).catch(reportError);
+  });
+  q('[data-settings-card="cd2"]').addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveDownloaderCard("cd2", q("#save-cd2")).catch(reportError);
   });
   for (const button of qAll("[data-test-integration]")) {
     button.addEventListener("click", () => testIntegration(button.dataset.testIntegration, button).catch(reportError));
@@ -4086,7 +4356,7 @@ function bindEvents() {
       initTheme();
     });
   }
-  q("#proxy-form").addEventListener("submit", (event) => {
+  q('[data-settings-card="proxy"]').addEventListener("submit", (event) => {
     event.preventDefault();
     saveProxy(q("#proxy-save")).catch(reportError);
   });

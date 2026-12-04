@@ -1,6 +1,9 @@
 package web
 
 import (
+	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -412,5 +415,331 @@ func TestConsoleRendersRecommendationReason(t *testing.T) {
 	}
 	if !strings.Contains(string(css), ".movie-reason") {
 		t.Fatal("recommendation reason has no style")
+	}
+}
+
+func TestConsoleSettingsUsesSimplifiedSingleColumnCards(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(page)
+	for _, want := range []string{
+		// One centered single-column stream of cards, each saved on its own.
+		`class="settings-stack"`,
+		`class="settings-jumpbar"`,
+		`data-settings-jump="sources"`,
+		`data-settings-jump="downloaders"`,
+		`data-settings-jump="network"`,
+		`data-settings-jump="appearance"`,
+		`id="settings-section-sources"`,
+		`id="save-avfan"`,
+		`data-settings-card="sehuatang"`,
+		`id="save-sehuatang"`,
+		`id="settings-section-downloaders"`,
+		`id="save-qbittorrent"`,
+		`data-settings-card="cd2"`,
+		`id="save-cd2"`,
+		`id="avfan-status" class="setting-status-pill`,
+		`id="proxy-status" class="setting-status-pill`,
+		`class="card-feedback"`,
+		`class="settings-callout is-info"`,
+		`class="settings-callout is-note"`,
+		// Advanced proxy options are collapsed by default.
+		`<details id="proxy-advanced" class="settings-advanced">`,
+		`id="proxy-advanced-badge"`,
+		// Existing switch markup must survive the redesign.
+		`class="toggle-tile"`,
+		`class="switch-input"`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("simplified settings markup is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		`id="settings-tabs"`,
+		`data-settings-tab=`,
+		`class="settings-footer`,
+		`id="save-settings"`,
+		`id="save-downloader"`,
+		`当前配置来源：`,
+		`<a class="button subtle" href="/settings/proxy">`,
+	} {
+		if strings.Contains(source, unwanted) {
+			t.Fatalf("settings page still ships legacy markup %q", unwanted)
+		}
+	}
+	if !strings.Contains(source, `<a href="/settings/proxy">独立代理页 ↗</a>`) {
+		t.Fatal("proxy card lost the quiet link to the standalone proxy page")
+	}
+	if strings.Contains(source, `id="proxy-advanced" class="settings-advanced" open`) {
+		t.Fatal("proxy advanced options must stay collapsed by default")
+	}
+
+	// Every settings card renders at once, in the documented page order.
+	order := []string{
+		`data-settings-card="avfan"`,
+		`data-settings-card="sehuatang"`,
+		`data-settings-card="qbittorrent"`,
+		`data-settings-card="cd2"`,
+		`data-settings-card="proxy"`,
+		`id="settings-section-appearance"`,
+	}
+	previous := -1
+	for _, marker := range order {
+		index := strings.Index(source, marker)
+		if index < 0 {
+			t.Fatalf("settings stream is missing card %q", marker)
+		}
+		if index <= previous {
+			t.Fatalf("settings card %q is out of order", marker)
+		}
+		previous = index
+	}
+
+	// The ten backend-known proxy sources all resolve to readable labels.
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(script)
+	for _, label := range map[string]string{
+		"avfan":       `avfan: "AVFan（榜单与影片）"`,
+		"sehuatang":   `sehuatang: "SeHuaTang（论坛采集）"`,
+		"agaghhh":     `agaghhh: "x1080 / AGAGHHH"`,
+		"javdb":       `javdb: "JavDB 网页"`,
+		"javdbapi":    `javdbapi: "JavDB API"`,
+		"cover":       `cover: "封面图片"`,
+		"telegram":    `telegram: "Telegram 通知"`,
+		"emby":        `emby: "Emby 媒体库"`,
+		"qbittorrent": `qbittorrent: "qBittorrent（默认直连）"`,
+		"clouddrive2": `["clouddrive2"]: "CloudDrive2（默认直连）"`,
+	} {
+		if !strings.Contains(js, label) {
+			t.Fatalf("proxy source label is missing %q", label)
+		}
+	}
+}
+
+func TestConsoleSettingsScriptKeepsPerCardSaves(t *testing.T) {
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(script)
+	for _, want := range []string{
+		// Cards save independently from a complete baseline so one card cannot
+		// blank another card's endpoints or flip auto-sync.
+		`function saveIntegrationPatch(patch, button = null, feedback = null)`,
+		`function integrationBaseline()`,
+		`Object.assign(integrationBaseline(), patch || {})`,
+		`auto_sync: Boolean(settings.auto_sync),`,
+		// A pasted AVFan cookie is verified in the same save.
+		`async function saveAVFanCard(button)`,
+		`await api("/api/settings/integrations/avfan/login", {`,
+		// Testing a downloader persists only that card's draft.
+		`function downloaderDraft(target)`,
+		`await saveIntegrationPatch(downloaderDraft(target));`,
+		// Saved secrets say "leave blank to keep the stored value".
+		`已配置，留空表示不修改`,
+		// Source rows are keyed by data-source-id, never by :nth-child position.
+		`const row = el("div", { className: "proxy-source-row", dataset: { sourceId: id } });`,
+		`for (const row of qAll("#proxy-sources [data-source-id]")) {`,
+		`const mode = q("select", row)?.value || "inherit";`,
+		// Only custom sources hydrate and submit a per-source URL.
+		`url.value = value?.mode === "custom" ? (value?.url || "") : "";`,
+		`sources[id] = { mode, url: mode === "custom" ? url : "" };`,
+		// Collapsed advanced state is announced and never blocks testing.
+		`function updateProxyAdvancedBadge()`,
+		`q("#proxy-lock-alert").hidden = !locked;`,
+		`q("#proxy-load-alert").hidden = !data.load_warning;`,
+		`if (node.id !== "proxy-test") node.disabled = locked;`,
+		// The proxy card is addressed by its data attribute; #proxy-form no
+		// longer exists, and referencing it threw before init() could finish.
+		`q('[data-settings-card="proxy"]').addEventListener("submit",`,
+		`[data-settings-card="proxy"] input, [data-settings-card="proxy"] textarea, [data-settings-card="proxy"] select, [data-settings-card="proxy"] button`,
+		// Locked controls never try to mutate the configuration.
+		`if (state.proxy?.locked) return;`,
+		// Empty custom-source URLs are caught by script, not a native required
+		// attribute hidden inside a collapsed <details>.
+		`function validateProxyCustomSources()`,
+		`details.open = true;`,
+		// Jump anchors scroll instead of hiding cards behind tabs.
+		`function scrollToSettingsSection(group, behavior = "smooth")`,
+		`target.scrollIntoView({ behavior, block: "start" });`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("simplified settings logic is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		`当前配置来源：`,
+		`:nth-child(${state.proxySourceIds.indexOf(id) + 1})`,
+		`function saveSettings(silent = false`,
+		`function collectSettings()`,
+		`function syncSettingsTabs()`,
+		`function loadProxySettings()`,
+		`#proxy-form`,
+		`url.required = custom`,
+	} {
+		if strings.Contains(source, unwanted) {
+			t.Fatalf("settings script still ships legacy behaviour %q", unwanted)
+		}
+	}
+	// Both settings endpoints load in parallel so one failure cannot blank the
+	// other card.
+	if !strings.Contains(source, "Promise.allSettled([") ||
+		!strings.Contains(source, `api("/api/settings/integrations"),`) ||
+		!strings.Contains(source, `api("/api/settings/proxy"),`) {
+		t.Fatal("settings loaders are not requested in parallel")
+	}
+	if !strings.Contains(source, "reportError(error);") {
+		t.Fatal("settings script lost reportError wiring")
+	}
+	if strings.Contains(source, `.catch((error) => toast(`) {
+		t.Fatal("settings script surfaces raw errors without reportError")
+	}
+
+	css, err := Files.ReadFile("console/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`.settings-stack {`,
+		`max-width: 900px;`,
+		`.settings-card-clean {`,
+		`.setting-status-pill.is-configured`,
+		`.setting-status-pill.is-unconfigured`,
+		`.setting-status-pill.is-locked`,
+		`.card-feedback {`,
+		`.settings-callout.is-info`,
+		`.settings-callout.is-note`,
+		`.settings-callout.is-warn`,
+		`.settings-advanced-summary`,
+		`.proxy-source-row`,
+	} {
+		if !strings.Contains(string(css), want) {
+			t.Fatalf("simplified settings styles are missing %q", want)
+		}
+	}
+}
+
+func TestProxyPageUsesSimplifiedSingleCard(t *testing.T) {
+	page, err := Files.ReadFile("settings/proxy.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(page)
+	for _, want := range []string{
+		`<meta name="theme-color" content="#EEF3F9">`,
+		`<span class="sr-only">Network proxy</span>`,
+		`id="enabled" name="enabled" class="switch-input"`,
+		`id="test-before-apply" class="switch-input"`,
+		`<details id="proxy-advanced" class="advanced">`,
+		`id="advanced-badge"`,
+		`class="toggle-tile"`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("simplified proxy page is missing %q", want)
+		}
+	}
+	if strings.Contains(source, `id="proxy-advanced" class="advanced" open`) {
+		t.Fatal("standalone proxy page must keep advanced options collapsed")
+	}
+
+	script, err := Files.ReadFile("settings/proxy.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(script)
+	for _, want := range []string{
+		`url.value = value?.mode === "custom" ? (value?.url || "") : "";`,
+		`sources[id] = { mode, url: mode === "custom" ? url : "" };`,
+		`row.dataset.sourceId = id;`,
+		`function updateAdvancedBadge()`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("simplified proxy page script is missing %q", want)
+		}
+	}
+	if strings.Contains(js, `modeText.textContent = "路由模式"`) {
+		t.Fatal("proxy page still renders the old verbose mode labels")
+	}
+	if strings.Contains(js, `url.required = custom`) {
+		t.Fatal("proxy page must validate custom sources by script, not a collapsed native required field")
+	}
+	if !strings.Contains(js, "function validateCustomSources()") {
+		t.Fatal("proxy page lost the custom-source validation guard")
+	}
+	// Same ten backend-known sources, same readable labels as the console card.
+	for _, label := range map[string]string{
+		"avfan":       `avfan: "AVFan（榜单与影片）"`,
+		"sehuatang":   `sehuatang: "SeHuaTang（论坛采集）"`,
+		"agaghhh":     `agaghhh: "x1080 / AGAGHHH"`,
+		"javdb":       `javdb: "JavDB 网页"`,
+		"javdbapi":    `javdbapi: "JavDB API"`,
+		"cover":       `cover: "封面图片"`,
+		"telegram":    `telegram: "Telegram 通知"`,
+		"emby":        `emby: "Emby 媒体库"`,
+		"qbittorrent": `qbittorrent: "qBittorrent（默认直连）"`,
+		"clouddrive2": `["clouddrive2"]: "CloudDrive2（默认直连）"`,
+	} {
+		if !strings.Contains(js, label) {
+			t.Fatalf("proxy page source label is missing %q", label)
+		}
+	}
+
+	css, err := Files.ReadFile("settings/proxy.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`.settings-card {`, `.advanced-summary`, `.status-pill.is-locked`} {
+		if !strings.Contains(string(css), want) {
+			t.Fatalf("simplified proxy page styles are missing %q", want)
+		}
+	}
+}
+
+var (
+	consoleIDSelectorRE   = regexp.MustCompile(`q\("#([A-Za-z0-9_-]+)"\)`)
+	consoleGetElementIDRE = regexp.MustCompile(`getElementById\("([A-Za-z0-9_-]+)"\)`)
+)
+
+// TestSettingsScriptSelectorsMatchMarkup guards the failure mode that broke
+// init(): a script selecting an id the redesigned markup no longer ships.
+func TestSettingsScriptSelectorsMatchMarkup(t *testing.T) {
+	cases := []struct {
+		script string
+		page   string
+	}{
+		{"console/app.js", "console/index.html"},
+		{"settings/proxy.ts", "settings/proxy.html"},
+	}
+	for _, tc := range cases {
+		script, err := Files.ReadFile(tc.script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := Files.ReadFile(tc.page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		markup := string(page)
+		ids := map[string]bool{}
+		for _, re := range []*regexp.Regexp{consoleIDSelectorRE, consoleGetElementIDRE} {
+			for _, match := range re.FindAllStringSubmatch(string(script), -1) {
+				ids[match[1]] = true
+			}
+		}
+		var missing []string
+		for id := range ids {
+			if !strings.Contains(markup, fmt.Sprintf(`id="%s"`, id)) {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			sort.Strings(missing)
+			t.Fatalf("%s selects ids absent from %s: %s", tc.script, tc.page, strings.Join(missing, ", "))
+		}
 	}
 }

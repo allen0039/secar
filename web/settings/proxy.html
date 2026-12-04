@@ -15,60 +15,94 @@
         <p class="eyebrow">SECAR</p>
         <h1>网络代理</h1>
         <span class="sr-only">Network proxy</span>
-        <p class="muted">运行时设置会覆盖 YAML 与环境变量中的引导值。凭据加密存储，页面不会回显。</p>
+        <p class="muted">各配置独立保存，修改后立即生效，无需重启；敏感凭据加密存储且不会回显。</p>
       </div>
       <a class="quiet-link" href="/">← 返回管理台</a>
     </header>
 
-    <section id="notice" class="notice" role="status" aria-live="polite">正在读取当前配置…</section>
+    <form id="proxy-form" class="settings-card">
+      <div class="setting-head">
+        <span class="setting-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>
+        </span>
+        <div class="setting-head-text">
+          <h2>网络代理</h2>
+          <p>为外网数据源抓取提供代理通道；下载器默认直连，修改后立即生效，无需重启</p>
+        </div>
+        <span id="status-pill" class="status-pill is-unconfigured">未启用</span>
+      </div>
 
-    <form id="proxy-form">
-      <fieldset id="main-fields">
-        <legend>全局代理</legend>
-        <label class="row switch-row">
-          <span>为使用 <code>inherit</code> 的分源启用全局代理</span>
+      <p id="lock-alert" class="callout is-warn" hidden>检测到代理配置已被部署环境变量（MGB_PROXY_LOCK）锁定，当前为只读状态；请在 Compose 或宿主机环境中修改。</p>
+      <p id="load-alert" class="callout is-warn" hidden>已保存的运行时代理配置无效，当前正使用引导配置，重新保存即可覆盖。</p>
+
+      <div class="toggle-tile">
+        <label class="switch-row">
+          <span class="switch-text"><b>启用全局代理</b><small>开启后，数据源请求将通过下方代理发出</small></span>
           <input id="enabled" name="enabled" class="switch-input" type="checkbox">
         </label>
-        <label>
-          <span>代理 URL</span>
-          <input id="url" name="url" type="url" autocomplete="off" spellcheck="false" placeholder="http://host:port">
-          <small>支持 http://、https://、socks5://、socks5h://。同一端点留空凭据时保留已保存的凭据。</small>
-        </label>
-        <label>
-          <span>no_proxy</span>
-          <textarea id="no-proxy" name="no_proxy" rows="4" spellcheck="false"></textarea>
-          <small>用逗号或换行分隔。支持域名、精确 IP、CIDR 网段与 host:port。</small>
-        </label>
-        <div class="grid two">
-          <label>
-            <span>连接超时</span>
-            <input id="connect-timeout" name="connect_timeout" type="text" placeholder="10s">
-          </label>
-          <label>
-            <span>请求超时</span>
-            <input id="request-timeout" name="request_timeout" type="text" placeholder="30s">
-          </label>
-        </div>
-      </fieldset>
+      </div>
 
-      <fieldset>
-        <legend>分源路由</legend>
-        <div id="sources" class="sources"></div>
-      </fieldset>
+      <label class="field" for="url">
+        <span class="field-label">代理地址<span id="credential-badge" class="field-tag" hidden>已保存凭据</span></span>
+        <input id="url" name="url" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.50.3:7890">
+        <small class="field-hint">支持 http://、https://、socks5://、socks5h://；支持账号密码，同一地址留空凭据将保留旧值</small>
+      </label>
 
-      <fieldset>
-        <legend>应用设置</legend>
-        <label class="row switch-row">
-          <span>保存前先探测固定的 AVFan 目标</span>
-          <input id="test-before-apply" class="switch-input" type="checkbox">
-        </label>
-        <div class="actions">
-          <button id="save" type="submit" class="primary">保存并应用</button>
-          <button id="test" type="button">测试当前草稿</button>
-          <button id="reset" type="button" class="danger">恢复引导配置</button>
+      <div class="actions">
+        <button id="test" type="button">测试连接</button>
+        <button id="save" type="submit" class="primary">保存配置</button>
+      </div>
+
+      <p id="notice" class="card-feedback" role="status" aria-live="polite" hidden></p>
+
+      <details id="proxy-advanced" class="advanced">
+        <summary class="advanced-summary">
+          <span class="advanced-text"><b>高级选项</b><small>分源路由、免代理地址与超时设置</small></span>
+          <span id="advanced-badge" class="advanced-badge" hidden></span>
+          <svg class="advanced-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="advanced-body">
+          <section class="advanced-block">
+            <h3>分源路由</h3>
+            <p class="advanced-hint">为单个数据源指定出口；仅「单独代理」需要填写地址。</p>
+            <div id="sources" class="source-list"></div>
+          </section>
+          <section class="advanced-block">
+            <h3>免代理地址与超时</h3>
+            <label class="field" for="no-proxy">免代理地址（no_proxy）
+              <textarea id="no-proxy" name="no_proxy" rows="3" spellcheck="false" placeholder="reverse-proxy&#10;host.docker.internal&#10;192.168.50.0/24"></textarea>
+              <small class="field-hint">每行一个域名/IP/CIDR；内网地址与容器服务名填写在此处以绕过代理</small>
+            </label>
+            <div class="field-row">
+              <label class="field" for="connect-timeout">连接超时
+                <input id="connect-timeout" name="connect_timeout" type="text" autocomplete="off" spellcheck="false" placeholder="10s">
+              </label>
+              <label class="field" for="request-timeout">请求超时
+                <input id="request-timeout" name="request_timeout" type="text" autocomplete="off" spellcheck="false" placeholder="30s">
+              </label>
+            </div>
+          </section>
+          <section class="advanced-block">
+            <h3>应用策略与恢复默认</h3>
+            <div class="toggle-tile">
+              <label class="switch-row">
+                <span class="switch-text"><b>保存前自动验证 AVFan 连通性</b><small>保存时先用当前草稿探测固定目标，失败则不写入</small></span>
+                <input id="test-before-apply" class="switch-input" type="checkbox">
+              </label>
+            </div>
+            <div class="advanced-footer">
+              <p id="meta" class="meta">生效来源：引导配置 · 版本 r0</p>
+              <button id="reset" type="button" class="danger small-button">恢复引导配置</button>
+            </div>
+          </section>
         </div>
-        <p class="muted small">代理失败会返回 <code>network_error</code>。mgbd 不会静默回退到直连。</p>
-      </fieldset>
+      </details>
+
+      <div class="callout is-note">
+        <p>• 常规使用只需开启「启用全局代理」并填写代理地址，无需修改高级选项。</p>
+        <p>• Docker 容器内访问宿主机代理请填写局域网 IP 或 host.docker.internal，不要使用 localhost。</p>
+        <p>• 代理异常时不会静默回退直连，保存前可先点击「测试连接」验证可用性。</p>
+      </div>
     </form>
   </main>
   <script src="/settings/proxy.ts" type="module"></script>
