@@ -15,7 +15,7 @@
     if (mode === "system") delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = mode;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", effective === "dark" ? "#131412" : "#F5F4F0");
+    if (meta) meta.setAttribute("content", effective === "dark" ? "#0C1220" : "#EEF3F9");
   };
   const setMode = (next) => {
     if (!allowed.has(next)) return;

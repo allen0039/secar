@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#F5F4F0">
+  <meta name="theme-color" content="#EEF3F9">
   <title>网络代理 · SECAR</title>
   <script src="/console/theme.js"></script>
   <link rel="stylesheet" href="/settings/proxy.css">
@@ -25,9 +25,9 @@
     <form id="proxy-form">
       <fieldset id="main-fields">
         <legend>全局代理</legend>
-        <label class="row check">
-          <input id="enabled" name="enabled" type="checkbox">
+        <label class="row switch-row">
           <span>为使用 <code>inherit</code> 的分源启用全局代理</span>
+          <input id="enabled" name="enabled" class="switch-input" type="checkbox">
         </label>
         <label>
           <span>代理 URL</span>
@@ -58,9 +58,9 @@
 
       <fieldset>
         <legend>应用设置</legend>
-        <label class="row check">
-          <input id="test-before-apply" type="checkbox">
+        <label class="row switch-row">
           <span>保存前先探测固定的 AVFan 目标</span>
+          <input id="test-before-apply" class="switch-input" type="checkbox">
         </label>
         <div class="actions">
           <button id="save" type="submit" class="primary">保存并应用</button>

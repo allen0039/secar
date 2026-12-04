@@ -3690,6 +3690,12 @@ function bindEvents() {
       q("#task-popover").hidden = true;
       q("#task-pill").setAttribute("aria-expanded", "false");
     }
+    const activeMenu = event.target.closest("details.popover-menu");
+    for (const menu of qAll("details.popover-menu[open]")) {
+      if (menu !== activeMenu) menu.open = false;
+    }
+    const menuAction = event.target.closest(".popover-menu-panel button");
+    if (menuAction && activeMenu) activeMenu.open = false;
   });
 
   q("#theme-toggle").addEventListener("click", toggleTheme);
@@ -4015,6 +4021,9 @@ function bindEvents() {
     else if (!q("#collection-drawer").hidden) closeCollectionDrawer();
     else if (!q("#movie-dialog").hidden) closeMovie();
     else if (!q("#task-popover").hidden) q("#task-popover").hidden = true;
+    else if (q("details.popover-menu[open]")) {
+      for (const menu of qAll("details.popover-menu[open]")) menu.open = false;
+    }
   });
   window.addEventListener("hashchange", () => {
     const target = normalizeView(location.hash.slice(1));

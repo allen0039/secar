@@ -243,3 +243,66 @@ func TestConsoleSupportsCronCollectionSchedule(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleFrostedThemeAndConsolidatedControls(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	consoleHTML := string(page)
+	for _, want := range []string{
+		`<meta name="theme-color" content="#EEF3F9">`,
+		`class="utility-dock"`,
+		`id="discover-tools" class="popover-menu"`,
+		`id="pool-actions-menu" class="popover-menu"`,
+		`class="filter-row-main"`,
+		`class="filter-row-facets"`,
+		`class="toggle-tile"`,
+		`class="switch-input"`,
+	} {
+		if !strings.Contains(consoleHTML, want) {
+			t.Fatalf("console page is missing consolidated UI element %q", want)
+		}
+	}
+
+	theme, err := Files.ReadFile("console/theme.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`#0C1220`, `#EEF3F9`} {
+		if !strings.Contains(string(theme), want) {
+			t.Fatalf("theme bootstrap missing Style D theme color %q", want)
+		}
+	}
+
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), `details.popover-menu[open]`) {
+		t.Fatal("console script missing popover menu auto-close handler")
+	}
+
+	login, err := Files.ReadFile("login/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(login), `<meta name="theme-color" content="#EEF3F9">`) {
+		t.Fatal("login page missing Style D theme-color meta tag")
+	}
+
+	proxy, err := Files.ReadFile("settings/proxy.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyHTML := string(proxy)
+	for _, want := range []string{
+		`<meta name="theme-color" content="#EEF3F9">`,
+		`id="enabled" name="enabled" class="switch-input"`,
+		`id="test-before-apply" class="switch-input"`,
+	} {
+		if !strings.Contains(proxyHTML, want) {
+			t.Fatalf("proxy page is missing Style D control %q", want)
+		}
+	}
+}

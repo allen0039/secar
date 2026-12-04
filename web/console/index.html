@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#F5F4F0">
+  <meta name="theme-color" content="#EEF3F9">
   <title>SECAR · 影片与投递管理台</title>
   <script src="/console/theme.js"></script>
   <link rel="stylesheet" href="/console/app.css">
@@ -28,6 +28,11 @@
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 5v14M17 5v14M3 9.5h4M17 9.5h4M3 14.5h4M17 14.5h4"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.8-5"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.5" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15l.9 2.1L21.5 18l-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></symbol>
   </svg>
 
   <header class="topbar">
@@ -60,22 +65,24 @@
         <span class="task-dot"></span>
         <span id="task-pill-text">任务</span>
       </button>
-      <button id="theme-toggle" class="icon-button" type="button" title="切换浅色 / 深色" aria-label="切换浅色或深色主题">
-        <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
-        <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
-      </button>
-      <button class="icon-button" type="button" data-view="settings" title="设置" aria-label="打开设置">
-        <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
-      </button>
+      <div class="utility-dock" role="group" aria-label="快捷工具">
+        <button id="theme-toggle" class="icon-button" type="button" title="切换浅色 / 深色" aria-label="切换浅色或深色主题">
+          <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+          <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+        </button>
+        <button class="icon-button" type="button" data-view="settings" title="设置" aria-label="打开设置">
+          <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+        </button>
+        <form class="logout-form" method="post" action="/logout">
+          <button class="icon-button" type="submit" title="退出登录" aria-label="退出登录">
+            <svg class="icon" aria-hidden="true"><use href="#i-power"/></svg>
+          </button>
+        </form>
+      </div>
       <button id="health-pill" class="health-pill is-loading" type="button" title="检查服务状态" aria-label="服务状态与版本">
         <span class="health-dot"></span>
         <span id="health-text" class="health-version">v—</span>
       </button>
-      <form class="logout-form" method="post" action="/logout">
-        <button class="icon-button" type="submit" title="退出登录" aria-label="退出登录">
-          <svg class="icon" aria-hidden="true"><use href="#i-power"/></svg>
-        </button>
-      </form>
     </div>
   </header>
 
@@ -101,14 +108,18 @@
 
       <div class="bento">
         <section class="bento-card quick-card" aria-label="快捷搜索">
-          <form id="quick-search-form" class="hero-search">
-            <svg class="icon search-icon" aria-hidden="true"><use href="#i-search"/></svg>
-            <input id="quick-search-input" type="search" autocomplete="off" placeholder="搜索番号、女优、片商或标题">
-            <div id="quick-search-mode" class="segmented compact" role="group" aria-label="搜索范围">
-              <button class="segment is-active" type="button" data-quick-mode="local">本地</button>
-              <button class="segment" type="button" data-quick-mode="remote">远程</button>
+          <form id="quick-search-form" class="hero-search-panel">
+            <div class="hero-search-field">
+              <svg class="icon search-icon" aria-hidden="true"><use href="#i-search"/></svg>
+              <input id="quick-search-input" type="search" autocomplete="off" placeholder="搜索番号、女优、片商或标题">
             </div>
-            <button class="button primary" type="submit">搜索</button>
+            <div class="hero-search-bar">
+              <div id="quick-search-mode" class="segmented compact" role="group" aria-label="搜索范围">
+                <button class="segment is-active" type="button" data-quick-mode="local">本地</button>
+                <button class="segment" type="button" data-quick-mode="remote">远程</button>
+              </div>
+              <button class="button primary" type="submit">搜索</button>
+            </div>
           </form>
           <div class="quick-chips">
             <button class="chip" type="button" data-quick-action="hot">24h 热门</button>
@@ -121,16 +132,32 @@
         <section class="bento-card metric-card" aria-label="核心指标">
           <div class="metric-grid">
             <button class="metric" type="button" data-view="discover" data-discover-mode="local">
-              <span>片库</span><strong id="stat-movies">—</strong>
+              <span class="metric-head">
+                <span class="metric-icon tone-indigo"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg></span>
+                <span class="metric-label">片库</span>
+              </span>
+              <strong id="stat-movies">—</strong>
             </button>
             <button class="metric" type="button" data-view="pool">
-              <span>资源</span><strong id="stat-resources">—</strong>
+              <span class="metric-head">
+                <span class="metric-icon tone-amber"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></span>
+                <span class="metric-label">资源</span>
+              </span>
+              <strong id="stat-resources">—</strong>
             </button>
             <button class="metric" type="button" data-view="downloads">
-              <span>下载任务</span><strong id="stat-deliveries">—</strong>
+              <span class="metric-head">
+                <span class="metric-icon tone-violet"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></span>
+                <span class="metric-label">下载任务</span>
+              </span>
+              <strong id="stat-deliveries">—</strong>
             </button>
             <button class="metric" type="button" data-view="rules" data-rule-tab="health">
-              <span>Emby 覆盖</span><strong id="stat-emby">—</strong>
+              <span class="metric-head">
+                <span class="metric-icon tone-mint"><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg></span>
+                <span class="metric-label">Emby 覆盖</span>
+              </span>
+              <strong id="stat-emby">—</strong>
             </button>
           </div>
         </section>
@@ -177,7 +204,7 @@
           <button class="segment is-active" type="button" data-search-mode="local">本地片库</button>
           <button class="segment" type="button" data-search-mode="remote">远程 AVFan</button>
         </div>
-        <label id="enrich-wrap" class="check-inline" hidden><input id="search-enrich" type="checkbox" checked> 补全详情</label>
+        <label id="enrich-wrap" class="switch-pill" hidden><span>补全详情</span><input id="search-enrich" class="switch-input" type="checkbox" checked></label>
         <button class="button primary" type="submit">搜索</button>
       </form>
       <div class="content-toolbar">
@@ -192,19 +219,32 @@
         <div class="toolbar-end">
           <span id="ranking-meta" class="fine-print">尚未读取</span>
           <span id="search-count" class="fine-print"></span>
+          <details id="discover-tools" class="popover-menu">
+            <summary class="button subtle small-button popover-trigger">
+              <svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg>
+              <span>同步榜单</span>
+              <svg class="icon caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </summary>
+            <div class="popover-menu-panel sync-popover">
+              <div class="popover-section-label">榜单抓取选项</div>
+              <label class="popover-field">页数
+                <select id="ranking-pages">
+                  <option value="1">1 页</option>
+                  <option value="2">2 页</option>
+                  <option value="3">3 页</option>
+                </select>
+              </label>
+              <label class="switch-row compact">
+                <span class="switch-text"><b>补全详情</b><small>同步时抓取演员与标签</small></span>
+                <input id="ranking-enrich" class="switch-input" type="checkbox" checked>
+              </label>
+              <div class="popover-actions-stack">
+                <button id="sync-ranking" class="button primary small-button full" type="button">更新当前榜单</button>
+                <button id="sync-all-rankings" class="button subtle small-button full" type="button">更新全部榜单</button>
+              </div>
+            </div>
+          </details>
         </div>
-      </div>
-      <div id="discover-tools" class="discover-tools">
-        <label class="inline-field">页数
-          <select id="ranking-pages">
-            <option value="1">1 页</option>
-            <option value="2">2 页</option>
-            <option value="3">3 页</option>
-          </select>
-        </label>
-        <label class="check-inline"><input id="ranking-enrich" type="checkbox" checked> 补全详情</label>
-        <button id="sync-ranking" class="button subtle" type="button">更新当前榜单</button>
-        <button id="sync-all-rankings" class="button subtle" type="button">更新全部榜单</button>
       </div>
       <div id="ranking-grid" class="movie-grid movie-grid-5 loading-block">正在读取榜单…</div>
     </section>
@@ -217,8 +257,10 @@
           <p class="page-copy">手动抓取与定时计划集中在这里，采集结果统一写入资源池。</p>
         </div>
         <div class="heading-actions">
-          <button id="open-collect-import-drawer" class="button subtle" type="button">导入 x1080</button>
-          <button class="button subtle" type="button" data-view="settings">配置来源</button>
+          <div class="action-cluster">
+            <button id="open-collect-import-drawer" class="button subtle" type="button">导入 x1080</button>
+            <button class="button subtle" type="button" data-view="settings">配置来源</button>
+          </div>
           <button class="button primary" type="button" data-view="pool">
             <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>查看资源池
           </button>
@@ -233,21 +275,23 @@
             </div>
           </div>
           <div class="collect-form">
-            <label>论坛分区
-              <select id="sehuatang-forum"><option value="">正在读取分区…</option></select>
-            </label>
-            <label id="sehuatang-thread-type-wrap" hidden>内容类型
-              <select id="sehuatang-thread-type"></select>
-            </label>
-            <label>最大页数
-              <select id="sehuatang-pages">
-                <option value="1">1 页（推荐先试）</option>
-                <option value="2">2 页</option>
-                <option value="3">3 页</option>
-                <option value="5">5 页</option>
-                <option value="10">10 页</option>
-              </select>
-            </label>
+            <div class="collect-form-grid">
+              <label>论坛分区
+                <select id="sehuatang-forum"><option value="">正在读取分区…</option></select>
+              </label>
+              <label>最大页数
+                <select id="sehuatang-pages">
+                  <option value="1">1 页（推荐先试）</option>
+                  <option value="2">2 页</option>
+                  <option value="3">3 页</option>
+                  <option value="5">5 页</option>
+                  <option value="10">10 页</option>
+                </select>
+              </label>
+              <label id="sehuatang-thread-type-wrap" class="collect-span-all" hidden>内容类型
+                <select id="sehuatang-thread-type"></select>
+              </label>
+            </div>
             <p id="sehuatang-forum-note" class="fine-print">按分区单独采集，固定串行请求并由源站限速（默认 2 秒/次），不要同时开多个采集任务。</p>
             <div class="collect-form-actions">
               <button id="sync-sehuatang" class="button primary" type="button">开始采集</button>
@@ -295,62 +339,77 @@
           <p id="collect-results-meta" class="page-copy">正在读取已落库的帖子与资源…</p>
         </div>
         <div class="heading-actions">
-          <button id="clean-pool" class="button danger" type="button">清理资源池</button>
-          <button id="export-sehuatang" class="button subtle" type="button">导出色花堂</button>
-          <button id="export-x1080" class="button subtle" type="button">导出 x1080</button>
           <button class="button subtle" type="button" data-view="collect">
             <svg class="icon" aria-hidden="true"><use href="#i-radar"/></svg>去采集
           </button>
-          <button id="open-import-drawer" class="button subtle" type="button">导入 x1080</button>
+          <details id="pool-actions-menu" class="popover-menu">
+            <summary class="button subtle popover-trigger">
+              <svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
+              <span>数据管理</span>
+              <svg class="icon caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </summary>
+            <div class="popover-menu-panel">
+              <div class="popover-section-label">导入与导出</div>
+              <button id="open-import-drawer" class="menu-item" type="button">导入 x1080</button>
+              <button id="export-sehuatang" class="menu-item" type="button">导出色花堂</button>
+              <button id="export-x1080" class="menu-item" type="button">导出 x1080</button>
+              <hr class="menu-divider">
+              <button id="clean-pool" class="menu-item is-danger" type="button">清理资源池…</button>
+            </div>
+          </details>
         </div>
       </div>
       <div id="collect-results-stats" class="stat-strip loading-block">正在统计…</div>
       <div class="filter-bar">
-        <label class="filter-search">
-          <span class="sr-only">搜索采集结果</span>
-          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-          <input id="collect-search" type="search" placeholder="搜索标题、番号、作者…">
-        </label>
-        <label><span class="sr-only">来源筛选</span>
-          <select id="collect-source-filter"><option value="">全部来源</option></select>
-        </label>
-        <label><span class="sr-only">板块筛选</span>
-          <select id="collect-forum-filter"><option value="">全部板块</option></select>
-        </label>
-        <label><span class="sr-only">资源类型筛选</span>
-          <select id="collect-type-filter"><option value="">全部资源</option></select>
-        </label>
-        <label><span class="sr-only">状态筛选</span>
-          <select id="collect-status-filter">
-            <option value="">全部状态</option>
-            <option value="resources">有下载资源</option>
-            <option value="no-resources">无下载资源</option>
-            <option value="image">图文帖</option>
-            <option value="external">仅外链</option>
-            <option value="matched">已匹配影片</option>
-            <option value="incomplete">资料待补全</option>
-            <option value="unmatched">未匹配影片</option>
-          </select>
-        </label>
-        <label><span class="sr-only">排序方式</span>
-          <select id="collect-sort">
-            <option value="recent">最新采集</option>
-            <option value="published">最新发帖</option>
-            <option value="resources">资源最多</option>
-            <option value="images">图片最多</option>
-            <option value="title">标题顺序</option>
-          </select>
-        </label>
-        <label><span class="sr-only">每页数量</span>
-          <select id="collect-page-size">
-            <option value="12">12 / 页</option>
-            <option value="24">24 / 页</option>
-            <option value="48">48 / 页</option>
-          </select>
-        </label>
-        <button id="refresh-collect-results" class="icon-button" type="button" title="刷新采集结果" aria-label="刷新采集结果">
-          <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>
-        </button>
+        <div class="filter-row-main">
+          <label class="filter-search">
+            <span class="sr-only">搜索采集结果</span>
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="collect-search" type="search" placeholder="搜索标题、番号、作者…">
+          </label>
+          <label class="filter-compact"><span class="sr-only">排序方式</span>
+            <select id="collect-sort">
+              <option value="recent">最新采集</option>
+              <option value="published">最新发帖</option>
+              <option value="resources">资源最多</option>
+              <option value="images">图片最多</option>
+              <option value="title">标题顺序</option>
+            </select>
+          </label>
+          <label class="filter-compact"><span class="sr-only">每页数量</span>
+            <select id="collect-page-size">
+              <option value="12">12 / 页</option>
+              <option value="24">24 / 页</option>
+              <option value="48">48 / 页</option>
+            </select>
+          </label>
+          <button id="refresh-collect-results" class="icon-button" type="button" title="刷新采集结果" aria-label="刷新采集结果">
+            <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>
+          </button>
+        </div>
+        <div class="filter-row-facets">
+          <label><span class="sr-only">来源筛选</span>
+            <select id="collect-source-filter"><option value="">全部来源</option></select>
+          </label>
+          <label><span class="sr-only">板块筛选</span>
+            <select id="collect-forum-filter"><option value="">全部板块</option></select>
+          </label>
+          <label><span class="sr-only">资源类型筛选</span>
+            <select id="collect-type-filter"><option value="">全部资源</option></select>
+          </label>
+          <label><span class="sr-only">状态筛选</span>
+            <select id="collect-status-filter">
+              <option value="">全部状态</option>
+              <option value="resources">有下载资源</option>
+              <option value="no-resources">无下载资源</option>
+              <option value="image">图文帖</option>
+              <option value="external">仅外链</option>
+              <option value="matched">已匹配影片</option>
+              <option value="incomplete">资料待补全</option>
+              <option value="unmatched">未匹配影片</option>
+            </select>
+          </label>
+        </div>
       </div>
       <div id="collect-filter-summary" class="filter-summary" role="status" aria-live="polite"></div>
       <div id="collect-results" class="collection-grid loading-block">正在读取采集结果…</div>
@@ -492,9 +551,12 @@
               <span id="avfan-secret-state" class="secret-state"></span>
               <button id="login-avfan" class="button subtle" type="button">验证并保存登录态</button>
             </div>
-            <div class="inline-row">
-              <label class="check-inline"><input id="setting-auto-sync" type="checkbox"> 自动更新榜单</label>
-              <label>间隔（分钟）
+            <div class="toggle-tile">
+              <label class="switch-row">
+                <span class="switch-text"><b>自动更新榜单</b><small>按设定频率后台同步 AVFan 榜单</small></span>
+                <input id="setting-auto-sync" class="switch-input" type="checkbox">
+              </label>
+              <label class="toggle-tile-number">间隔（分钟）
                 <input id="setting-sync-interval" type="number" min="5" max="1440" step="5">
               </label>
             </div>
@@ -596,8 +658,16 @@
         <form id="proxy-form" class="settings-grid proxy-settings">
           <section id="proxy-notice" class="notice" role="status" aria-live="polite">正在读取网络代理配置…</section>
           <section class="panel settings-card">
-            <div class="settings-heading"><span class="service-badge net">NET</span><div><h2>全局代理</h2><p>为使用 inherit 的分源启用代理</p></div></div>
-            <label class="check-inline"><input id="proxy-enabled" type="checkbox"> 启用全局代理</label>
+            <div class="settings-heading settings-heading-split">
+              <div class="settings-heading-main">
+                <span class="service-badge net">NET</span>
+                <div><h2>全局代理</h2><p>为使用 inherit 的分源启用代理</p></div>
+              </div>
+              <label class="switch-inline" aria-label="启用全局代理">
+                <span>启用</span>
+                <input id="proxy-enabled" class="switch-input" type="checkbox">
+              </label>
+            </div>
             <label>代理 URL
               <input id="proxy-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://host:port">
             </label>
@@ -614,11 +684,14 @@
             <div id="proxy-sources" class="proxy-sources"></div>
           </section>
           <div class="settings-footer panel">
-            <label class="check-inline"><input id="proxy-test-before" type="checkbox"> 保存前探测固定 AVFan 目标</label>
+            <label class="switch-row compact footer-switch">
+              <span class="switch-text"><b>保存前探测固定 AVFan 目标</b></span>
+              <input id="proxy-test-before" class="switch-input" type="checkbox">
+            </label>
             <div class="heading-actions">
-              <button id="proxy-save" class="button primary" type="submit">保存并应用</button>
+              <button id="proxy-reset" class="button ghost danger-text" type="button">恢复引导配置</button>
               <button id="proxy-test" class="button subtle" type="button">测试当前草稿</button>
-              <button id="proxy-reset" class="button danger" type="button">恢复引导配置</button>
+              <button id="proxy-save" class="button primary" type="submit">保存并应用</button>
             </div>
           </div>
         </form>
@@ -692,7 +765,12 @@
         <label>排除关键词 <small class="fine-print">命中任一词则跳过</small>
           <textarea id="collection-plan-exclude" rows="2" placeholder="广告, 推广, 水印, 破解" spellcheck="false"></textarea>
         </label>
-        <label class="check-inline"><input id="collection-plan-enabled" type="checkbox" checked> 启用定时执行</label>
+        <div class="switch-list">
+          <label class="switch-row">
+            <span class="switch-text"><b>启用定时执行</b><small>按计划自动加入采集队列</small></span>
+            <input id="collection-plan-enabled" class="switch-input" type="checkbox" checked>
+          </label>
+        </div>
         <p class="fine-print">页码与关键词按抓取顺序生效；定时采集与手动采集共用同一队列，不会并发运行。保存后可在卡片上立即运行验证。</p>
         <div class="drawer-actions">
           <button id="collection-plan-save" class="button primary full" type="submit">保存计划</button>
@@ -775,7 +853,12 @@
         <label>CSV 文件
           <input id="momo-file" type="file" accept=".csv" required>
         </label>
-        <label class="check-inline"><input id="momo-dry-run" type="checkbox"> 仅分析，不写数据库</label>
+        <div class="switch-list">
+          <label class="switch-row">
+            <span class="switch-text"><b>仅分析，不写数据库</b><small>预演解析结果与去重统计</small></span>
+            <input id="momo-dry-run" class="switch-input" type="checkbox">
+          </label>
+        </div>
         <button id="momo-upload" class="button primary full" type="submit">上传并导入</button>
       </form>
       <div id="momo-upload-progress" class="upload-progress" role="progressbar"
@@ -813,7 +896,12 @@
         </label>
         <label>榜单 / 关键词<input id="subscription-query" type="text" placeholder="hot_24h 或搜索词"></label>
         <label>番号前缀<input id="subscription-prefix" type="text" placeholder="SSIS-,S1-"></label>
-        <label class="check-inline"><input id="subscription-auto-push" type="checkbox"> 自动推送</label>
+        <div class="switch-list">
+          <label class="switch-row">
+            <span class="switch-text"><b>自动推送</b><small>命中新片后自动提交到下载器</small></span>
+            <input id="subscription-auto-push" class="switch-input" type="checkbox">
+          </label>
+        </div>
         <button id="subscription-create" class="button primary full" type="submit">创建订阅</button>
       </form>
     </div>
@@ -838,10 +926,19 @@
         <label>番号前缀<input id="push-rule-prefix" type="text" placeholder="SSIS-,S1-"></label>
         <label>来源<input id="push-rule-sources" type="text" placeholder="sehuatang,agaghhh"></label>
         <label>优先级<input id="push-rule-priority" type="number" min="0" max="10000" value="100"></label>
-        <div class="check-row">
-          <label class="check-inline"><input id="push-rule-enabled" type="checkbox" checked> 启用</label>
-          <label class="check-inline"><input id="push-rule-auto" type="checkbox" checked> 自动执行</label>
-          <label class="check-inline"><input id="push-rule-notify" type="checkbox"> Telegram 通知</label>
+        <div class="switch-list">
+          <label class="switch-row">
+            <span class="switch-text"><b>启用规则</b></span>
+            <input id="push-rule-enabled" class="switch-input" type="checkbox" checked>
+          </label>
+          <label class="switch-row">
+            <span class="switch-text"><b>自动执行</b><small>匹配新增资源时自动触发投递</small></span>
+            <input id="push-rule-auto" class="switch-input" type="checkbox" checked>
+          </label>
+          <label class="switch-row">
+            <span class="switch-text"><b>Telegram 通知</b><small>投递提交后发送消息提醒</small></span>
+            <input id="push-rule-notify" class="switch-input" type="checkbox">
+          </label>
         </div>
         <div class="drawer-actions">
           <button id="push-rule-save" class="button primary" type="submit">创建规则</button>
@@ -864,8 +961,16 @@
         <label>监控目录<input id="archive-rule-watch" type="text" placeholder="/downloads/sehuatang" required></label>
         <label>输出目录<input id="archive-rule-output" type="text" placeholder="/media/movies" required></label>
         <label>最小占用秒数<input id="archive-rule-min-age" type="number" min="0" value="120"></label>
-        <label class="check-inline"><input id="archive-rule-delete" type="checkbox"> 解压成功后删除压缩包</label>
-        <label class="check-inline"><input id="archive-rule-enabled" type="checkbox" checked> 启用</label>
+        <div class="switch-list">
+          <label class="switch-row">
+            <span class="switch-text"><b>解压成功后删除压缩包</b><small>仅在校验解压完整后清理源文件</small></span>
+            <input id="archive-rule-delete" class="switch-input" type="checkbox">
+          </label>
+          <label class="switch-row">
+            <span class="switch-text"><b>启用规则</b></span>
+            <input id="archive-rule-enabled" class="switch-input" type="checkbox" checked>
+          </label>
+        </div>
         <div class="drawer-actions">
           <button id="archive-rule-save" class="button primary" type="submit">创建规则</button>
           <button id="archive-rule-cancel" class="button subtle" type="button" hidden>取消编辑</button>
