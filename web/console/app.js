@@ -1276,11 +1276,12 @@ function renderCollectionDetail(item) {
   if (images.length) {
     const gallery = el("section", { className: "detail-section" }, el("h3", { text: `原帖图片（${images.length}）` }));
     const shots = el("div", { className: "collection-gallery" });
-    for (const url of images) {
-      const shot = el("a", { className: "collection-shot", href: url, target: "_blank", rel: "noreferrer" });
-      const image = el("img", { src: url, alt: "", loading: "lazy" });
-      image.referrerPolicy = "no-referrer";
-      shot.append(image);
+    for (const [index, url] of images.entries()) {
+      const image = el("img", { src: url, alt: "", loading: "lazy", referrerPolicy: "no-referrer" });
+      const shot = el("button", {
+        className: "collection-shot", type: "button", "aria-label": `查看第 ${index + 1} 张原帖图片`, "aria-haspopup": "dialog",
+      }, image);
+      shot.addEventListener("click", () => openImagePreview(images, index, shot, "原帖图片"));
       shots.append(shot);
     }
     gallery.append(shots);
@@ -1469,6 +1470,8 @@ async function renderHomeContent(ranking = null) {
 }
 
 let detailMovieId = "";
+let imagePreviewURLs = [];
+let imagePreviewIndex = 0;
 async function openMovie(id) {
   if (!id) return;
   detailMovieId = id;
@@ -1499,8 +1502,43 @@ async function openMovie(id) {
 
 function closeMovie() {
   detailMovieId = "";
+  q("#image-preview-dialog").close();
   q("#movie-dialog").hidden = true;
   syncBodyLock();
+}
+
+function openImagePreview(urls, index, trigger, title = "图片预览") {
+  imagePreviewURLs = urls;
+  imagePreviewIndex = index;
+  q("#image-preview-title").textContent = title;
+  q("#image-preview-prev").hidden = urls.length < 2;
+  q("#image-preview-next").hidden = urls.length < 2;
+  renderImagePreview();
+  trigger.focus({ preventScroll: true });
+  q("#image-preview-dialog").showModal();
+}
+
+function renderImagePreview() {
+  const description = `第 ${imagePreviewIndex + 1} 张，共 ${imagePreviewURLs.length} 张`;
+  q("#image-preview-position").textContent = description;
+  const message = el("p", { role: "status", text: "正在加载图片…" });
+  const image = el("img", { alt: description, hidden: true, decoding: "async", referrerPolicy: "no-referrer" });
+  image.addEventListener("load", () => {
+    message.hidden = true;
+    image.hidden = false;
+  });
+  image.addEventListener("error", () => {
+    message.textContent = "这张图片加载失败。";
+  });
+  q("#image-preview-frame").replaceChildren(message, image);
+  image.src = imagePreviewURLs[imagePreviewIndex];
+}
+
+function stepImagePreview(offset) {
+  const total = imagePreviewURLs.length;
+  if (total < 2) return;
+  imagePreviewIndex = (imagePreviewIndex + offset + total) % total;
+  renderImagePreview();
 }
 
 function renderMovieDetail(movie, resources, embyItems = []) {
@@ -1587,11 +1625,12 @@ function renderMovieDetail(movie, resources, embyItems = []) {
       el("h3", { text: `剧照预览（${screenshots.length}）` }),
     );
     const grid = el("div", { className: "detail-gallery" });
-    for (const url of screenshots) {
-      const shot = el("a", { className: "detail-shot", href: url, target: "_blank", rel: "noreferrer" });
-      const image = el("img", { src: url, alt: "", loading: "lazy" });
-      image.referrerPolicy = "no-referrer";
-      shot.append(image);
+    for (const [index, url] of screenshots.entries()) {
+      const image = el("img", { src: url, alt: "", loading: "lazy", referrerPolicy: "no-referrer" });
+      const shot = el("button", {
+        className: "detail-shot", type: "button", "aria-label": `查看第 ${index + 1} 张剧照`, "aria-haspopup": "dialog",
+      }, image);
+      shot.addEventListener("click", () => openImagePreview(screenshots, index, shot, "剧照预览"));
       grid.append(shot);
     }
     gallery.append(grid);
@@ -4009,13 +4048,29 @@ function bindEvents() {
   q("#movie-dialog").addEventListener("click", (event) => {
     if (event.target.id === "movie-dialog") closeMovie();
   });
+  const imagePreviewDialog = q("#image-preview-dialog");
+  q("#image-preview-prev").addEventListener("click", () => stepImagePreview(-1));
+  q("#image-preview-next").addEventListener("click", () => stepImagePreview(1));
+  imagePreviewDialog.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    stepImagePreview(event.key === "ArrowLeft" ? -1 : 1);
+  });
+  imagePreviewDialog.addEventListener("click", (event) => {
+    if (event.target === imagePreviewDialog) imagePreviewDialog.close();
+  });
+  imagePreviewDialog.addEventListener("close", () => {
+    if (imagePreviewDialog.open) return;
+    imagePreviewURLs = [];
+    clear(q("#image-preview-frame"));
+  });
   q("#collection-drawer-close").addEventListener("click", closeCollectionDrawer);
   q("#collection-drawer-backdrop").addEventListener("click", closeCollectionDrawer);
   q("#task-log-dialog").addEventListener("close", (event) => {
     if (!event.currentTarget.open) stopTaskLog();
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || q("#pool-cleanup-confirm").open || q("#task-log-dialog").open) return;
+    if (event.key !== "Escape" || imagePreviewDialog.open || q("#pool-cleanup-confirm").open || q("#task-log-dialog").open) return;
     const openSideDrawer = qAll(".side-drawer").some((node) => !node.hidden);
     if (openSideDrawer) closeAllDrawers();
     else if (!q("#collection-drawer").hidden) closeCollectionDrawer();

@@ -988,6 +988,27 @@
     </section>
   </div>
 
+  <dialog id="image-preview-dialog" class="image-preview-dialog" aria-labelledby="image-preview-title">
+    <header class="image-preview-head">
+      <h2 id="image-preview-title">图片预览</h2>
+      <span id="image-preview-position" class="image-preview-position" role="status"></span>
+      <form method="dialog">
+        <button class="icon-button" type="submit" aria-label="关闭图片预览" autofocus>
+          <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </form>
+    </header>
+    <div class="image-preview-body">
+      <button id="image-preview-prev" class="icon-button image-preview-prev" type="button" aria-label="上一张" title="上一张（←）">
+        <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </button>
+      <div id="image-preview-frame" class="image-preview-frame"></div>
+      <button id="image-preview-next" class="icon-button" type="button" aria-label="下一张" title="下一张（→）">
+        <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </button>
+    </div>
+  </dialog>
+
   <div id="collection-drawer-backdrop" class="drawer-backdrop" hidden></div>
   <aside id="collection-drawer" class="collection-drawer" aria-label="采集帖子详情" hidden>
     <button id="collection-drawer-close" class="dialog-close collection-drawer-close" type="button" aria-label="关闭详情">
