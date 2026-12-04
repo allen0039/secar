@@ -7,6 +7,45 @@ import (
 	"mgb-light/internal/domain"
 )
 
+func TestResourcesForPostIncludesSharedWithoutDuplicates(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := domain.ContentPost{SourceID: "sehuatang", ExternalID: "first", Title: "first", URL: "https://fixture.invalid/first", BodyText: "original"}
+	second := domain.ContentPost{SourceID: "agaghhh", ExternalID: "second", Title: "second", URL: "https://fixture.invalid/second"}
+	shared := domain.Resource{AssetType: "magnet", URI: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Infohash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	unique := domain.Resource{AssetType: "magnet", URI: "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Infohash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+	if err := st.SaveContentBundle(ctx, &first, []domain.Resource{shared}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveContentBundle(ctx, &second, []domain.Resource{shared, unique}); err != nil {
+		t.Fatal(err)
+	}
+	firstResources, err := st.ResourcesForPost(ctx, first.ID)
+	if err != nil || len(firstResources) != 1 {
+		t.Fatalf("first resources = %#v, error = %v", firstResources, err)
+	}
+	secondResources, err := st.ResourcesForPost(ctx, second.ID)
+	if err != nil || len(secondResources) != 2 {
+		t.Fatalf("second resources = %#v, error = %v", secondResources, err)
+	}
+	matches := 0
+	for _, resource := range secondResources {
+		if resource.ID == firstResources[0].ID {
+			matches++
+		}
+	}
+	if matches != 1 {
+		t.Fatalf("shared resource appeared %d times in %#v", matches, secondResources)
+	}
+	empty, err := st.ResourcesForPost(ctx, "missing-post")
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("missing post resources = %#v, error = %v", empty, err)
+	}
+}
+
 func TestRecentContentPostsResourcesAndCollectionStats(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

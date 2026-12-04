@@ -247,16 +247,19 @@ func (s *Store) CollectionForumFacets(ctx context.Context, sourceIDs []string) (
 
 func (s *Store) ResourcesForPost(ctx context.Context, postID string) ([]domain.Resource, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT DISTINCT r.id, r.source_id, coalesce(r.post_id,''), coalesce(r.movie_id,''), r.asset_type,
+		SELECT r.id, r.source_id, coalesce(r.post_id,''), coalesce(r.movie_id,''), r.asset_type,
 			r.uri_hash, coalesce(r.infohash,''), coalesce(r.ed2k_hash,''), coalesce(r.torrent_sha1,''),
 			coalesce(r.name,''), coalesce(r.size_bytes,0), coalesce(r.quality_json,'[]'::jsonb)::text,
 			coalesce(r.subtitle_json,'[]'::jsonb)::text, coalesce(r.published_at,''),
 			coalesce(r.metadata_json,'{}'::jsonb)::text, r.created_at,
 			coalesce(p.body_text,'')
 		FROM resources r
-		LEFT JOIN resource_posts rp ON rp.resource_id = r.id AND rp.post_id = $1
 		LEFT JOIN content_posts p ON p.id = r.post_id
-		WHERE r.post_id = $1 OR rp.post_id = $1
+		WHERE r.id IN (
+			SELECT owned.id FROM resources owned WHERE owned.post_id = $1
+			UNION
+			SELECT linked.resource_id FROM resource_posts linked WHERE linked.post_id = $1
+		)
 		ORDER BY r.created_at, r.id`, postID)
 	if err != nil {
 		return nil, err

@@ -75,7 +75,8 @@ The root page provides:
 - x1080 CSV upload/import with source, forum, image metadata, streaming
   analysis progress, and idempotent reruns;
 - a unified resource pool for Sehuatang and imported x1080 posts, with
-  source filters and server-side pagination/search across the full library;
+  source filters and server-side pagination/search across the full library.
+  Page results load separately from the cached pool summary;
 - source-scoped exchange export for both Sehuatang and x1080, including
   image-only posts, unmatched resources, images, and post metadata;
 - push-rule create/edit/delete, preview, apply, and audit history;
@@ -148,10 +149,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.3.5
+docker pull ghcr.io/allen0039/secar:0.3.6
 ```
 
-`0.3.5` is the current public test release. Pin an exact version in production;
+`0.3.6` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -440,6 +441,8 @@ Key API groups:
 
 - `/api/imports` and `/api/imports/upload` for x1080 CSV jobs;
 - `/api/tasks/{id}/logs` for a task's execution timeline and status;
+- `/api/sehuatang/results?summary=0` for paginated pool items without global
+  aggregates, and `/api/sehuatang/summary` for pool statistics and facets;
 - `/api/exchange/export?source=sehuatang|x1080&format=zip` for source-scoped
   Sehuatang or x1080 export;
 - `/api/subscriptions`, `/api/subscription-runs` for ranking/search/forum

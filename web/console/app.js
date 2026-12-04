@@ -29,6 +29,13 @@ const state = {
     total: 0,
     facets: { forums: [], resource_types: [] },
     requestToken: 0,
+    controller: null,
+    loaded: false,
+    sources: [],
+    summaryLoadedAt: 0,
+    summaryAvailable: false,
+    summaryPromise: null,
+    summaryGeneration: 0,
   },
   forums: [],
   collectionForums: [],
@@ -236,6 +243,7 @@ async function api(path, options = {}) {
     method,
     headers,
     cache: "no-store",
+    signal: options.signal,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   });
   const raw = await response.text();
@@ -1054,35 +1062,91 @@ function applyCollectionFilters() {
 }
 
 function renderCollectionResults(data) {
-  const stats = data?.stats || {};
   const items = Array.isArray(data?.items) ? data.items : [];
-  state.collection.stats = stats;
   state.collection.items = items;
   state.collection.page = Number(data?.page) || 1;
   state.collection.pages = Math.max(1, Number(data?.pages) || 1);
   state.collection.total = Number(data?.total) || 0;
+  state.collection.loaded = true;
+  if (!state.collection.sources.length) state.collection.sources = data?.sources || [];
+  renderCollectionFilterOptions(items, state.collection.sources, state.collection.facets);
+  applyCollectionFilters();
+}
+
+function renderCollectionSummary(data) {
+  const stats = data?.stats || {};
+  state.collection.stats = stats;
+  state.collection.sources = data?.sources || [];
   state.collection.facets = data?.facets || { forums: [], resource_types: [] };
   renderCollectionStats(stats);
-  renderCollectionFilterOptions(items, data?.sources || [], state.collection.facets);
+  renderCollectionFilterOptions(state.collection.items, state.collection.sources, state.collection.facets);
   const meta = q("#collect-results-meta");
   if (meta) {
     meta.textContent = Number(stats.posts || 0)
       ? `共 ${Number(stats.posts || 0).toLocaleString("zh-CN")} 个帖子 · ${Number(stats.resources || 0).toLocaleString("zh-CN")} 个资源，最近采集 ${formatTime(stats.last_captured_at)}`
       : "采集完成后，帖子、番号、图片和资源会直接显示在这里。";
   }
-  applyCollectionFilters();
+}
+
+function loadCollectionSummary(force = false) {
+  const filters = state.collection;
+  if (force) {
+    filters.summaryLoadedAt = 0;
+    filters.summaryGeneration++;
+  }
+  if (filters.summaryPromise) return filters.summaryPromise;
+  if (filters.summaryLoadedAt && Date.now() - filters.summaryLoadedAt < 60000) return Promise.resolve();
+  const generation = filters.summaryGeneration;
+  filters.summaryPromise = api("/api/sehuatang/summary").then((data) => {
+    if (generation !== filters.summaryGeneration) return;
+    filters.summaryLoadedAt = Date.now();
+    filters.summaryAvailable = true;
+    renderCollectionSummary(data);
+  }).catch((error) => {
+    if (!filters.summaryAvailable && generation === filters.summaryGeneration) {
+      q("#collect-results-meta").textContent = "统计暂时不可用，可点击刷新重试。";
+      const statsNode = q("#collect-results-stats");
+      statsNode.className = "stat-strip";
+      statsNode.replaceChildren(emptyState("统计读取失败，请稍后刷新。"));
+    }
+  }).finally(() => {
+    filters.summaryPromise = null;
+    if (generation !== filters.summaryGeneration) loadCollectionSummary();
+  });
+  return filters.summaryPromise;
+}
+
+function startCollectionLoading() {
+  const filters = state.collection;
+  filters.controller?.abort();
+  filters.requestToken++;
+  const list = q("#collect-results");
+  list.setAttribute("aria-busy", "true");
+  q("#collect-pagination").hidden = true;
+  if (filters.loaded) {
+    list.classList.add("is-updating");
+    list.inert = true;
+    q("#collect-filter-summary").textContent = "正在更新结果，暂时显示上一次的内容…";
+  } else {
+    showLoading(list, "正在读取采集结果…");
+    q("#collect-filter-summary").textContent = "";
+  }
 }
 
 async function loadCollectionResults() {
+  window.clearTimeout(collectionSearchTimer);
   const list = q("#collect-results");
   const filters = state.collection;
-  const requestToken = ++filters.requestToken;
-  showLoading(list, "正在读取采集结果…");
+  startCollectionLoading();
+  const requestToken = filters.requestToken;
+  const controller = new AbortController();
+  filters.controller = controller;
   try {
     const params = new URLSearchParams({
       page: String(filters.page),
       page_size: String(filters.pageSize),
       sort: filters.sort,
+      summary: "0",
     });
     if (filters.query.trim()) params.set("q", filters.query.trim());
     let source = filters.source;
@@ -1097,20 +1161,25 @@ async function loadCollectionResults() {
     if (forum) params.set("forum", forum);
     if (filters.type) params.set("type", filters.type);
     if (filters.status) params.set("status", filters.status);
-    const data = await api(`/api/sehuatang/results?${params.toString()}`);
+    const data = await api(`/api/sehuatang/results?${params.toString()}`, { signal: controller.signal });
     if (requestToken !== filters.requestToken) return;
     renderCollectionResults(data);
   } catch (error) {
-    if (requestToken !== filters.requestToken) return;
-    const statsNode = q("#collect-results-stats");
-    clear(statsNode);
-    statsNode.className = "stat-strip";
-    statsNode.append(emptyState(error.message));
-    q("#collect-results-meta").textContent = "采集结果读取失败。";
-    clear(list);
-    list.className = "collection-grid";
-    list.append(emptyState(error.message));
-    q("#collect-pagination").hidden = true;
+    if (requestToken !== filters.requestToken || error.name === "AbortError") return;
+    if (filters.loaded) {
+      q("#collect-filter-summary").textContent = "结果更新失败，以下是上一次的内容。请点击刷新重试。";
+    } else {
+      list.className = "collection-grid";
+      list.replaceChildren(emptyState(`读取失败：${error.message}`));
+      q("#collect-filter-summary").textContent = "请点击刷新重试。";
+    }
+  } finally {
+    if (requestToken === filters.requestToken) {
+      filters.controller = null;
+      list.classList.remove("is-updating");
+      list.removeAttribute("aria-busy");
+      list.inert = false;
+    }
   }
 }
 
@@ -1383,7 +1452,7 @@ async function renderHomeContent(ranking = null) {
   }
   showLoading(container, "正在读取最新采集…");
   try {
-    const data = await api("/api/sehuatang/results?limit=8");
+    const data = await api("/api/sehuatang/results?limit=8&summary=0");
     const items = (data.items || []).slice(0, 8);
     clear(container);
     container.className = "collection-grid";
@@ -2484,7 +2553,7 @@ async function cleanPool(scope, value = "", label = "") {
       const result = status.result || {};
       toast(`已清理 ${result.posts_deleted || 0} 个帖子、${result.resources_deleted || 0} 个资源，保留 ${result.resources_retained || 0} 个关联资源`);
       state.collection.page = 1;
-      await loadPool();
+      await loadPool(true);
       return;
     }
     if (status.state === "failed" || status.state === "canceled") throw new Error(taskErrorMessage(status.error, status.kind));
@@ -2677,7 +2746,8 @@ function createTaskCard(task) {
   return card;
 }
 
-async function loadPool() {
+async function loadPool(forceSummary = false) {
+  loadCollectionSummary(forceSummary);
   await Promise.all([loadCollectionResults(), loadImports()]);
 }
 
@@ -3298,8 +3368,15 @@ async function pollRunningTasks() {
     const running = state.tasks.filter((task) => task.state === "running");
     const runningKinds = new Set(running.map((task) => task.kind));
     const finishedKinds = [...state.lastRunningKinds].filter((kind) => !runningKinds.has(kind));
+    const poolChanged = finishedKinds.some((kind) => ["sehuatang_sync", "momo_import", "pool_cleanup"].includes(kind));
+    if (poolChanged) {
+      state.collection.summaryLoadedAt = 0;
+      if (state.view === "pool") {
+        loadCollectionSummary(true);
+        await loadCollectionResults();
+      }
+    }
     if (finishedKinds.some((kind) => String(kind).startsWith("sehuatang"))) {
-      if (["pool", "home"].includes(state.view)) await loadCollectionResults();
       if (state.view === "collect") {
         await Promise.all([loadCollectTasks(), loadCollectionPlans()]);
         if (state.editingCollectionPlanId) await loadCollectionPlanRuns(state.editingCollectionPlanId);
@@ -3780,7 +3857,10 @@ function bindEvents() {
   q("#export-x1080").addEventListener("click", () => exportSource("agaghhh", "x1080"));
   q("#refresh-collect-results").addEventListener("click", () => withBusy(
     q("#refresh-collect-results"),
-    () => loadCollectionResults(),
+    () => {
+      loadCollectionSummary(true);
+      return loadCollectionResults();
+    },
   ).catch(reportError));
   const collectionFilters = {
     "#collect-search": "query",
@@ -3793,15 +3873,19 @@ function bindEvents() {
   for (const [selector, key] of Object.entries(collectionFilters)) {
     const node = q(selector);
     node.addEventListener(selector === "#collect-search" ? "input" : "change", (event) => {
+      window.clearTimeout(collectionSearchTimer);
       state.collection[key] = event.target.value;
       state.collection.page = 1;
-      if (key === "source") state.collection.forum = "";
+      if (key === "source") {
+        state.collection.forum = "";
+        renderCollectionFilterOptions(state.collection.items, state.collection.sources, state.collection.facets);
+      }
       if (key === "forum" && event.target.value.includes(":")) {
         state.collection.source = event.target.value.slice(0, event.target.value.indexOf(":"));
         q("#collect-source-filter").value = state.collection.source;
       }
       if (key === "query") {
-        window.clearTimeout(collectionSearchTimer);
+        startCollectionLoading();
         collectionSearchTimer = window.setTimeout(() => {
           loadCollectionResults().catch(reportError);
         }, 250);
@@ -3811,6 +3895,7 @@ function bindEvents() {
     });
   }
   q("#collect-page-size").addEventListener("change", (event) => {
+    window.clearTimeout(collectionSearchTimer);
     state.collection.pageSize = Number(event.target.value) || 12;
     state.collection.page = 1;
     loadCollectionResults().catch(reportError);

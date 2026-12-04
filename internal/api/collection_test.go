@@ -130,4 +130,21 @@ func TestSehuatangCollectionResults(t *testing.T) {
 	if body["total"] != float64(1) || len(filteredItems) != 1 {
 		t.Fatalf("filtered collection body = %#v", body)
 	}
+	status, body, _ = env.request(t, http.MethodGet,
+		"/api/sehuatang/results?page=1&page_size=1&source=agaghhh&summary=0", nil, "")
+	if status != http.StatusOK || body["total"] != float64(1) || body["stats"] != nil || body["facets"] != nil {
+		t.Fatalf("page-only collection status=%d body=%#v", status, body)
+	}
+	pageItems, _ := body["items"].([]any)
+	if len(pageItems) != 1 {
+		t.Fatalf("page-only items = %#v", pageItems)
+	}
+	status, body, _ = env.request(t, http.MethodGet, "/api/sehuatang/summary", nil, "")
+	stats, _ = body["stats"].(map[string]any)
+	facets, _ = body["facets"].(map[string]any)
+	forumFacets, _ = facets["forums"].([]any)
+	if status != http.StatusOK || stats["posts"] != float64(4) || stats["resources"] != float64(4) ||
+		len(forumFacets) == 0 || body["items"] != nil {
+		t.Fatalf("collection summary status=%d body=%#v", status, body)
+	}
 }

@@ -70,12 +70,6 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	stats, err := s.App.Store.CollectionStatsForSources(r.Context(), sourceIDs)
-	if err != nil {
-		s.internalError(w, err)
-		return
-	}
-
 	items := make([]collectionItemView, 0, len(posts))
 	movies := map[string]*domain.Movie{}
 	for _, post := range posts {
@@ -141,10 +135,49 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item)
 	}
 
-	facets, err := s.App.Store.CollectionForumFacets(r.Context(), sourceIDs)
+	pages := 1
+	if total > 0 {
+		pages = (total + pageSize - 1) / pageSize
+	}
+	result := map[string]any{
+		"source":    sehuatang.SourceID,
+		"sources":   sources,
+		"items":     items,
+		"page":      page,
+		"page_size": pageSize,
+		"pages":     pages,
+		"total":     total,
+	}
+	if values.Get("summary") != "0" {
+		summary, err := s.collectionSummaryData(r)
+		if err != nil {
+			s.internalError(w, err)
+			return
+		}
+		result["stats"] = summary["stats"]
+		result["facets"] = summary["facets"]
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) collectionSummary(w http.ResponseWriter, r *http.Request) {
+	summary, err := s.collectionSummaryData(r)
 	if err != nil {
 		s.internalError(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, summary)
+}
+
+func (s *Server) collectionSummaryData(r *http.Request) (map[string]any, error) {
+	sourceIDs, sources := collectionSourceCatalog()
+	stats, err := s.App.Store.CollectionStatsForSources(r.Context(), sourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	facets, err := s.App.Store.CollectionForumFacets(r.Context(), sourceIDs)
+	if err != nil {
+		return nil, err
 	}
 	forumViews := make([]map[string]any, 0, len(facets))
 	for _, facet := range facets {
@@ -168,24 +201,15 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 			"posts":     facet.Posts,
 		})
 	}
-	pages := 1
-	if total > 0 {
-		pages = (total + pageSize - 1) / pageSize
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"source":    sehuatang.SourceID,
-		"sources":   sources,
-		"stats":     stats,
-		"items":     items,
-		"page":      page,
-		"page_size": pageSize,
-		"pages":     pages,
-		"total":     total,
+	return map[string]any{
+		"source":  sehuatang.SourceID,
+		"sources": sources,
+		"stats":   stats,
 		"facets": map[string]any{
 			"forums":         forumViews,
 			"resource_types": []string{"magnet", "ed2k", "torrent_file", "subtitle_file", "archive_file", "image_file", "external_link"},
 		},
-	})
+	}, nil
 }
 
 func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {

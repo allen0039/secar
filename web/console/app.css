@@ -808,6 +808,7 @@ input[type="checkbox"] { width: 1rem; min-height: 0; height: 1rem; padding: 0; a
 .filter-summary { margin: .35rem 0; color: var(--muted); font-size: .7rem; min-height: 1rem; }
 
 .collection-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .7rem; }
+#collect-results.is-updating { opacity: .58; }
 .collection-card {
   overflow: hidden;
   border: 1px solid var(--line);
