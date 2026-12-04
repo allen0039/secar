@@ -83,8 +83,8 @@ The root page provides:
   image-only posts, unmatched resources, images, and post metadata;
 - push-rule create/edit/delete, preview, apply, and audit history;
 - Emby coverage, webhook ingestion, library sync, and missing-metadata counts;
-- local recommendations driven by views, rankings, and actor/maker/series/tag
-  affinity.
+- local recommendations led by accepted push history, with browse, rankings,
+  and actor/maker/series/tag affinity as secondary inputs.
 
 The task log refreshes while open. It shows the current phase, progress, elapsed
 time, and any terminal error. CSV imports report rows read during analysis and
@@ -139,9 +139,16 @@ with cover, performers, maker, series, rating, and description.
   payload size are validated before import.
 - **ED2K**: parsed and deduplicated globally; qBittorrent never receives ED2K.
   CloudDrive2 receives only `ed2k://` URIs and deduplicates by ED2K hash.
-- **Recommendations**: exposures and views are recorded locally; ranking,
-  recency, actor/maker/series/tag affinity, and already-seen penalties are
-  combined into a deterministic score.
+- **Recommendations**: accepted push history (from `delivery_attempts`) is the
+  primary signal, matched on actor/series/maker/tags. Detail views and searches
+  are a low-weight auxiliary signal, and ranking position, rating and release
+  recency only reorder non-matching movies; with no accepted history the
+  previous hot ordering is kept. A delivery counts only when a target actually
+  accepted the submission (`delivery_attempts.status = 'success'`): previews,
+  queued jobs, duplicates and failed submissions never count. Movies the target
+  accepted and that later failed keep their signal. Cards prefer movies that are
+  not yet pushed and hold a locally deliverable resource; each card carries one
+  real reason (for example "和已推送影片同系列" or "近期热门").
 
 ## Docker deployment
 
@@ -151,10 +158,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.3.10
+docker pull ghcr.io/allen0039/secar:0.3.11
 ```
 
-`0.3.10` is the current public test release. Pin an exact version in production;
+`0.3.11` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -459,7 +466,11 @@ Key API groups:
 - `/api/archive/rules`, `/api/archive/runs`, `/api/archive/extract` for
   automatic archive extraction;
 - `/api/exchange/export|import|import/upload` for JSON/ZIP exchange;
-- `/api/recommendations` and `/api/movies/{id}/view` for recommendations;
+- `/api/recommendations` and `/api/movies/{id}/view` for recommendations.
+  Each entry keeps the previous fields (`movie`, `score`, `reasons`,
+  `ranking_score`, `last_ranked_at`) and adds `reason` (one display line) and
+  `has_deliverable_resource`. Raw delivery records, links and target details are
+  never exposed;
 - `/api/javdb/search` and `/api/movies/{id}/enrich/javdb` for optional JavDB.
 
 Telegram bot commands are `/status`, `/search`, `/push`, and `/subscriptions`.

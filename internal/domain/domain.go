@@ -245,11 +245,19 @@ type WatchEvent struct {
 }
 
 type Recommendation struct {
-	Movie        Movie    `json:"movie"`
-	Score        float64  `json:"score"`
-	Reasons      []string `json:"reasons,omitempty"`
-	RankingScore float64  `json:"ranking_score,omitempty"`
-	LastRankedAt string   `json:"last_ranked_at,omitempty"`
+	Movie   Movie    `json:"movie"`
+	Score   float64  `json:"score"`
+	Reasons []string `json:"reasons,omitempty"`
+	// Reason is the single display line the console renders on a card, for
+	// example "和已推送影片同系列". It never mentions delivery history unless a
+	// delivery-derived attribute actually matched.
+	Reason string `json:"reason,omitempty"`
+	// HasDeliverableResource is true only when the local library holds a
+	// resource an existing delivery target accepts. It is never guessed from a
+	// link.
+	HasDeliverableResource bool    `json:"has_deliverable_resource"`
+	RankingScore           float64 `json:"ranking_score,omitempty"`
+	LastRankedAt           string  `json:"last_ranked_at,omitempty"`
 }
 
 type DryRunCandidate struct {

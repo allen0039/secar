@@ -487,6 +487,60 @@ func TestCloudDrive2ConcurrentApplySubmitsOnce(t *testing.T) {
 	}
 }
 
+func TestCloudDrive2RecordsAcceptedPushAndSkipsDuplicateEvidence(t *testing.T) {
+	fake, service, st, movie, resource := newCloudDriveFixture(t)
+	ctx := context.Background()
+	result, err := service.Apply(ctx, movie, resource, "/115/Downloads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	successes, err := successAttempts(ctx, st, result.Job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successes != 1 {
+		t.Fatalf("accepted push wrote %d success attempts, want 1", successes)
+	}
+
+	// A remote-existing duplicate is not a new acceptance, so it must not add a
+	// second success row.
+	other := domain.Movie{NormalizedCode: "DUP-002", Title: "duplicate fixture"}
+	if err := st.UpsertMovie(ctx, &other); err != nil {
+		t.Fatal(err)
+	}
+	duplicateResource := domain.Resource{
+		SourceID: "sehuatang", MovieID: other.ID, AssetType: "magnet",
+		URI:      "magnet:?xt=urn:btih:" + strings.Repeat("1", 40),
+		Infohash: strings.Repeat("1", 40), Name: "DUP-002 magnet",
+	}
+	if err := st.UpsertResource(ctx, &duplicateResource); err != nil {
+		t.Fatal(err)
+	}
+	fake.seedOffline(duplicateResource.Infohash, cd2pb.OfflineFileStatus_OFFLINE_DOWNLOADING)
+	duplicate, err := service.Apply(ctx, other, duplicateResource, "/115/Downloads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !duplicate.Duplicate {
+		t.Fatalf("remote-existing apply = %#v", duplicate)
+	}
+	duplicateSuccesses, err := successAttempts(ctx, st, duplicate.Job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duplicateSuccesses != 0 {
+		t.Fatalf("duplicate wrote %d success attempts, want 0", duplicateSuccesses)
+	}
+}
+
+func successAttempts(ctx context.Context, st *store.Store, jobID string) (int, error) {
+	var count int
+	err := st.DB().QueryRowContext(ctx,
+		`SELECT count(*) FROM delivery_attempts WHERE job_id = $1 AND status = 'success'`,
+		jobID).Scan(&count)
+	return count, err
+}
+
 func openDeliveryStore(t *testing.T) *store.Store {
 	t.Helper()
 	st, _ := storetest.New(t)

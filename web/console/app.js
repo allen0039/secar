@@ -535,7 +535,7 @@ function createCover(url, label, className = "cover", fallbackURL = "") {
   return cover;
 }
 
-function createMovieCard(movie, rank = 0) {
+function createMovieCard(movie, rank = 0, reason = "") {
   const performers = normalizePerformers(movie);
   const card = el(
     "article",
@@ -554,6 +554,7 @@ function createMovieCard(movie, rank = 0) {
     el("span", { className: "rating", text: movie.rating ? `★ ${Number(movie.rating).toFixed(1)}` : "" }),
     el("span", { className: "movie-meta", text: movie.release_date || "" }),
   );
+  const reasonLine = reason ? el("p", { className: "movie-reason", text: reason }) : null;
   card.append(
     el(
       "div",
@@ -564,6 +565,7 @@ function createMovieCard(movie, rank = 0) {
         className: "movie-meta",
         text: [performers.slice(0, 2).join(" · "), movie.maker || ""].filter(Boolean).join(" · "),
       }),
+      reasonLine,
       footer,
     ),
   );
@@ -585,7 +587,18 @@ function renderMovies(container, movies, emptyMessage) {
     container.append(emptyState(emptyMessage));
     return;
   }
-  for (const movie of movies) container.append(createMovieCard(movie, movie?.rank || 0));
+  for (const movie of movies) {
+    container.append(createMovieCard(movie, movie?.rank || 0, movie?.reason || ""));
+  }
+}
+
+// recommendationCards keeps the server's per-card reason. The movie payload
+// itself stays untouched so a card opened from a recommendation is identical to
+// the same card opened from a ranking.
+function recommendationCards(payload) {
+  return (payload?.recommendations || [])
+    .filter((item) => item && item.movie)
+    .map((item) => ({ ...item.movie, reason: item.reason || "" }));
 }
 
 function collectionAssetLabel(type) {
@@ -1472,8 +1485,8 @@ async function renderHomeContent(ranking = null) {
     showLoading(container, "正在计算推荐…");
     try {
       const data = await api("/api/recommendations?limit=10");
-      const movies = (data.recommendations || []).map((item) => item.movie).filter(Boolean);
-      renderMovies(container, movies, "浏览或搜索几部影片后，这里会出现推荐。");
+      const movies = recommendationCards(data);
+      renderMovies(container, movies, "还没有可推荐的影片，先同步榜单或推送一部影片。");
     } catch (error) {
       renderMovies(container, [], error.message);
     }
@@ -1903,10 +1916,10 @@ async function loadRecommendations() {
   state.discoverKind = "recommend";
   try {
     const data = await api("/api/recommendations?limit=30");
-    const movies = (data.recommendations || []).map((item) => item.movie).filter(Boolean);
-    q("#ranking-meta").textContent = "根据最近浏览与搜索生成";
+    const movies = recommendationCards(data);
+    q("#ranking-meta").textContent = "以成功推送历史为主要依据";
     q("#search-count").textContent = `${movies.length} 个推荐`;
-    renderMovies(container, movies, "浏览或搜索几部影片后，这里会出现推荐。");
+    renderMovies(container, movies, "还没有可推荐的影片，先同步榜单或推送一部影片。");
   } catch (error) {
     renderMovies(container, [], error.message);
   }

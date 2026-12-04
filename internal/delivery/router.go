@@ -5,18 +5,20 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 
+	"mgb-light/internal/deliveryroute"
 	"mgb-light/internal/domain"
 )
 
 var safeComponent = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 const (
-	TargetQBittorrent = "qbittorrent"
-	TargetCloudDrive2 = "cloud" + "drive2"
-	DefaultSourceID   = "sehuatang"
-	SourceAgaghhh     = "agaghhh"
+	TargetQBittorrent = deliveryroute.TargetQBittorrent
+	TargetCloudDrive2 = deliveryroute.TargetCloudDrive2
+	DefaultSourceID   = deliveryroute.SourceSehuatang
+	SourceAgaghhh     = deliveryroute.SourceAgaghhh
 )
 
 var ErrUnsupportedRoute = errors.New("unsupported delivery route")
@@ -67,16 +69,51 @@ func RouteForSource(sourceID, assetType string) (string, error) {
 	return target, nil
 }
 
-var sourceRoutes = map[string]map[string]string{
-	DefaultSourceID: {
-		"magnet":       TargetQBittorrent,
-		"torrent_file": TargetQBittorrent,
-		"ed2k":         TargetCloudDrive2,
-	},
-	SourceAgaghhh: {
-		"magnet": TargetCloudDrive2,
-		"ed2k":   TargetCloudDrive2,
-	},
+var sourceRoutes = buildSourceRoutes()
+
+func buildSourceRoutes() map[string]map[string]string {
+	routes := map[string]map[string]string{}
+	for _, route := range deliveryroute.Routes() {
+		if routes[route.SourceID] == nil {
+			routes[route.SourceID] = map[string]string{}
+		}
+		routes[route.SourceID][route.AssetType] = route.Target
+	}
+	return routes
+}
+
+// DeliverableRoute is one (source, asset type) pair the router can send to a
+// target that actually supports that asset type. It is the single source of
+// truth for "this resource is locally deliverable", so recommendation code does
+// not invent its own asset rules.
+type DeliverableRoute struct {
+	SourceID  string
+	AssetType string
+	Target    string
+}
+
+// DeliverableRoutes lists every supported route in a deterministic order.
+func DeliverableRoutes() []DeliverableRoute {
+	sources := make([]string, 0, len(sourceRoutes))
+	for source := range sourceRoutes {
+		sources = append(sources, source)
+	}
+	sort.Strings(sources)
+	assets := []string{"ed2k", "magnet", "torrent_file"}
+	out := make([]DeliverableRoute, 0, len(sources)*len(assets))
+	for _, source := range sources {
+		for _, asset := range assets {
+			target, ok := sourceRoutes[source][asset]
+			if !ok {
+				continue
+			}
+			if !Capability(target, asset).Supported {
+				continue
+			}
+			out = append(out, DeliverableRoute{SourceID: source, AssetType: asset, Target: target})
+		}
+	}
+	return out
 }
 
 func normalizeTarget(target string) string {

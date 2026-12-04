@@ -376,3 +376,41 @@ func TestConsoleSeparatesDeliveryHistoryFromTaskCenter(t *testing.T) {
 		t.Fatal("downloads view still owns the background task loader")
 	}
 }
+
+func TestConsoleRendersRecommendationReason(t *testing.T) {
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(script)
+	for _, want := range []string{
+		// One real reason per recommendation card, taken from the API payload.
+		`function recommendationCards(payload)`,
+		`reason: item.reason || ""`,
+		`createMovieCard(movie, movie?.rank || 0, movie?.reason || "")`,
+		`className: "movie-reason"`,
+		// Both recommendation surfaces use the shared helper so home and discover
+		// stay consistent.
+		`const movies = recommendationCards(data);`,
+		`以成功推送历史为主要依据`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("console recommendations are missing %q", want)
+		}
+	}
+	// The old copy claimed the list came from browsing even when it did not.
+	if strings.Contains(source, `根据最近浏览与搜索生成`) {
+		t.Fatal("discover still claims recommendations come from browsing")
+	}
+	if strings.Contains(source, `浏览或搜索几部影片后，这里会出现推荐。`) {
+		t.Fatal("empty recommendation copy still only mentions browsing")
+	}
+
+	css, err := Files.ReadFile("console/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), ".movie-reason") {
+		t.Fatal("recommendation reason has no style")
+	}
+}

@@ -58,7 +58,7 @@ func TestStoreQueriesDoNotDeadlock(t *testing.T) {
 				_, err := st.ExportExchange(runCtx, "", "sehuatang", 100, false)
 				errs <- err
 			default:
-				_, err := st.RecommendationSignals(runCtx, 365, 100)
+				_, err := st.RecommendationDeliveryHistory(runCtx, 365, 100)
 				errs <- err
 			}
 		}(index)

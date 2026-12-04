@@ -342,6 +342,16 @@ func (s *Service) apply(ctx context.Context, movie domain.Movie, resource domain
 	}
 	job.State = domain.DeliverySubmitted
 	job.ExternalID = hash
+	// Record the acceptance like qBittorrent does, so delivery history has a
+	// durable success row for this target too. cloudDrive2 accepted the offline
+	// task here (Success == true), while the duplicate path above never reaches
+	// this point. Attempt bookkeeping is best effort: the submission stands.
+	if _, attemptErr := s.cfg.Store.AppendDeliveryAttempt(ctx, job.ID, "success", "", "",
+		job.UpdatedAt, time.Now().UTC()); attemptErr != nil &&
+		!errors.Is(attemptErr, store.ErrAttemptLimit) {
+		slog.Default().Warn("record CloudDrive2 delivery attempt failed",
+			"job", job.ID, "error", attemptErr.Error())
+	}
 	resultPath := ""
 	if len(result.GetResultFilePaths()) > 0 {
 		resultPath = result.GetResultFilePaths()[0]

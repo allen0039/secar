@@ -1159,6 +1159,15 @@ input[type="checkbox"].switch-input:disabled {
   overflow: hidden;
 }
 .movie-meta { color: var(--muted); font-size: .68rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.movie-reason {
+  margin: 0;
+  color: var(--accent);
+  font-size: .66rem;
+  font-weight: 620;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .movie-footer { display: flex; align-items: center; justify-content: space-between; gap: .4rem; margin-top: .15rem; min-height: 1.2rem; }
 .rating:not(:empty) {
   display: inline-flex;

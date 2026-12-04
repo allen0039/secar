@@ -171,3 +171,41 @@ func TestDeliveryKeyUsesAssetSpecificHash(t *testing.T) {
 		t.Fatalf("magnet delivery key = %q", got)
 	}
 }
+
+// DeliverableRoutes is the single source of truth the recommendation candidate
+// SQL uses to decide whether a stored resource can be handed to a target. It must
+// agree with RouteForSource and stay limited to asset types the target supports.
+func TestDeliverableRoutesMatchRoutingAndCapabilities(t *testing.T) {
+	routes := DeliverableRoutes()
+	if len(routes) == 0 {
+		t.Fatal("no deliverable routes")
+	}
+	seen := map[string]bool{}
+	for _, route := range routes {
+		key := route.SourceID + "/" + route.AssetType
+		if seen[key] {
+			t.Fatalf("duplicate deliverable route %s", key)
+		}
+		seen[key] = true
+		target, err := RouteForSource(route.SourceID, route.AssetType)
+		if err != nil {
+			t.Fatalf("deliverable route %s is not routable: %v", key, err)
+		}
+		if target != route.Target {
+			t.Fatalf("deliverable route %s target = %q, RouteForSource = %q",
+				key, route.Target, target)
+		}
+		if !Capability(target, route.AssetType).Supported {
+			t.Fatalf("deliverable route %s targets an unsupported asset type", key)
+		}
+	}
+	// The unsupported pair must never be advertised as deliverable.
+	for _, route := range routes {
+		if route.SourceID == SourceAgaghhh && route.AssetType == "torrent_file" {
+			t.Fatal("agaghhh torrent_file is not routable but was listed as deliverable")
+		}
+	}
+	if len(routes) != 5 {
+		t.Fatalf("deliverable route count = %d, want the 5 supported pairs", len(routes))
+	}
+}
