@@ -219,7 +219,7 @@ func (a *App) SaveArchiveRule(ctx context.Context, rule *store.ArchiveRule) erro
 
 // StartArchiveExtract runs one extraction pass as a background task.
 func (a *App) StartArchiveExtract() (*tasks.Operation, error) {
-	return a.Tasks.Start("archives:extract", "archive_extract", "Extract downloaded archives", 2*time.Hour,
+	return a.Tasks.Start("archives:extract", "archive_extract", "解压下载文件", 2*time.Hour,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			progress(2, "正在扫描监控目录")
 			result, err := a.ExtractArchivesOnce(ctx)

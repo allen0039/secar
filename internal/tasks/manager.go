@@ -128,7 +128,7 @@ func (m *Manager) StartWithOptions(key, kind, label string, timeout time.Duratio
 		Kind:      kind,
 		Label:     label,
 		State:     StateRunning,
-		Message:   "starting",
+		Message:   "正在启动",
 		StartedAt: started,
 		quiet:     options.QuietUntilProgress,
 	}
@@ -156,19 +156,19 @@ func (m *Manager) StartWithOptions(key, kind, label string, timeout time.Duratio
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			item.State = StateCanceled
-			item.Message = "timed out"
-			item.Error = "task timed out"
+			item.Message = "任务超时"
+			item.Error = "任务运行超时"
 		case ctx.Err() != nil:
 			item.State = StateCanceled
-			item.Message = "canceled"
-			item.Error = "task canceled"
+			item.Message = "任务已取消"
+			item.Error = "任务已取消"
 		case err != nil:
 			item.State = StateFailed
-			item.Message = "failed"
+			item.Message = "任务失败"
 			item.Error = err.Error()
 		default:
 			item.State = StateSucceeded
-			item.Message = "completed"
+			item.Message = "任务完成"
 			item.Progress = 100
 			item.Result = result
 		}

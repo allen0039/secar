@@ -40,6 +40,20 @@ var ErrAVFanCookieIncomplete = errors.New("AVFan cookie is incomplete: remember_
 
 var avfanRankingKinds = []string{"hot_24h", "hot_7d", "hot_30d", "fanza_ranking"}
 
+var avfanRankingLabels = map[string]string{
+	"hot_24h":       "24 小时热度榜",
+	"hot_7d":        "7 天热度榜",
+	"hot_30d":       "30 天热度榜",
+	"fanza_ranking": "FANZA 排行",
+}
+
+func avfanRankingLabel(kind string) string {
+	if label := avfanRankingLabels[kind]; label != "" {
+		return label
+	}
+	return kind
+}
+
 type App struct {
 	Config       config.Config
 	Logger       *slog.Logger
@@ -819,7 +833,7 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 	if cleanup != nil {
 		options.Done = func() { cleanup(path) }
 	}
-	return a.Tasks.StartWithOptions("momo:import", "momo_import", "Import x1080 CSV", 6*time.Hour,
+	return a.Tasks.StartWithOptions("momo:import", "momo_import", "导入 x1080 CSV", 6*time.Hour,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			if !a.poolWrites.TryRLock() {
 				return nil, ErrPoolCleanupBusy
@@ -952,13 +966,13 @@ func (a *App) StartAVFanSync(kind string, pages int, enrich bool) (*tasks.Operat
 		pages = 10
 	}
 	canonical := avfan.CanonicalKind(kind)
-	return a.Tasks.Start("avfan:"+canonical, "avfan_ranking", "Sync AVFan "+canonical, 30*time.Minute,
+	return a.Tasks.Start("avfan:"+canonical, "avfan_ranking", "同步 AVFan "+avfanRankingLabel(canonical), 30*time.Minute,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			summaries := make([]RankingSyncSummary, 0, pages)
 			batchAt := time.Now().UTC()
 			entries := 0
 			for page := 1; page <= pages; page++ {
-				progress(((page-1)*95)/pages, fmt.Sprintf("正在读取 %s 榜单第 %d/%d 页", canonical, page, pages))
+				progress(((page-1)*95)/pages, fmt.Sprintf("正在读取 %s第 %d/%d 页", avfanRankingLabel(canonical), page, pages))
 				summary, err := a.SyncAVFanPage(ctx, canonical, page, batchAt, enrich, func(percent int, message string) {
 					progress(((page-1)*95+20+percent*75/100)/pages, message)
 				})
@@ -985,7 +999,7 @@ func (a *App) StartAVFanSearch(query string, enrich bool, limit int) (*tasks.Ope
 	if limit <= 0 || limit > maxLimit {
 		limit = maxLimit
 	}
-	return a.Tasks.Start("avfan:search", "avfan_search", "Search AVFan: "+query, 15*time.Minute,
+	return a.Tasks.Start("avfan:search", "avfan_search", "搜索 AVFan："+query, 15*time.Minute,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			progress(5, "正在搜索 AVFan")
 			movies, warnings, err := a.SearchAVFan(ctx, query, enrich, limit, func(percent int, message string) {
@@ -1057,7 +1071,7 @@ func (a *App) StartSehuatangSync(options SehuatangSyncOptions) (*tasks.Operation
 }
 
 func (a *App) StartAVFanAutoSync() (*tasks.Operation, error) {
-	return a.Tasks.Start("avfan:auto", "avfan_auto_sync", "Automatic AVFan ranking update", 45*time.Minute,
+	return a.Tasks.Start("avfan:auto", "avfan_auto_sync", "自动更新 AVFan 榜单", 45*time.Minute,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			summaries := make([]RankingSyncSummary, 0, len(avfanRankingKinds))
 			failures := []string{}
@@ -1068,7 +1082,7 @@ func (a *App) StartAVFanAutoSync() (*tasks.Operation, error) {
 				if err := ctx.Err(); err != nil {
 					return summaries, err
 				}
-				progress((index*45)/len(avfanRankingKinds), "fetching "+kind)
+				progress((index*45)/len(avfanRankingKinds), "正在获取 "+avfanRankingLabel(kind))
 				ranking, err := client.Ranking(ctx, kind, 1)
 				if err != nil {
 					a.Logger.Warn("automatic AVFan ranking update failed", "kind", kind, "error", proxy.RedactText(err.Error()))
@@ -1097,7 +1111,7 @@ func (a *App) StartAVFanAutoSync() (*tasks.Operation, error) {
 				if detailChallenge || ctx.Err() != nil {
 					break
 				}
-				progress(45+(index*50)/len(rankings), "enriching "+ranking.Kind)
+				progress(45+(index*50)/len(rankings), "正在补全 "+avfanRankingLabel(ranking.Kind)+"详情")
 				for entryIndex := range ranking.Entries {
 					entry := &ranking.Entries[entryIndex]
 					if entry.Movie.ExternalID == "" {

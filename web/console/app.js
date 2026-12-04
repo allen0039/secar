@@ -108,6 +108,65 @@ const taskEventLabels = {
   failed: "任务失败",
   canceled: "任务已取消",
 };
+const legacyTaskLabels = {
+  "Automatic AVFan ranking update": "自动更新 AVFan 榜单",
+  "Scheduled Emby sync": "定时同步 Emby 媒体库",
+  "Scheduled subscription checks": "定时检查订阅",
+  "Scheduled collection plans": "定时执行采集计划",
+  "Scheduled delivery refresh": "定时刷新投递状态",
+  "Scheduled cover repair": "定时修复影片封面",
+  "Scheduled archive extraction": "定时解压下载文件",
+  "Sync Emby library": "同步 Emby 媒体库",
+  "Repair movie covers": "修复影片封面",
+  "Extract downloaded archives": "解压下载文件",
+  "Import x1080 CSV": "导入 x1080 CSV",
+};
+const taskKindLabels = {
+  avfan_auto_sync: "自动更新 AVFan 榜单",
+  avfan_ranking: "同步 AVFan 榜单",
+  avfan_search: "搜索 AVFan",
+  subscription_run: "运行订阅",
+  collection_plan: "定时执行采集计划",
+  delivery_refresh: "定时刷新投递状态",
+  cover_repair: "修复影片封面",
+  archive_extract: "解压下载文件",
+  emby_sync: "同步 Emby 媒体库",
+  momo_import: "导入 x1080 CSV",
+  sehuatang_sync: "采集资源",
+  pool_cleanup: "清理资源池",
+};
+const taskMessageLabels = {
+  starting: "正在启动",
+  completed: "任务完成",
+  failed: "任务失败",
+  canceled: "任务已取消",
+  "timed out": "任务超时",
+};
+
+function taskDisplayLabel(task) {
+  const label = String(task?.label || "").trim();
+  if (!label) return taskKindLabels[task?.kind] || "后台任务";
+  if (legacyTaskLabels[label]) return legacyTaskLabels[label];
+  let match = label.match(/^Sync AVFan (.+)$/);
+  if (match) return `同步 AVFan ${kindLabels[match[1]] || match[1]}`;
+  match = label.match(/^Search AVFan:\s*(.*)$/);
+  if (match) return `搜索 AVFan：${match[1]}`;
+  match = label.match(/^Run subscription\s+(.+)$/);
+  if (match) return `运行订阅：${match[1]}`;
+  return label;
+}
+
+function taskDisplayMessage(message) {
+  const text = String(message || "").trim();
+  if (!text) return "";
+  if (taskMessageLabels[text]) return taskMessageLabels[text];
+  let match = text.match(/^fetching (.+)$/);
+  if (match) return `正在获取 ${kindLabels[match[1]] || match[1]}`;
+  match = text.match(/^enriching (.+)$/);
+  if (match) return `正在补全 ${kindLabels[match[1]] || match[1]}详情`;
+  return text;
+}
+
 const taskLogTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 let openTaskLogSession = null;
 
@@ -1849,7 +1908,7 @@ async function waitForSearchTask(taskId, token) {
     if (card) {
       card.querySelector(".status-badge").textContent = taskStateLabels[task.state] || task.state;
       card.querySelector(".task-progress i").style.width = `${Math.max(5, Number(task.progress) || 0)}%`;
-      card.querySelector("p").textContent = `${task.message || "处理中"} ${task.progress || 0}%`;
+      card.querySelector("p").textContent = `${taskDisplayMessage(task.message) || "处理中"} ${task.progress || 0}%`;
     }
     if (task.state === "succeeded") {
       const movies = task.result?.movies || [];
@@ -2658,11 +2717,12 @@ function progressBar(value, className) {
 }
 
 function taskLogButton(task) {
+  const label = taskDisplayLabel(task);
   return el("button", {
     className: "text-button",
     type: "button",
-    text: "查看日志",
-    attrs: { "aria-label": `查看日志：${task.label || "任务"}`, "aria-haspopup": "dialog" },
+    text: "查看详情",
+    attrs: { "aria-label": `查看详情：${label || "任务"}`, "aria-haspopup": "dialog" },
     onClick: () => openTaskLog(task),
   });
 }
@@ -2677,7 +2737,7 @@ function openTaskLog(task) {
   stopTaskLog();
   const session = { id: task.id, signature: null, timer: null };
   openTaskLogSession = session;
-  q("#task-log-title").textContent = task.label || "任务详情";
+  q("#task-log-title").textContent = taskDisplayLabel(task);
   q("#task-log-state").className = "status-badge";
   q("#task-log-state").textContent = "读取中";
   q("#task-log-duration").textContent = "";
@@ -2719,8 +2779,8 @@ function renderTaskLog(session, { task, entries = [], omitted = 0, omitted_after
     ? `${running ? "已运行" : "耗时"} ${elapsed >= 60 ? `${Math.floor(elapsed / 60)} 分 ` : ""}${elapsed % 60} 秒` : "";
   q("#task-log-percent").textContent = `${task.progress}%`;
   q("#task-log-progress").value = task.progress;
-  q("#task-log-note").textContent = task.error === "task timed out" ? "超过任务运行时限。"
-    : task.error === "task canceled" ? "任务已停止。"
+  q("#task-log-note").textContent = ["task timed out", "任务运行超时"].includes(task.error) ? "超过任务运行时限。"
+    : ["task canceled", "任务已取消"].includes(task.error) ? "任务已停止。"
     : task.error ? taskErrorMessage(task.error, task.kind)
     : running ? "运行中 · 每 2 秒更新" : "任务已结束 · 以下为执行记录";
 
@@ -2731,7 +2791,7 @@ function renderTaskLog(session, { task, entries = [], omitted = 0, omitted_after
   const follow = scroll.hidden || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 24;
   const rows = entries.map((entry) => {
     const terminal = ["succeeded", "failed", "canceled"].includes(entry.event);
-    const message = entry.message === "timed out" ? "任务超时" : taskEventLabels[entry.event] || entry.message;
+    const message = taskEventLabels[entry.event] || taskDisplayMessage(entry.message);
     return el("li", { className: `task-log-entry${terminal ? " is-terminal" : ""}${entry.event === "failed" ? " is-failed" : ""}` },
       el("time", { dateTime: entry.at, title: formatTime(entry.at), text: taskLogTime.format(new Date(entry.at)) }),
       el("span", { className: "task-log-step", text: `${entry.progress}%` }),
@@ -2745,11 +2805,12 @@ function renderTaskLog(session, { task, entries = [], omitted = 0, omitted_after
 
 function createCompactTask(task) {
   const warningCount = Array.isArray(task.result?.warnings) ? task.result.warnings.length : 0;
+  const message = taskDisplayMessage(task.message);
   return el(
     "div",
     { className: "compact-item", dataset: { taskId: task.id } },
     el("span", { className: `status-badge ${task.state}`, text: taskStateLabels[task.state] || task.state }),
-    el("span", {}, el("b", { text: task.label }), el("small", { text: `${task.message || ""}${warningCount ? ` · ${warningCount} 条详情未补全` : ""}` })),
+    el("span", {}, el("b", { text: taskDisplayLabel(task) }), el("small", { text: `${message}${warningCount ? ` · ${warningCount} 条详情未补全` : ""}` })),
     el("span", {}, task.state === "running" ? progressBar(task.progress, "progress-bar")
       : el("small", { text: formatTime(task.finished_at || task.started_at) }), taskLogButton(task)),
   );
@@ -2758,13 +2819,14 @@ function createCompactTask(task) {
 function createTaskCard(task) {
   const card = el("article", { className: "task-card", dataset: { taskId: task.id } });
   const warningCount = Array.isArray(task.result?.warnings) ? task.result.warnings.length : 0;
+  const message = taskDisplayMessage(task.message);
   const copy = el(
     "div",
     { className: "task-card-copy" },
     el("span", { className: `status-badge ${task.state}`, text: taskStateLabels[task.state] || task.state }),
-    el("h3", { text: task.label }),
+    el("h3", { text: taskDisplayLabel(task) }),
     el("p", {
-      text: `${task.message || ""}${task.state === "running" ? ` ${task.progress || 0}%` : ""}${warningCount ? ` · ${warningCount} 条详情未补全` : ""}`,
+      text: `${message}${task.state === "running" ? ` ${task.progress || 0}%` : ""}${warningCount ? ` · ${warningCount} 条详情未补全` : ""}`,
     }),
   );
   if (task.state === "running") copy.append(progressBar(task.progress, "progress-bar task-progress"));
@@ -3349,8 +3411,8 @@ function renderTaskPill() {
   const progress = Math.round(running.reduce((sum, task) => sum + Number(task.progress || 0), 0) / running.length);
   const first = running[0];
   pill.className = "task-pill is-running";
-  label.textContent = running.length === 1 ? `${shortTaskName(first.label)} ${progress}%` : `${running.length} 个任务 ${progress}%`;
-  pill.title = running.map((task) => `${task.label} ${task.progress || 0}%`).join("\n");
+  label.textContent = running.length === 1 ? `${shortTaskName(taskDisplayLabel(first))} ${progress}%` : `${running.length} 个任务 ${progress}%`;
+  pill.title = running.map((task) => `${taskDisplayLabel(task)} ${task.progress || 0}%`).join("\n");
   renderPopoverTasks(state.tasks.slice(0, 5));
 }
 
@@ -3358,6 +3420,9 @@ function shortTaskName(label) {
   const text = String(label || "后台任务");
   if (text.includes("定时采集")) return "定时采集";
   if (text.includes("榜单")) return "同步中";
+  if (text.includes("订阅")) return "检查订阅";
+  if (text.includes("投递") || text.includes("刷新")) return "刷新中";
+  if (text.includes("封面")) return "修复封面";
   if (text.includes("采集") || text.includes("Search") || text.includes("search")) return "采集中";
   if (text.includes("导入") || text.includes("Import")) return "导入中";
   if (text.includes("Emby")) return "Emby";
@@ -3387,8 +3452,8 @@ function renderPopoverTasks(tasks) {
       "div",
       { className: "popover-task" },
       el("div", { className: "popover-task-copy" },
-        el("b", { text: task.label }),
-        el("small", { text: task.state === "running" ? `${task.message || ""} ${task.progress || 0}%`
+        el("b", { text: taskDisplayLabel(task) }),
+        el("small", { text: task.state === "running" ? `${taskDisplayMessage(task.message)} ${task.progress || 0}%`
           : `${taskStateLabels[task.state] || task.state} · ${formatShortTime(task.finished_at)}` })),
       el("div", { className: "popover-task-actions" }, taskLogButton(task), task.state === "running" && cancel),
       task.state === "running" && progressBar(task.progress, "progress-bar"),

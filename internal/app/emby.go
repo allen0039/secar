@@ -33,7 +33,7 @@ type EmbySyncResult struct {
 }
 
 func (a *App) StartEmbySync() (*tasks.Operation, error) {
-	return a.Tasks.Start("emby:sync", "emby_sync", "Sync Emby library", 30*time.Minute,
+	return a.Tasks.Start("emby:sync", "emby_sync", "同步 Emby 媒体库", 30*time.Minute,
 		func(ctx context.Context, _ func(int, string)) (any, error) {
 			return a.SyncEmby(ctx)
 		})

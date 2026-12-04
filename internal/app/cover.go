@@ -60,7 +60,7 @@ func (a *App) StartCoverRepair(limit int) (*tasks.Operation, error) {
 	if limit <= 0 || limit > 5000 {
 		limit = 200
 	}
-	return a.Tasks.Start("covers:repair", "cover_repair", "Repair movie covers", 2*time.Hour,
+	return a.Tasks.Start("covers:repair", "cover_repair", "修复影片封面", 2*time.Hour,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			movies, err := a.Store.MoviesNeedingCover(ctx, limit)
 			if err != nil {

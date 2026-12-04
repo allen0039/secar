@@ -116,7 +116,7 @@ func (a *App) StartSubscriptionRun(id string) (*tasks.Operation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.Tasks.Start("subscription:"+id, "subscription_run", "Run subscription "+item.Name,
+	return a.Tasks.Start("subscription:"+id, "subscription_run", "运行订阅："+item.Name,
 		30*time.Minute, func(ctx context.Context, progress func(int, string)) (any, error) {
 			return a.runSubscription(ctx, id, progress)
 		})

@@ -769,7 +769,7 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 		// Reuse the manual API's task key so an automatic sync cannot overlap
 		// a user-triggered one; the second caller gets ErrAlreadyRunning.
 		value, err := application.RunTaskSerialized(jobCtx, "emby:sync", "emby_sync",
-			"Scheduled Emby sync", 30*time.Minute, func(ctx context.Context) (any, error) {
+			"定时同步 Emby 媒体库", 30*time.Minute, func(ctx context.Context) (any, error) {
 				return application.SyncEmby(ctx)
 			})
 		if err != nil {
@@ -790,7 +790,7 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 		return time.Minute
 	}, func(jobCtx context.Context) error {
 		value, err := application.RunTaskSerialized(jobCtx, "subscriptions:due", "subscription_run",
-			"Scheduled subscription checks", 30*time.Minute, func(ctx context.Context) (any, error) {
+			"定时检查订阅", 30*time.Minute, func(ctx context.Context) (any, error) {
 				return application.RunDueSubscriptions(ctx)
 			})
 		if errors.Is(err, tasks.ErrAlreadyRunning) {
@@ -809,7 +809,7 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 		return 30 * time.Second
 	}, func(jobCtx context.Context) error {
 		value, err := application.RunTaskSerialized(jobCtx, "collection-plans:due",
-			"collection_plan", "Scheduled collection plans", 45*time.Minute,
+			"collection_plan", "定时执行采集计划", 45*time.Minute,
 			func(ctx context.Context) (any, error) {
 				return application.RunDueCollectionPlans(ctx)
 			})
@@ -829,7 +829,7 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 		return 2 * time.Minute
 	}, func(jobCtx context.Context) error {
 		_, err := application.RunTaskSerialized(jobCtx, "deliveries:refresh", "delivery_refresh",
-			"Scheduled delivery refresh", 15*time.Minute, func(ctx context.Context) (any, error) {
+			"定时刷新投递状态", 15*time.Minute, func(ctx context.Context) (any, error) {
 				return application.RefreshActiveDeliveries(ctx)
 			})
 		if errors.Is(err, tasks.ErrAlreadyRunning) {
@@ -842,7 +842,7 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 			return time.Duration(cfg.Automation.CoverRepairIntervalMin) * time.Minute
 		}, func(jobCtx context.Context) error {
 			_, err := application.RunTaskSerialized(jobCtx, "covers:repair", "cover_repair",
-				"Scheduled cover repair", 2*time.Hour, func(ctx context.Context) (any, error) {
+				"定时修复影片封面", 2*time.Hour, func(ctx context.Context) (any, error) {
 					return application.RepairCoversOnce(ctx, cfg.Automation.CoverRepairLimit)
 				})
 			if errors.Is(err, tasks.ErrAlreadyRunning) {
@@ -856,7 +856,7 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 			return time.Duration(cfg.Automation.ArchiveIntervalMin) * time.Minute
 		}, func(jobCtx context.Context) error {
 			_, err := application.RunTaskSerialized(jobCtx, "archives:extract", "archive_extract",
-				"Scheduled archive extraction", 2*time.Hour, func(ctx context.Context) (any, error) {
+				"定时解压下载文件", 2*time.Hour, func(ctx context.Context) (any, error) {
 					return application.ExtractArchivesOnce(ctx)
 				})
 			if errors.Is(err, tasks.ErrAlreadyRunning) {

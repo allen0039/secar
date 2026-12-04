@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestManagerEvictsOldestCompletedTasks(t *testing.T) {
@@ -134,6 +136,17 @@ func TestManagerLogTracksLiveAndTerminalProgress(t *testing.T) {
 	if !ok || final.Task.State != StateFailed || final.Task.Error != "storage unavailable" || len(final.Entries) != 3 ||
 		final.Entries[1].Message != "processed 42 of 100" || final.Entries[2].Event != "failed" || final.Entries[2].Progress != 42 {
 		t.Fatalf("finished log = %#v", final)
+	}
+}
+
+func TestLogTextTruncatesOnRuneBoundary(t *testing.T) {
+	text := strings.Repeat("中文任务日志", maxLogTextBytes)
+	got := LogText(text)
+	if !utf8.ValidString(got) || !strings.HasSuffix(got, "…") {
+		t.Fatalf("truncated log is not valid UTF-8 or lacks ellipsis: %q", got)
+	}
+	if len(got) > maxLogTextBytes {
+		t.Fatalf("truncated log is %d bytes, limit is %d", len(got), maxLogTextBytes)
 	}
 }
 
