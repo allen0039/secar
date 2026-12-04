@@ -269,6 +269,30 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	return stats, nil
 }
 
+// DashboardCounts returns the five counts the console dashboard renders using a
+// single query, instead of the per-table scan Stats() performs for diagnostics.
+func (s *Store) DashboardCounts(ctx context.Context) (map[string]int64, error) {
+	var movies, resources, posts, rankings, deliveries int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT
+			(SELECT count(*) FROM movies),
+			(SELECT count(*) FROM resources),
+			(SELECT count(*) FROM content_posts),
+			(SELECT count(*) FROM ranking_snapshots),
+			(SELECT count(*) FROM delivery_jobs)`,
+	).Scan(&movies, &resources, &posts, &rankings, &deliveries)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return map[string]int64{
+		"movies":            movies,
+		"resources":         resources,
+		"content_posts":     posts,
+		"ranking_snapshots": rankings,
+		"delivery_jobs":     deliveries,
+	}, nil
+}
+
 func now() time.Time { return time.Now().UTC() }
 
 func (s *Store) EnsureSource(ctx context.Context, id, kind, name, baseURL string) error {
@@ -1176,23 +1200,6 @@ func (s *Store) ContentPostByExternalID(ctx context.Context, sourceID, externalI
 	_ = json.Unmarshal([]byte(warningsJSON), &post.ParseWarnings)
 	decodeContentPostMetadata(metadataJSON, &post)
 	return &post, nil
-}
-
-func (s *Store) UpsertResourceMatch(ctx context.Context, movieID string, candidate domain.Candidate) error {
-	if movieID == "" || candidate.Resource.ID == "" {
-		return errors.New("movie and resource are required")
-	}
-	if candidate.Status == "" {
-		return errors.New("match status is required")
-	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO resource_matches(id, movie_id, resource_id, score, reason, status, created_at)
-		VALUES($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT(movie_id, resource_id) DO UPDATE SET score=excluded.score,
-			reason=excluded.reason, status=excluded.status, created_at=excluded.created_at
-	`, stableID("match", movieID, candidate.Resource.ID), movieID, candidate.Resource.ID,
-		candidate.Score, candidate.Reason, string(candidate.Status), now())
-	return mapError(err)
 }
 
 func scanResourceRow(row rowScanner, resource *domain.Resource) error {

@@ -17,24 +17,23 @@ import (
 )
 
 type collectionItemView struct {
-	Post               domain.ContentPost `json:"post"`
-	SourceID           string             `json:"source_id,omitempty"`
-	SourceName         string             `json:"source_name,omitempty"`
-	ForumName          string             `json:"forum_name,omitempty"`
-	ForumGroup         string             `json:"forum_group,omitempty"`
-	ForumKind          string             `json:"forum_kind,omitempty"`
-	ThreadType         string             `json:"thread_type,omitempty"`
-	Excerpt            string             `json:"excerpt,omitempty"`
-	Movie              *domain.Movie      `json:"movie,omitempty"`
-	MovieStatus        string             `json:"movie_status"`
-	MovieMissingFields []string           `json:"movie_missing_fields,omitempty"`
-	Resources          []resourceView     `json:"resources"`
-	ResourceTypes      []string           `json:"resource_types"`
-	ImageCount         int                `json:"image_count"`
-	TotalSize          int64              `json:"total_size"`
-	SizeHint           int64              `json:"size_hint,omitempty"`
-	SizeComplete       bool               `json:"size_complete"`
-	SearchText         string             `json:"search_text,omitempty"`
+	Post          domain.ContentPost `json:"post"`
+	SourceID      string             `json:"source_id,omitempty"`
+	SourceName    string             `json:"source_name,omitempty"`
+	ForumName     string             `json:"forum_name,omitempty"`
+	ForumGroup    string             `json:"forum_group,omitempty"`
+	ForumKind     string             `json:"forum_kind,omitempty"`
+	ThreadType    string             `json:"thread_type,omitempty"`
+	Excerpt       string             `json:"excerpt,omitempty"`
+	Movie         *domain.Movie      `json:"movie,omitempty"`
+	MovieStatus   string             `json:"movie_status"`
+	Resources     []resourceView     `json:"resources"`
+	ResourceTypes []string           `json:"resource_types"`
+	ImageCount    int                `json:"image_count"`
+	TotalSize     int64              `json:"total_size"`
+	SizeHint      int64              `json:"size_hint,omitempty"`
+	SizeComplete  bool               `json:"size_complete"`
+	SearchText    string             `json:"search_text,omitempty"`
 }
 
 var collectionSources = []struct {
@@ -131,7 +130,7 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 			}
 			item.Movie = movie
 		}
-		item.MovieStatus, item.MovieMissingFields = collectionMovieState(item.Movie)
+		item.MovieStatus = collectionMovieState(item.Movie)
 		items = append(items, item)
 	}
 
@@ -375,24 +374,14 @@ func metadataString(metadata map[string]any, key string) string {
 	return strings.TrimSpace(value)
 }
 
-func collectionMovieState(movie *domain.Movie) (string, []string) {
+// collectionMovieState only reports whether a post is linked to a movie.
+// Whether that movie still lacks metadata is left to the detail view; the
+// pool no longer ranks or flags by metadata completeness.
+func collectionMovieState(movie *domain.Movie) string {
 	if movie == nil {
-		return "unmatched", nil
+		return "unmatched"
 	}
-	missing := make([]string, 0, 3)
-	if strings.TrimSpace(movie.CoverURL) == "" {
-		missing = append(missing, "封面")
-	}
-	if strings.TrimSpace(movie.Description) == "" {
-		missing = append(missing, "简介")
-	}
-	if len(movie.Performers) == 0 {
-		missing = append(missing, "女优")
-	}
-	if len(missing) > 0 {
-		return "incomplete", missing
-	}
-	return "matched", nil
+	return "matched"
 }
 
 var collectionSizeHintPattern = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|MB|G|M)\b`)

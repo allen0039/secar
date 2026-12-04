@@ -37,18 +37,20 @@ type dashboardView struct {
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	token := s.ensureCSRF(w, r)
-	stats, _ := s.App.Store.Stats(r.Context())
-	counts := map[string]int64{}
-	for _, key := range []string{"movies", "resources", "content_posts", "ranking_snapshots", "delivery_jobs"} {
-		counts[key] = stats.TableCounts[key]
+	ctx := r.Context()
+	migration, _ := s.App.Store.MigrationVersion(ctx)
+	counts, err := s.App.Store.DashboardCounts(ctx)
+	if err != nil {
+		s.internalError(w, err)
+		return
 	}
 	var ranking *domain.Ranking
-	if value, err := s.App.Store.LatestRanking(r.Context(), "avfan", "hot_24h"); err == nil {
+	if value, err := s.App.Store.LatestRanking(ctx, "avfan", "hot_24h"); err == nil {
 		ranking = value
 	}
-	deliveries, _ := s.App.Store.DeliveryJobs(r.Context(), 12)
+	deliveries, _ := s.App.Store.DeliveryJobs(ctx, 12)
 	writeJSON(w, http.StatusOK, dashboardView{
-		CSRFToken: token, Version: s.Version, Migration: stats.Migration,
+		CSRFToken: token, Version: s.Version, Migration: migration,
 		Counts: counts, Integrations: s.App.Integrations.View(),
 		Ranking: ranking, Tasks: s.App.Tasks.Recent(12), Deliveries: deliveries,
 	})
@@ -294,7 +296,17 @@ func (s *Server) movieResources(w http.ResponseWriter, r *http.Request) {
 			CD2Capability: cd2Capability(resource.AssetType),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"movie": movie, "resources": views})
+	inLibrary := false
+	if s.App.Config.Emby.Enabled {
+		if value, err := s.App.Store.EmbyInLibrary(r.Context(), movie.ID); err == nil {
+			inLibrary = value
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"movie":           movie,
+		"resources":       views,
+		"emby_in_library": inLibrary,
+	})
 }
 
 func (s *Server) resourceLink(w http.ResponseWriter, r *http.Request) {

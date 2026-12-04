@@ -49,6 +49,16 @@ func (s *Store) EmbyItemByEmbyID(ctx context.Context, embyID string) (*domain.Em
 	return scanEmbyItem(row)
 }
 
+func (s *Store) EmbyInLibrary(ctx context.Context, movieID string) (bool, error) {
+	var inLibrary bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM emby_items WHERE movie_id = $1)`, movieID).Scan(&inLibrary)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return inLibrary, nil
+}
+
 func (s *Store) EmbyItemsForMovie(ctx context.Context, movieID string) ([]domain.EmbyItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, emby_id, name, coalesce(path,''), coalesce(code,''),

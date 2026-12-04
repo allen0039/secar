@@ -3,7 +3,6 @@ const state = {
   view: "home",
   dashboard: null,
   settings: null,
-  embyStats: null,
   rankingKind: "hot_24h",
   searchMode: "local",
   discoverKind: "hot_24h",
@@ -599,23 +598,8 @@ function collectionTypeText(item) {
 }
 
 function collectionMovieStatus(item) {
-  const movie = item?.movie || null;
-  const status = String(item?.movie_status || "");
-  if (status === "matched") return { label: "已匹配", className: "succeeded", missing: [] };
-  if (status === "incomplete") {
-    return {
-      label: "资料待补全",
-      className: "running",
-      missing: Array.isArray(item?.movie_missing_fields) ? item.movie_missing_fields : [],
-    };
-  }
-  if (!movie) return { label: "未匹配", className: "failed", missing: [] };
-  const missing = [];
-  if (!movie.cover_url) missing.push("封面");
-  if (!movie.description) missing.push("简介");
-  if (!(movie.performers || []).length) missing.push("女优");
-  if (missing.length) return { label: "资料待补全", className: "running", missing };
-  return { label: "已匹配", className: "succeeded", missing: [] };
+  if (!item?.movie) return { label: "未匹配", className: "failed" };
+  return { label: "已匹配", className: "succeeded" };
 }
 
 function collectionResourceStatus(item) {
@@ -912,8 +896,6 @@ function createCollectionCard(item) {
   const movie = item.movie || null;
   const resources = item.resources || [];
   const code = movie?.normalized_code || "NO CODE";
-  const status = collectionMovieStatus(item);
-  const resourceStatus = collectionResourceStatus(item);
   const cover = collectionCover(item, code);
   const card = el(
     "article",
@@ -924,12 +906,6 @@ function createCollectionCard(item) {
       attrs: { "aria-label": `查看 ${post.title || "采集结果"} 详情` },
     },
     cover,
-  );
-  const badges = el(
-    "div",
-    { className: "collection-card-badges" },
-    el("span", { className: `status-badge ${status.className}`, text: status.label }),
-    resourceStatus ? el("span", { className: `status-badge ${resourceStatus.className}`, text: resourceStatus.label }) : false,
   );
   const metaLine = [
     item.source_name || "",
@@ -958,7 +934,6 @@ function createCollectionCard(item) {
   card.append(el(
     "div",
     { className: "collection-card-body" },
-    badges,
     el("span", { className: "movie-code", text: code }),
     el("h3", { className: "collection-title", text: post.title || movie?.title || "未命名采集结果", title: post.title || "" }),
     el("p", { className: "collection-card-meta", text: metaLine }),
@@ -1284,12 +1259,8 @@ function renderCollectionDetail(item) {
   copy.append(el("h2", { text: post.title || movie?.title || "未命名采集结果" }));
   if (movie?.title && movie.title !== post.title) copy.append(el("p", { className: "detail-description", text: movie.title }));
   if (item.excerpt) copy.append(el("p", { className: "detail-description", text: item.excerpt }));
-  if (status.missing.length) {
-    copy.append(el(
-      "p",
-      { className: "notice is-warn" },
-      `影片资料待补全：缺少${status.missing.join("、")}。帖子、图片和资源已经采集完成。`,
-    ));
+  if (!movie) {
+    copy.append(el("p", { className: "notice is-warn", text: "这个帖子还没有匹配到影片，资源可以直接复制使用。" }));
   }
   const meta = el("div", { className: "meta-grid" });
   for (const [label, value] of [
@@ -1446,24 +1417,20 @@ function setReadiness(node, ready, okLabel, fallback) {
 }
 
 async function loadDashboard() {
-  const [dashboard, emby] = await Promise.allSettled([
-    api("/api/dashboard"),
-    api("/api/emby/stats"),
-  ]);
+  const [dashboard] = await Promise.allSettled([api("/api/dashboard")]);
   if (dashboard.status === "rejected") throw dashboard.reason;
-  renderDashboard(dashboard.value, emby.status === "fulfilled" ? emby.value : null);
+  renderDashboard(dashboard.value);
 }
 
-function renderDashboard(data, emby) {
+function renderDashboard(data) {
   state.dashboard = data;
   state.settings = data.integrations;
-  state.embyStats = emby;
   state.csrf = data.csrf_token || state.csrf;
   const counts = data.counts || {};
   q("#stat-movies").textContent = Number(counts.movies || 0).toLocaleString("zh-CN");
   q("#stat-resources").textContent = Number(counts.resources || 0).toLocaleString("zh-CN");
   q("#stat-deliveries").textContent = Number(counts.delivery_jobs || 0).toLocaleString("zh-CN");
-  q("#stat-emby").textContent = emby ? `${Number(emby.coverage_percent || 0).toFixed(0)}%` : "—";
+  q("#stat-posts").textContent = Number(counts.content_posts || 0).toLocaleString("zh-CN");
   const integrations = data.integrations || {};
   setReadiness(q("#ready-avfan"), Boolean(integrations.avfan_cookie_present), "已连接", "未配置");
   setReadiness(q("#ready-sehuatang"), Boolean(integrations.integrated_sources_ready), "就绪", "待配置");
@@ -1543,13 +1510,9 @@ async function openMovie(id) {
   clear(content);
   content.append(el("p", { className: "loading-block", text: "正在读取影片与资源…" }));
   try {
-    const [data, emby] = await Promise.all([
-      api(`/api/movies/${encodeURIComponent(id)}/resources`),
-      api(`/api/movies/${encodeURIComponent(id)}/emby`).catch(() => null),
-    ]);
+    const data = await api(`/api/movies/${encodeURIComponent(id)}/resources`);
     if (detailMovieId !== id) return;
-    const embyItems = Array.isArray(emby?.items) ? emby.items : [];
-    renderMovieDetail(data.movie, data.resources || [], embyItems);
+    renderMovieDetail(data.movie, data.resources || [], Boolean(data.emby_in_library));
     api(`/api/movies/${encodeURIComponent(id)}/view`, {
       method: "POST",
       body: { event_type: "view", source: "console" },
@@ -1602,7 +1565,7 @@ function stepImagePreview(offset) {
   renderImagePreview();
 }
 
-function renderMovieDetail(movie, resources, embyItems = []) {
+function renderMovieDetail(movie, resources, embyInLibrary = false) {
   const content = q("#movie-detail");
   clear(content);
   const performers = normalizePerformers(movie);
@@ -1617,7 +1580,7 @@ function renderMovieDetail(movie, resources, embyItems = []) {
     toast("番号已复制");
   }).catch(reportError));
   codeRow.append(copyCode);
-  if (embyItems.length) codeRow.append(el("span", { className: "status-badge succeeded", text: "Emby 已入库" }));
+  if (embyInLibrary) codeRow.append(el("span", { className: "status-badge succeeded", text: "Emby 已入库" }));
   copy.append(codeRow);
   copy.append(el("h2", { id: "dialog-title", text: movie.title || "未命名影片" }));
   if (movie.rating) {
@@ -2344,87 +2307,27 @@ function renderArchiveRuns(items) {
 }
 
 async function loadHealth() {
-  const [emby, scrape, unscraped] = await Promise.allSettled([
-    api("/api/emby/stats"),
-    api("/api/stats/scrape"),
-    api("/api/movies/unscraped?limit=12"),
-  ]);
-  state.embyStats = emby.status === "fulfilled" ? emby.value : null;
-  renderEmbyStats(state.embyStats, emby.status === "rejected" ? emby.reason : null);
-  renderScrapeStats(
-    scrape.status === "fulfilled" ? scrape.value : null,
-    unscraped.status === "fulfilled" ? unscraped.value.movies || [] : [],
-    scrape.status === "rejected" ? scrape.reason : null,
-  );
-}
-
-function renderEmbyStats(stats, error) {
-  const container = q("#emby-stats");
+  const container = q("#library-stats");
+  if (!container) return;
+  let counts = state.dashboard?.counts || null;
+  if (!counts) {
+    try {
+      const data = await api("/api/dashboard");
+      state.dashboard = data;
+      counts = data.counts || {};
+    } catch (error) {
+      clear(container);
+      container.className = "stat-grid";
+      container.append(emptyState(error.message));
+      return;
+    }
+  }
   clear(container);
   container.className = "stat-grid";
-  if (error || !stats) return container.append(emptyState(error?.message || "Emby 状态不可用"));
-  for (const [label, value, note] of [
-    ["条目", stats.items, "Emby 影片"],
-    ["已关联", stats.linked_movies, "本地影片"],
-    ["覆盖率", `${Number(stats.coverage_percent || 0).toFixed(1)}%`, "库同步"],
-    ["缺失", stats.movies_without_emby, "本地无 Emby"],
-  ]) {
-    container.append(el("article", { className: "stat-card" },
-      el("span", { text: label }), el("strong", { text: String(value ?? "—") }), el("small", { text: note })));
-  }
-}
-
-function renderScrapeStats(stats, movies, error) {
-  const container = q("#scrape-stats");
-  clear(container);
-  container.className = "health-grid";
-  const list = q("#unscraped-list");
-  clear(list);
-  list.className = "compact-list";
-  if (error || !stats) {
-    container.append(emptyState(error?.message || "刮削统计不可用"));
-    return;
-  }
-  const ratio = Number(stats.scrape_complete_ratio || 0);
-  const progressCard = el(
-    "article",
-    { className: "health-card" },
-    el("div", { className: "health-card-head" },
-      el("span", { text: "刮削完整率" }),
-      el("strong", { text: `${ratio.toFixed(1)}%` })),
-    progressBar(ratio, "progress-bar large"),
-    el("small", { text: `${stats.complete || 0} / ${stats.movies || 0} 部影片四项完整` }),
-  );
-  const distribution = el(
-    "article",
-    { className: "health-card" },
-    el("h3", { text: "缺项分布" }),
-    el("div", { className: "distribution-list" },
-      ...[
-        ["封面", stats.missing_cover],
-        ["简介", stats.missing_description],
-        ["女优", stats.missing_performers],
-        ["片商", stats.missing_maker],
-        ["番号", stats.missing_code],
-      ].map(([label, value]) => el("div", { className: "distribution-row" },
-        el("span", { text: label }), el("b", { text: String(value ?? 0) })))),
-  );
-  container.append(progressCard, distribution);
-  if (!movies.length) {
-    list.append(emptyState("当前没有待补全的影片。"));
-    return;
-  }
-  for (const movie of movies) {
-    const button = el("button", { className: "compact-item compact-button", type: "button" },
-      el("span", { className: "status-badge failed", text: "待补全" }),
-      el("span", {}, el("b", { text: movie.normalized_code || "NO CODE" }),
-        el("small", { text: movie.title || "未命名影片" })),
-      el("small", { text: [movie.cover_url ? "" : "无封面", movie.description ? "" : "无简介",
-        (movie.performers || []).length ? "" : "无女优", movie.maker ? "" : "无片商"].filter(Boolean).join(" · ") }),
-    );
-    button.addEventListener("click", () => openMovie(movie.id));
-    list.append(button);
-  }
+  container.append(el("article", { className: "stat-card" },
+    el("span", { text: "本地影片" }),
+    el("strong", { text: Number(counts.movies || 0).toLocaleString("zh-CN") }),
+    el("small", { text: "已抓取并入库" })));
 }
 
 function editPushRule(rule) {
@@ -3906,8 +3809,6 @@ function bindEvents() {
       if (action === "hot") {
         state.discoverKind = "hot_24h";
         await navigate("discover");
-      } else if (action === "unscraped") {
-        await navigate("rules", { ruleTab: "health" });
       } else if (action === "latest") {
         await navigate("pool");
       } else if (action === "sync") {

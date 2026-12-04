@@ -67,6 +67,39 @@ func TestMigrateIdempotentAndPostgresStats(t *testing.T) {
 	}
 }
 
+func TestDashboardCountsScopedToDashboardTables(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	movie := domain.Movie{ID: "dash-movie", NormalizedCode: "DASH-001", Title: "dashboard count"}
+	if err := st.UpsertMovie(ctx, &movie); err != nil {
+		t.Fatal(err)
+	}
+	resource := domain.Resource{
+		SourceID: "sehuatang", MovieID: movie.ID, AssetType: "magnet",
+		URI: "dash-count-resource", Infohash: "dashcountinfohash",
+	}
+	if err := st.UpsertResource(ctx, &resource); err != nil {
+		t.Fatal(err)
+	}
+
+	counts, err := st.DashboardCounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(counts) != 5 {
+		t.Fatalf("dashboard counts should cover exactly 5 tables, got %#v", counts)
+	}
+	if counts["movies"] != 1 || counts["resources"] != 1 {
+		t.Fatalf("dashboard counts = %#v", counts)
+	}
+	if counts["content_posts"] != 0 || counts["ranking_snapshots"] != 0 || counts["delivery_jobs"] != 0 {
+		t.Fatalf("unexpected non-zero dashboard counts = %#v", counts)
+	}
+}
+
 func TestMovieCodeUniqueConstraint(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

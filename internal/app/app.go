@@ -366,9 +366,6 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 				if candidate.Score == 0 && candidate.Reason == "no_match" {
 					continue
 				}
-				if err := a.Store.UpsertResourceMatch(ctx, movie.ID, candidate); err != nil {
-					return nil, err
-				}
 				if candidate.Status == domain.MatchAutomatic {
 					summary.AutomaticMatch++
 				}

@@ -234,18 +234,6 @@ type EmbyStats struct {
 	LastSyncAt           *time.Time `json:"last_sync_at,omitempty"`
 }
 
-type ScrapeStats struct {
-	Movies              int     `json:"movies"`
-	Complete            int     `json:"complete"`
-	Unscraped           int     `json:"unscraped"`
-	MissingCover        int     `json:"missing_cover"`
-	MissingDescription  int     `json:"missing_description"`
-	MissingPerformers   int     `json:"missing_performers"`
-	MissingMaker        int     `json:"missing_maker"`
-	MissingCode         int     `json:"missing_code"`
-	ScrapeCompleteRatio float64 `json:"scrape_complete_ratio"`
-}
-
 type WatchEvent struct {
 	ID        string         `json:"id"`
 	MovieID   string         `json:"movie_id"`

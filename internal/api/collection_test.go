@@ -72,12 +72,8 @@ func TestSehuatangCollectionResults(t *testing.T) {
 			if item["forum_group"] != "原创BT电影" || item["forum_kind"] != "media" {
 				t.Fatalf("matched forum metadata = %#v", item)
 			}
-			if item["movie_status"] != "incomplete" {
+			if item["movie_status"] != "matched" {
 				t.Fatalf("matched movie status = %#v", item["movie_status"])
-			}
-			missing, _ := item["movie_missing_fields"].([]any)
-			if len(missing) == 0 {
-				t.Fatalf("matched movie missing fields = %#v", item["movie_missing_fields"])
 			}
 			break
 		}
@@ -122,7 +118,7 @@ func TestSehuatangCollectionResults(t *testing.T) {
 	}
 
 	status, body, _ = env.request(t, http.MethodGet,
-		"/api/sehuatang/results?page=1&page_size=10&q=IMPT-001&type=magnet&status=incomplete", nil, "")
+		"/api/sehuatang/results?page=1&page_size=10&q=IMPT-001&type=magnet&status=matched", nil, "")
 	if status != http.StatusOK {
 		t.Fatalf("filtered collection status=%d body=%#v", status, body)
 	}

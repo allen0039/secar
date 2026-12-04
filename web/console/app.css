@@ -175,7 +175,6 @@ svg { display: block; }
 .metric strong,
 .stat-strip-item strong,
 .stat-card strong,
-.health-card-head strong,
 .collection-plan-stat strong,
 .task-log-step,
 .health-version,
@@ -1276,7 +1275,6 @@ input[type="checkbox"].switch-input:disabled {
 .collection-empty-cover span { font-family: var(--mono); font-size: .78rem; color: var(--muted); }
 .collection-empty-cover small { color: var(--muted); font-size: .66rem; }
 .collection-card-body { flex: 1; display: flex; flex-direction: column; gap: .3rem; padding: .62rem .28rem .22rem; min-width: 0; }
-.collection-card-badges { display: flex; flex-wrap: wrap; gap: .25rem; }
 .collection-title {
   margin: 0;
   font-size: .8rem;
@@ -1527,24 +1525,6 @@ td small { display: block; color: var(--muted); font-size: .67rem; max-width: 34
 .stat-card strong { font-size: 1.24rem; font-weight: 760; letter-spacing: -.02em; }
 .stat-card small { color: var(--muted); font-size: .66rem; }
 
-.health-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
-.health-card {
-  display: grid;
-  gap: .55rem;
-  padding: .9rem 1rem;
-  border: 1px solid var(--line);
-  border-radius: 15px;
-  background: var(--card-surface);
-  box-shadow: var(--glass-inset), var(--shadow);
-}
-.health-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
-.health-card-head span { color: var(--muted); font-size: .74rem; font-weight: 600; }
-.health-card-head strong { font-size: 1.56rem; font-weight: 770; letter-spacing: -.03em; color: var(--accent); }
-.health-card h3 { margin: 0; font-size: .8rem; }
-.health-card small { color: var(--muted); font-size: .69rem; }
-.distribution-list { display: grid; gap: .28rem; }
-.distribution-row { display: grid; grid-template-columns: 1fr auto; gap: .5rem; font-size: .73rem; color: var(--muted); }
-.distribution-row b { color: var(--ink); font-variant-numeric: tabular-nums; }
 
 /* Settings & Theme Previews */
 .settings-tabs { margin-bottom: .85rem; }
@@ -1962,7 +1942,6 @@ td small { display: block; color: var(--muted); font-size: .67rem; max-width: 34
   .collection-plan-list { grid-template-columns: 1fr; }
   .collect-form-grid { grid-template-columns: 1fr; }
   .appearance-panel { flex-direction: column; align-items: flex-start; }
-  .health-grid { grid-template-columns: 1fr; }
   .task-card { flex-direction: column; }
   .task-actions { flex-direction: row; align-items: center; justify-content: space-between; }
   .task-section-head { align-items: flex-start; }

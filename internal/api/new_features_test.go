@@ -18,15 +18,8 @@ func TestScrapeStatsAndPushRuleAPI(t *testing.T) {
 	}
 
 	status, body, _ := env.request(t, http.MethodGet, "/api/stats/scrape", nil, "")
-	if status != http.StatusOK {
-		t.Fatalf("scrape stats status=%d body=%#v", status, body)
-	}
-	if body["unscraped"] != float64(1) || body["missing_cover"] != float64(1) {
-		t.Fatalf("scrape stats = %#v", body)
-	}
-	status, body, _ = env.request(t, http.MethodGet, "/api/movies/unscraped?limit=10", nil, "")
-	if status != http.StatusOK || len(body["movies"].([]any)) != 1 {
-		t.Fatalf("unscraped status=%d body=%#v", status, body)
+	if status != http.StatusNotFound {
+		t.Fatalf("completeness stats should be gone: status=%d body=%#v", status, body)
 	}
 
 	rule := map[string]any{

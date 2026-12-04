@@ -166,7 +166,7 @@ func TestRecentContentPostsResourcesAndCollectionStats(t *testing.T) {
 	}
 	page, total, err = st.CollectionPosts(ctx, CollectionPostQuery{
 		SourceIDs: []string{"sehuatang", "agaghhh"}, SourceID: "agaghhh",
-		ForumID: "5206", Search: "imported", ResourceType: "magnet", Status: "incomplete",
+		ForumID: "5206", Search: "imported", ResourceType: "magnet", Status: "matched",
 		Page: 1, PageSize: 10,
 	})
 	if err != nil {

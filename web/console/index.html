@@ -127,7 +127,6 @@
           </form>
           <div class="quick-chips">
             <button class="chip" type="button" data-quick-action="hot">24h 热门</button>
-            <button class="chip" type="button" data-quick-action="unscraped">待补全</button>
             <button class="chip" type="button" data-quick-action="latest">最新采集</button>
             <button class="chip" type="button" data-quick-action="sync">一键同步榜单</button>
           </div>
@@ -156,12 +155,12 @@
               </span>
               <strong id="stat-deliveries">—</strong>
             </button>
-            <button class="metric" type="button" data-view="rules" data-rule-tab="health">
+            <button class="metric" type="button" data-view="pool">
               <span class="metric-head">
                 <span class="metric-icon tone-mint"><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg></span>
-                <span class="metric-label">Emby 覆盖</span>
+                <span class="metric-label">采集帖子</span>
               </span>
-              <strong id="stat-emby">—</strong>
+              <strong id="stat-posts">—</strong>
             </button>
           </div>
         </section>
@@ -409,7 +408,6 @@
               <option value="image">图文帖</option>
               <option value="external">仅外链</option>
               <option value="matched">已匹配影片</option>
-              <option value="incomplete">资料待补全</option>
               <option value="unmatched">未匹配影片</option>
             </select>
           </label>
@@ -561,18 +559,14 @@
 
       <section id="rule-panel-health" class="rule-panel" hidden>
         <div class="panel-toolbar">
-          <span class="fine-print">Emby 覆盖率与刮削完整率来自最近一次同步和本地元数据。</span>
+          <span class="fine-print">媒体库以实际抓取到的本地数据为准，不再计算元数据完整度。Emby 连接需通过环境变量配置。</span>
           <div class="heading-actions">
             <button id="emby-sync" class="button subtle" type="button">立即同步 Emby</button>
             <button id="repair-covers" class="button subtle" type="button">批量修复封面</button>
           </div>
         </div>
-        <h2 class="section-title">Emby 覆盖率</h2>
-        <div id="emby-stats" class="stat-grid loading-block">正在读取…</div>
-        <h2 class="section-title">刮削完整率</h2>
-        <div id="scrape-stats" class="health-grid loading-block">正在统计…</div>
-        <h2 class="section-title">待补全影片</h2>
-        <div id="unscraped-list" class="compact-list"></div>
+        <h2 class="section-title">本地影片</h2>
+        <div id="library-stats" class="stat-grid loading-block">正在读取…</div>
       </section>
     </section>
 

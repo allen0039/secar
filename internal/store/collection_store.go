@@ -120,10 +120,7 @@ func (s *Store) CollectionPosts(ctx context.Context, query CollectionPostQuery) 
 		where = append(where, collectionResourceExists(" AND r.asset_type = 'external_link'"))
 		where = append(where, "NOT "+collectionResourceExists(" AND r.asset_type <> 'external_link'"))
 	case "matched":
-		where = append(where, collectionMovieComplete())
-	case "incomplete":
-		where = append(where, "("+collectionMovieExists()+")")
-		where = append(where, "NOT "+collectionMovieComplete())
+		where = append(where, collectionMovieExists())
 	case "unmatched":
 		where = append(where, "NOT "+collectionMovieExists())
 	}
@@ -409,29 +406,6 @@ func collectionMovieExists() string {
 			SELECT 1 FROM resource_posts rp
 			JOIN resources r ON r.id = rp.resource_id
 			WHERE rp.post_id = p.id AND r.movie_id IS NOT NULL
-		)
-	)`
-}
-
-func collectionMovieComplete() string {
-	return `(
-		EXISTS (
-			SELECT 1 FROM resources r
-			JOIN movies m ON m.id = r.movie_id
-			WHERE r.post_id = p.id
-				AND btrim(coalesce(m.cover_url,'')) <> ''
-				AND btrim(coalesce(m.description,'')) <> ''
-				AND jsonb_typeof(m.metadata_json->'performers') = 'array'
-				AND jsonb_array_length(m.metadata_json->'performers') > 0
-		) OR EXISTS (
-			SELECT 1 FROM resource_posts rp
-			JOIN resources r ON r.id = rp.resource_id
-			JOIN movies m ON m.id = r.movie_id
-			WHERE rp.post_id = p.id
-				AND btrim(coalesce(m.cover_url,'')) <> ''
-				AND btrim(coalesce(m.description,'')) <> ''
-				AND jsonb_typeof(m.metadata_json->'performers') = 'array'
-				AND jsonb_array_length(m.metadata_json->'performers') > 0
 		)
 	)`
 }

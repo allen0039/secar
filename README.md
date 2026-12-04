@@ -10,7 +10,7 @@ AVBase/AVFan 提供，JavDB 只作为可选的补充发现与补全来源，默�
   -> SeHuaTang 论坛采集、论坛订阅与新增资源检测
   -> x1080 CSV 导入，兼容磁力、ED2K 和附件
   -> 自动推送规则、qBittorrent / CloudDrive2 投递
-  -> Emby 库同步、webhook、封面修复、未刮削统计
+  -> Emby 库同步、webhook、封面修复
   -> 推荐、资源交换包、Telegram 控制与通知
 ```
 
@@ -151,10 +151,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.3.9
+docker pull ghcr.io/allen0039/secar:0.3.10
 ```
 
-`0.3.9` is the current public test release. Pin an exact version in production;
+`0.3.10` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -451,8 +451,7 @@ Key API groups:
   subscriptions;
 - `/api/push-rules`, `/api/push-runs`, `/api/movies/{id}/push` for rule
   preview/apply/audit;
-- `/api/emby/*`, `/api/stats/scrape`, `/api/movies/unscraped` for library
-  coverage and metadata health;
+- `/api/emby/*` for library coverage;
 - `/api/sehuatang/results` for the captured-post gallery and its source stats;
 - `/api/collection-plans` and `/api/collection-plan-runs` for recurring forum
   capture (page range, fixed interval or cron schedule, include/exclude
