@@ -15,6 +15,7 @@
     <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="m12 12 5.7-5.7"/></symbol>
     <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h2"/><path d="M10 17h10"/><circle cx="8" cy="17" r="2"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4v-.2a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1z"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
@@ -54,7 +55,10 @@
         <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg><span>资源池</span>
       </button>
       <button class="module-link" type="button" data-view="downloads">
-        <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span>下载</span>
+        <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span class="nav-label" data-short="推送">推送历史</span>
+      </button>
+      <button class="module-link" type="button" data-view="tasks">
+        <svg class="icon" aria-hidden="true"><use href="#i-tasks"/></svg><span>任务</span>
       </button>
       <button class="module-link" type="button" data-view="rules">
         <svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span>规则</span>
@@ -89,7 +93,7 @@
   <div id="task-popover" class="task-popover" hidden>
     <div class="task-popover-head">
       <strong>最近任务</strong>
-      <button class="text-button" type="button" data-view="downloads" data-download-tab="tasks">任务中心</button>
+      <button class="text-button" type="button" data-view="tasks">全部任务</button>
     </div>
     <div id="task-popover-list" class="compact-list"></div>
   </div>
@@ -148,7 +152,7 @@
             <button class="metric" type="button" data-view="downloads">
               <span class="metric-head">
                 <span class="metric-icon tone-violet"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></span>
-                <span class="metric-label">下载任务</span>
+                <span class="metric-label">推送记录</span>
               </span>
               <strong id="stat-deliveries">—</strong>
             </button>
@@ -417,23 +421,29 @@
     </section>
 
     <section id="view-downloads" class="view" aria-labelledby="downloads-title">
-      <div class="page-heading row">
+      <div class="page-heading">
         <div>
-          <p class="eyebrow">DOWNLOADS</p>
-          <h1 id="downloads-title">下载</h1>
-        </div>
-        <div id="download-tabs" class="segmented" role="group" aria-label="下载视图">
-          <button class="segment is-active" type="button" data-download-tab="queue">下载队列</button>
-          <button class="segment" type="button" data-download-tab="tasks">后台任务</button>
+          <p class="eyebrow">DELIVERY HISTORY</p>
+          <h1 id="downloads-title">推送历史</h1>
+          <p class="page-copy">记录资源提交到下载器的结果。后台任务的执行过程请在「任务中心」查看。</p>
         </div>
       </div>
-      <section id="download-queue-panel" class="panel">
+      <section class="panel">
         <div class="panel-toolbar">
-          <div id="delivery-filters" class="segmented compact" role="group" aria-label="投递状态筛选">
-            <button class="segment is-active" type="button" data-delivery-filter="all">全部</button>
-            <button class="segment" type="button" data-delivery-filter="active">进行中</button>
-            <button class="segment" type="button" data-delivery-filter="completed">已完成</button>
-            <button class="segment" type="button" data-delivery-filter="failed">失败</button>
+          <div class="toolbar-end">
+            <div id="delivery-filters" class="segmented compact scrollable" role="group" aria-label="推送状态筛选">
+              <button class="segment is-active" type="button" data-delivery-filter="all">全部</button>
+              <button class="segment" type="button" data-delivery-filter="active">进行中</button>
+              <button class="segment" type="button" data-delivery-filter="completed">已完成</button>
+              <button class="segment" type="button" data-delivery-filter="failed">失败</button>
+            </div>
+            <label class="compact-filter"><span class="sr-only">推送目标</span>
+              <select id="delivery-target-filter">
+                <option value="">全部目标</option>
+                <option value="qbittorrent">qBittorrent</option>
+                <option value="cd2">CloudDrive2</option>
+              </select>
+            </label>
           </div>
           <button id="refresh-deliveries" class="button subtle" type="button">
             <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新
@@ -450,14 +460,59 @@
           </table>
         </div>
       </section>
-      <section id="download-tasks-panel" class="panel" hidden>
-        <div class="panel-toolbar">
-          <span class="fine-print">点击「查看详情」追踪执行阶段，任务结束后也可回看。</span>
-          <button id="refresh-tasks" class="button subtle" type="button">
-            <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新
-          </button>
+    </section>
+
+    <section id="view-tasks" class="view" aria-labelledby="tasks-title">
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">TASK CENTER</p>
+          <h1 id="tasks-title">任务中心</h1>
+          <p class="page-copy">采集、订阅、同步、解压和整理任务的执行记录。点击任务查看阶段日志。</p>
         </div>
-        <div id="task-list" class="task-list loading-block">正在读取任务…</div>
+      </div>
+      <div id="task-summary" class="task-summary" role="status" aria-live="polite"></div>
+      <section class="task-section" aria-labelledby="task-running-title">
+        <div class="task-section-head">
+          <h2 id="task-running-title">进行中</h2>
+          <span id="task-running-count" class="fine-print"></span>
+        </div>
+        <div id="task-running-list" class="task-list loading-block">正在读取任务…</div>
+      </section>
+      <section class="task-section" aria-labelledby="task-recent-title">
+        <div class="task-section-head">
+          <h2 id="task-recent-title">最近完成</h2>
+          <div class="toolbar-end">
+            <label class="compact-filter"><span class="sr-only">任务类型</span>
+              <select id="task-kind-filter">
+                <option value="">全部类型</option>
+                <option value="sehuatang_sync">采集</option>
+                <option value="subscription_run">订阅</option>
+                <option value="avfan_ranking">榜单</option>
+                <option value="avfan_auto_sync">榜单自动更新</option>
+                <option value="avfan_search">榜单搜索</option>
+                <option value="collection_plan">定时采集</option>
+                <option value="archive_extract">解压</option>
+                <option value="emby_sync">Emby 同步</option>
+                <option value="momo_import">导入 CSV</option>
+                <option value="pool_cleanup">资源池清理</option>
+                <option value="cover_repair">封面修复</option>
+                <option value="delivery_refresh">投递刷新</option>
+              </select>
+            </label>
+            <label class="compact-filter"><span class="sr-only">任务状态</span>
+              <select id="task-state-filter">
+                <option value="">全部状态</option>
+                <option value="succeeded">已完成</option>
+                <option value="failed">失败</option>
+                <option value="canceled">已取消</option>
+              </select>
+            </label>
+            <button id="refresh-tasks" class="button subtle" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新
+            </button>
+          </div>
+        </div>
+        <div id="task-recent-list" class="task-list loading-block">正在读取任务…</div>
       </section>
     </section>
 
@@ -806,29 +861,29 @@
     </div>
   </aside>
 
-  <dialog id="task-log-dialog" class="task-log-dialog" aria-labelledby="task-log-title">
-    <header class="task-log-head">
+  <aside id="task-log-drawer" class="side-drawer task-log-drawer" aria-labelledby="task-log-title" hidden>
+    <div class="drawer-head">
       <div>
         <p class="eyebrow">执行日志</p>
         <h2 id="task-log-title">任务详情</h2>
       </div>
-      <form method="dialog">
-        <button class="icon-button" type="submit" aria-label="关闭日志" autofocus>
-          <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
-        </button>
-      </form>
-    </header>
-    <div class="task-log-summary" role="status">
-      <span id="task-log-state" class="status-badge">读取中</span>
-      <span id="task-log-duration" class="fine-print"></span>
-      <strong id="task-log-percent"></strong>
+      <button id="task-log-close" class="icon-button" type="button" aria-label="关闭日志">
+        <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+      </button>
     </div>
-    <progress id="task-log-progress" class="task-log-progress" max="100" aria-label="任务进度"></progress>
-    <p id="task-log-note" class="fine-print" role="status">正在读取日志…</p>
-    <div id="task-log-scroll" class="task-log-scroll" tabindex="0" role="region" aria-label="执行时间线" hidden>
-      <ol id="task-log-entries" class="task-log-entries"></ol>
+    <div class="drawer-body">
+      <div class="task-log-summary" role="status">
+        <span id="task-log-state" class="status-badge">读取中</span>
+        <span id="task-log-duration" class="fine-print"></span>
+        <strong id="task-log-percent"></strong>
+      </div>
+      <progress id="task-log-progress" class="task-log-progress" max="100" aria-label="任务进度"></progress>
+      <p id="task-log-note" class="fine-print" role="status">正在读取日志…</p>
+      <div id="task-log-scroll" class="task-log-scroll" tabindex="0" role="region" aria-label="执行时间线" hidden>
+        <ol id="task-log-entries" class="task-log-entries"></ol>
+      </div>
     </div>
-  </dialog>
+  </aside>
 
   <dialog id="pool-cleanup-confirm" class="cleanup-dialog" aria-labelledby="pool-cleanup-confirm-title" aria-describedby="pool-cleanup-confirm-message">
     <form method="dialog">

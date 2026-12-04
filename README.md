@@ -69,8 +69,10 @@ The root page provides:
   optional immediate backfill;
 - movie detail with cover, cast, tags, and linked resources;
 - one-click link copy and qBittorrent or CloudDrive2 delivery;
-- delivery history, status refresh, task cancellation, and live execution logs
-  under **任务 → 查看详情**;
+- delivery history with status/target filters and one-click status refresh;
+- a dedicated task center for collection, subscription, sync, archive and
+  cleanup runs, grouped into running and finished with live execution logs in
+  a side drawer;
 - encrypted runtime settings for AVFan, SeHuaTang, qBittorrent, and CD2;
 - x1080 CSV upload/import with source, forum, image metadata, streaming
   analysis progress, and idempotent reruns;
@@ -149,10 +151,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.3.8
+docker pull ghcr.io/allen0039/secar:0.3.9
 ```
 
-`0.3.8` is the current public test release. Pin an exact version in production;
+`0.3.9` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash

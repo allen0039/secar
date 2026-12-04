@@ -9,9 +9,11 @@ const state = {
   discoverKind: "hot_24h",
   homeSegment: "hot",
   quickMode: "local",
-  downloadTab: "queue",
   deliveryFilter: "all",
+  deliveryTargetFilter: "",
   deliveries: [],
+  taskStateFilter: "",
+  taskKindFilter: "",
   ruleTab: "subscription",
   settingsTab: "sources",
   collection: {
@@ -70,7 +72,8 @@ const viewTitles = {
   discover: "发现",
   collect: "采集",
   pool: "资源池",
-  downloads: "下载",
+  downloads: "推送历史",
+  tasks: "任务中心",
   rules: "规则",
   settings: "设置",
 };
@@ -80,7 +83,6 @@ const aliases = {
   rankings: "discover",
   search: "discover",
   deliveries: "downloads",
-  tasks: "downloads",
   automation: "rules",
 };
 
@@ -1805,7 +1807,7 @@ async function deliverResource(movie, resource, target) {
   if (result?.duplicate) toast(`${destination} 中已存在该资源，未重复提交`);
   else if (result?.added) toast(`已提交到 ${destination}${result.result_path ? `：${result.result_path}` : ""}`);
   else toast(`请求已提交到 ${destination}`);
-  if (state.view === "downloads" && state.downloadTab === "queue") await loadDeliveries();
+  if (state.view === "downloads") await loadDeliveries();
 }
 
 async function loadRankings() {
@@ -2014,7 +2016,9 @@ function renderDeliveries() {
   if (!table) return;
   clear(table);
   const filter = state.deliveryFilter;
+  const target = state.deliveryTargetFilter;
   const jobs = state.deliveries.filter((job) => {
+    if (target && deliveryTargetKey(job.target_id) !== target) return false;
     if (filter === "active") return ["pending", "submitted", "downloading"].includes(job.state);
     if (filter === "completed") return ["completed", "skipped_duplicate"].includes(job.state);
     if (filter === "failed") return job.state === "failed";
@@ -2030,8 +2034,17 @@ function renderDeliveries() {
   for (const job of jobs) table.append(createDeliveryRow(job));
 }
 
+function deliveryTargetLabel(targetID) {
+  return deliveryTargetKey(targetID) === "qbittorrent" ? "qBittorrent" : "CloudDrive2";
+}
+
+function deliveryTargetKey(targetID) {
+  const target = String(targetID || "").trim().toLowerCase();
+  return target === "qbittorrent" || target === "qb" ? "qbittorrent" : "cd2";
+}
+
 function createDeliveryRow(job) {
-  const targetLabel = job.target_id === "qbittorrent" ? "qBittorrent" : "CloudDrive2";
+  const targetLabel = deliveryTargetLabel(job.target_id);
   const status = el("span", {
     className: `status-badge ${job.state}`,
     text: deliveryStateLabels[job.state] || job.state,
@@ -2078,33 +2091,65 @@ function createDeliveryRow(job) {
   );
 }
 
-async function loadTasks() {
-  const container = q("#task-list");
-  showLoading(container, "正在读取任务…");
+async function loadTaskCenter() {
+  const runningContainer = q("#task-running-list");
+  const recentContainer = q("#task-recent-list");
+  showLoading(runningContainer, "正在读取任务…");
+  showLoading(recentContainer, "正在读取任务…");
   try {
-    const data = await api("/api/tasks?limit=60");
+    const data = await api("/api/tasks?limit=100");
     state.tasks = data.tasks || [];
-    renderTaskList(container, state.tasks, false);
+    renderTaskCenter();
     state.lastRunning = state.tasks.filter((task) => task.state === "running").length;
   } catch (error) {
-    container.className = "task-list";
-    clear(container);
-    container.append(emptyState(error.message));
+    for (const container of [runningContainer, recentContainer]) {
+      container.className = "task-list";
+      clear(container);
+      container.append(emptyState(error.message));
+    }
   }
 }
 
 async function loadDownloads() {
-  syncDownloadTabs();
-  if (state.downloadTab === "tasks") await loadTasks();
-  else await loadDeliveries();
+  await loadDeliveries();
 }
 
-function syncDownloadTabs() {
-  for (const button of qAll("#download-tabs [data-download-tab]")) {
-    button.classList.toggle("is-active", button.dataset.downloadTab === state.downloadTab);
+function renderTaskCenter() {
+  const tasks = state.tasks || [];
+  const running = tasks.filter((task) => task.state === "running");
+  const filter = state.taskStateFilter;
+  const kind = state.taskKindFilter;
+  const settled = tasks.filter((task) => task.state !== "running");
+  const recent = settled.filter((task) => {
+    if (kind && task.kind !== kind) return false;
+    if (filter) return task.state === filter;
+    return true;
+  });
+  const summary = q("#task-summary");
+  if (summary) {
+    const failed = settled.filter((task) => task.state === "failed").length;
+    const completed = settled.filter((task) => task.state === "succeeded").length;
+    const signature = JSON.stringify([running.length, completed, failed]);
+    if (summary.dataset.summarySignature !== signature) {
+      summary.dataset.summarySignature = signature;
+      clear(summary);
+      summary.append(
+        taskSummaryChip("进行中", running.length, "running"),
+        taskSummaryChip("已完成", completed, "succeeded"),
+        taskSummaryChip("失败", failed, failed ? "failed" : "muted"),
+      );
+    }
   }
-  q("#download-queue-panel").hidden = state.downloadTab !== "queue";
-  q("#download-tasks-panel").hidden = state.downloadTab !== "tasks";
+  const runningCount = q("#task-running-count");
+  if (runningCount) runningCount.textContent = running.length ? `${running.length} 个任务执行中` : "";
+  renderTaskList(q("#task-running-list"), running, false, "当前没有执行中的任务。");
+  renderTaskList(q("#task-recent-list"), recent, false, filter || kind ? "当前筛选下没有任务。" : "还没有已结束的任务。");
+}
+
+function taskSummaryChip(label, value, tone) {
+  return el("div", { className: `task-summary-chip is-${tone}` },
+    el("strong", { text: String(value) }),
+    el("span", { text: label }));
 }
 
 async function loadRules() {
@@ -2693,7 +2738,7 @@ async function createSubscription(button) {
   });
 }
 
-function renderTaskList(container, tasks, compact) {
+function renderTaskList(container, tasks, compact, emptyMessage) {
   if (!container) return;
   const signature = JSON.stringify(tasks.map((task) => [task.id, task.state, task.message, task.progress, task.error, task.result?.warnings?.length]));
   if (container.dataset.taskSignature === signature && !container.classList.contains("loading-block")) return;
@@ -2701,7 +2746,7 @@ function renderTaskList(container, tasks, compact) {
   clear(container);
   container.className = compact ? "compact-list" : "task-list";
   if (!tasks.length) {
-    container.append(emptyState(compact ? "暂无任务。" : "还没有任务。榜单同步或采集启动后会显示在这里。"));
+    container.append(emptyState(emptyMessage || (compact ? "暂无任务。" : "还没有任务。榜单同步或采集启动后会显示在这里。")));
     return;
   }
   for (const task of tasks) {
@@ -2722,7 +2767,7 @@ function taskLogButton(task) {
     className: "text-button",
     type: "button",
     text: "查看详情",
-    attrs: { "aria-label": `查看详情：${label || "任务"}`, "aria-haspopup": "dialog" },
+    attrs: { "aria-label": `查看详情：${label || "任务"}`, "aria-controls": "task-log-drawer" },
     onClick: () => openTaskLog(task),
   });
 }
@@ -2733,7 +2778,6 @@ function stopTaskLog() {
 }
 
 function openTaskLog(task) {
-  const dialog = q("#task-log-dialog");
   stopTaskLog();
   const session = { id: task.id, signature: null, timer: null };
   openTaskLogSession = session;
@@ -2746,24 +2790,36 @@ function openTaskLog(task) {
   q("#task-log-note").textContent = "正在读取日志…";
   q("#task-log-scroll").hidden = true;
   q("#task-log-entries").replaceChildren();
-  if (!dialog.open) dialog.showModal();
+  q("#task-popover").hidden = true;
+  q("#task-pill").setAttribute("aria-expanded", "false");
+  openDrawer("task-log");
   refreshTaskLog(session);
+}
+
+function closeTaskLog() {
+  stopTaskLog();
+  closeDrawer("task-log");
+}
+
+function taskLogOpen() {
+  const drawer = q("#task-log-drawer");
+  return Boolean(drawer && !drawer.hidden);
 }
 
 async function refreshTaskLog(session) {
   let refresh = true;
   try {
     const data = await api(`/api/tasks/${encodeURIComponent(session.id)}/logs`);
-    if (openTaskLogSession !== session || !q("#task-log-dialog").open) return;
+    if (openTaskLogSession !== session || !taskLogOpen()) return;
     renderTaskLog(session, data);
     refresh = data.task.state === "running";
   } catch (error) {
-    if (openTaskLogSession !== session || !q("#task-log-dialog").open) return;
+    if (openTaskLogSession !== session || !taskLogOpen()) return;
     refresh = error.status !== 404 && error.code !== "auth_required";
     q("#task-log-note").textContent = refresh ? "暂时无法读取日志，正在重试…" : "这条任务日志已不在保留范围内。";
     if (!refresh) q("#task-log-state").textContent = "无法读取";
   } finally {
-    if (refresh && openTaskLogSession === session && q("#task-log-dialog").open) {
+    if (refresh && openTaskLogSession === session && taskLogOpen()) {
       session.timer = window.setTimeout(() => refreshTaskLog(session), 2000);
     }
   }
@@ -2839,7 +2895,7 @@ function createTaskCard(task) {
       await api(`/api/tasks/${encodeURIComponent(task.id)}/cancel`, { method: "POST", body: {} });
       toast("已请求取消任务");
       await refreshTasks();
-      if (state.view === "downloads" && state.downloadTab === "tasks") await loadTasks();
+      if (state.view === "tasks") await loadTaskCenter();
     }).catch(reportError));
     actions.append(cancel);
   }
@@ -3465,7 +3521,7 @@ async function pollRunningTasks() {
   if (state.taskPollBusy) return;
   state.taskPollBusy = true;
   try {
-    const limit = state.view === "downloads" && state.downloadTab === "tasks" ? 60 : state.view === "collect" ? 40 : 30;
+    const limit = state.view === "tasks" ? 100 : state.view === "collect" ? 40 : 30;
     const data = await api(`/api/tasks?limit=${limit}`);
     state.tasks = data.tasks || [];
     renderTaskPill();
@@ -3490,9 +3546,8 @@ async function pollRunningTasks() {
     if (state.view === "collect" && limit === 40) {
       renderTaskList(q("#collect-tasks"), state.tasks.filter((task) => task.kind === "sehuatang_sync"), true);
     }
-    if (state.view === "downloads" && state.downloadTab === "tasks" && limit === 60) {
-      renderTaskList(q("#task-list"), state.tasks, false);
-    }
+    if (state.view === "tasks") renderTaskCenter();
+    if (state.view === "downloads" && finishedKinds.some((kind) => ["delivery_refresh"].includes(kind))) await loadDeliveries();
     if (state.view === "home" && state.lastRunning > 0 && running.length === 0) await loadDashboard();
     state.lastRunning = running.length;
     state.lastRunningKinds = runningKinds;
@@ -3512,6 +3567,8 @@ function openDrawer(name) {
   backdrop.hidden = false;
   document.body.classList.add("is-locked");
   drawer.scrollTop = 0;
+  const body = drawer.querySelector(".drawer-body");
+  if (body) body.scrollTop = 0;
   if (name === "collect" || name === "collection-plan") {
     loadSehuatangForums().then(() => {
       if (name === "collection-plan") fillCollectionPlanForums(state.editingCollectionPlan);
@@ -3522,6 +3579,7 @@ function openDrawer(name) {
 
 function closeDrawer(name) {
   const drawer = q(`#${name}-drawer`);
+  if (name === "task-log") stopTaskLog();
   if (drawer) drawer.hidden = true;
   if (qAll(".side-drawer").every((node) => node.hidden)) {
     const backdrop = q("#operation-drawer-backdrop");
@@ -3531,6 +3589,7 @@ function closeDrawer(name) {
 }
 
 function closeAllDrawers() {
+  if (taskLogOpen()) stopTaskLog();
   for (const drawer of qAll(".side-drawer")) drawer.hidden = true;
   const backdrop = q("#operation-drawer-backdrop");
   if (backdrop) backdrop.hidden = true;
@@ -3744,6 +3803,7 @@ const loaders = {
   collect: loadCollect,
   pool: loadPool,
   downloads: loadDownloads,
+  tasks: loadTaskCenter,
   rules: loadRules,
   settings: loadSettings,
 };
@@ -3753,8 +3813,12 @@ async function navigate(view, options = {}) {
   if (!loaders[target]) return navigate("home", options);
   if (options.ruleTab) state.ruleTab = options.ruleTab;
   if (options.settingsTab) state.settingsTab = options.settingsTab;
-  if (options.downloadTab) state.downloadTab = options.downloadTab;
   if (options.discoverKind) state.discoverKind = options.discoverKind;
+  if (target !== state.view) {
+    if (taskLogOpen()) closeTaskLog();
+    q("#task-popover").hidden = true;
+    q("#task-pill").setAttribute("aria-expanded", "false");
+  }
   state.view = target;
   for (const tab of qAll(".module-link")) tab.classList.toggle("is-active", tab.dataset.view === target);
   const settingsButton = q('.topbar-actions [data-view="settings"]');
@@ -3780,7 +3844,6 @@ function bindEvents() {
       const options = {};
       if (viewButton.dataset.ruleTab) options.ruleTab = viewButton.dataset.ruleTab;
       if (viewButton.dataset.settingsTab) options.settingsTab = viewButton.dataset.settingsTab;
-      if (viewButton.dataset.downloadTab) options.downloadTab = viewButton.dataset.downloadTab;
       if (viewButton.dataset.discoverMode) {
         state.searchMode = viewButton.dataset.discoverMode;
         state.discoverKind = viewButton.dataset.discoverMode === "local" ? "local" : "search";
@@ -3790,7 +3853,7 @@ function bindEvents() {
       q("#task-pill").setAttribute("aria-expanded", "false");
       navigate(viewButton.dataset.view, options);
     }
-    if (!event.target.closest("#task-pill, #task-popover, #task-log-dialog")) {
+    if (!event.target.closest("#task-pill, #task-popover, #task-log-drawer")) {
       q("#task-popover").hidden = true;
       q("#task-pill").setAttribute("aria-expanded", "false");
     }
@@ -4011,12 +4074,6 @@ function bindEvents() {
     loadCollectionResults().catch(reportError);
   });
 
-  for (const button of qAll("#download-tabs [data-download-tab]")) {
-    button.addEventListener("click", () => {
-      state.downloadTab = button.dataset.downloadTab;
-      loadDownloads();
-    });
-  }
   for (const button of qAll("#delivery-filters [data-delivery-filter]")) {
     button.addEventListener("click", () => {
       state.deliveryFilter = button.dataset.deliveryFilter;
@@ -4024,8 +4081,21 @@ function bindEvents() {
       renderDeliveries();
     });
   }
+  q("#delivery-target-filter").addEventListener("change", (event) => {
+    state.deliveryTargetFilter = event.target.value;
+    renderDeliveries();
+  });
   q("#refresh-deliveries").addEventListener("click", () => loadDeliveries());
-  q("#refresh-tasks").addEventListener("click", () => loadTasks());
+  q("#refresh-tasks").addEventListener("click", () => loadTaskCenter());
+  q("#task-kind-filter").addEventListener("change", (event) => {
+    state.taskKindFilter = event.target.value;
+    renderTaskCenter();
+  });
+  q("#task-state-filter").addEventListener("change", (event) => {
+    state.taskStateFilter = event.target.value;
+    renderTaskCenter();
+  });
+  q("#task-log-close").addEventListener("click", closeTaskLog);
 
   for (const button of qAll("#rule-tabs [data-rule-tab]")) {
     button.addEventListener("click", async () => {
@@ -4131,17 +4201,16 @@ function bindEvents() {
   });
   q("#collection-drawer-close").addEventListener("click", closeCollectionDrawer);
   q("#collection-drawer-backdrop").addEventListener("click", closeCollectionDrawer);
-  q("#task-log-dialog").addEventListener("close", (event) => {
-    if (!event.currentTarget.open) stopTaskLog();
-  });
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || imagePreviewDialog.open || q("#pool-cleanup-confirm").open || q("#task-log-dialog").open) return;
-    const openSideDrawer = qAll(".side-drawer").some((node) => !node.hidden);
-    if (openSideDrawer) closeAllDrawers();
+    if (event.key !== "Escape" || imagePreviewDialog.open || q("#pool-cleanup-confirm").open) return;
+    if (taskLogOpen()) closeTaskLog();
+    else if (qAll(".side-drawer").some((node) => !node.hidden)) closeAllDrawers();
     else if (!q("#collection-drawer").hidden) closeCollectionDrawer();
     else if (!q("#movie-dialog").hidden) closeMovie();
-    else if (!q("#task-popover").hidden) q("#task-popover").hidden = true;
-    else if (q("details.popover-menu[open]")) {
+    else if (!q("#task-popover").hidden) {
+      q("#task-popover").hidden = true;
+      q("#task-pill").setAttribute("aria-expanded", "false");
+    } else if (q("details.popover-menu[open]")) {
       for (const menu of qAll("details.popover-menu[open]")) menu.open = false;
     }
   });
@@ -4162,9 +4231,6 @@ async function boot() {
   const initial = location.hash.slice(1);
   const view = normalizeView(initial);
   const options = { updateHash: false, scroll: false };
-  if (initial === "tasks") {
-    options.downloadTab = "tasks";
-  }
   if (initial === "search") {
     state.searchMode = "remote";
     state.discoverKind = "search";

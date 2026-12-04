@@ -306,3 +306,73 @@ func TestConsoleFrostedThemeAndConsolidatedControls(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleSeparatesDeliveryHistoryFromTaskCenter(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(page)
+	for _, want := range []string{
+		`id="view-downloads"`,
+		`id="view-tasks"`,
+		`data-view="tasks"`,
+		`id="delivery-target-filter"`,
+		`id="task-running-list"`,
+		`id="task-recent-list"`,
+		`id="task-kind-filter"`,
+		`id="task-log-drawer"`,
+		`data-view="downloads"`,
+		`<span class="nav-label" data-short="推送">推送历史</span>`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("console task split is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		`data-download-tab="tasks"`,
+		`id="download-tasks-panel"`,
+		`id="task-log-dialog"`,
+		`后台任务</button>`,
+	} {
+		if strings.Contains(source, unwanted) {
+			t.Fatalf("console still mixes tasks into downloads: %q", unwanted)
+		}
+	}
+
+	downloadsStart := strings.Index(source, `id="view-downloads"`)
+	tasksStart := strings.Index(source, `id="view-tasks"`)
+	if downloadsStart < 0 || tasksStart <= downloadsStart {
+		t.Fatal("console task center section is missing")
+	}
+	if strings.Contains(source[downloadsStart:tasksStart], `id="task-recent-list"`) {
+		t.Fatal("downloads view still renders background tasks")
+	}
+
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(script)
+	for _, want := range []string{
+		`function loadTaskCenter()`,
+		`function renderTaskCenter()`,
+		`tasks: loadTaskCenter,`,
+		`function closeTaskLog()`,
+		`openDrawer("task-log")`,
+		`state.deliveryTargetFilter`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("console task center logic is missing %q", want)
+		}
+	}
+	if strings.Contains(source, `<span>下载</span>`) {
+		t.Fatal("downloads navigation still uses the old label")
+	}
+	if strings.Contains(js, `tasks: "downloads"`) {
+		t.Fatal("task center hash still resolves to the downloads view")
+	}
+	if strings.Contains(js, `async function loadTasks()`) {
+		t.Fatal("downloads view still owns the background task loader")
+	}
+}
