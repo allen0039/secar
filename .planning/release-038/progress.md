@@ -10,4 +10,6 @@
 - Created and verified backup `/mnt/user/appdata/secar/backups/mgb-light-20261204T073825Z.tar.gz`.
 - Upgraded Unraid Compose project `secar`; `/healthz` reports `status=ok` and `version=0.3.8`, with migration `017_task_logs`.
 - Deployed `app.js` and `index.html` SHA256 values match the release commit.
-- Removed old `0.3.7` image and temporary rollback files; PostgreSQL, `mgb-light-data`, and verified backups remain.
+- Removed old `0.3.7` image and temporary rollback files; PostgreSQL and `mgb-light-data` remained intact.
+- At the user's request, removed all 715 MB of Unraid upgrade backups, old deployment copies, stale Buildx references, the local stale `mgbd` binary, and the temporary test PostgreSQL stack.
+- Active Compose files, `.env`, PostgreSQL data, and application data remain; the `0.3.8` container is healthy.

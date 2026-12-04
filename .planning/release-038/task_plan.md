@@ -7,4 +7,4 @@
 - [x] Back up and upgrade Unraid; verify health and deployed assets.
 - [x] Remove the old 0.3.7 application image and staging files.
 
-Constraints: preserve PostgreSQL and application data volumes plus verified backups.
+Constraints: preserve PostgreSQL and application data volumes; no backups retained per user request.
