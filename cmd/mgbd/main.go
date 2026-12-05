@@ -730,6 +730,14 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 		fmt.Fprintln(os.Stderr, "serve migration failed:", proxy.RedactText(err.Error()))
 		return 1
 	}
+	// A cleanup row left in "cleaning" means the previous process died or the
+	// request was cancelled between layers. Recover it before serving traffic so
+	// the console never shows a permanently stuck upgrade.
+	if recovered, err := application.RecoverUpgradeCleanups(ctx); err != nil {
+		logger.Warn("could not recover interrupted upgrade cleanups", "error", proxy.RedactText(err.Error()))
+	} else if recovered > 0 {
+		logger.Info("recovered interrupted upgrade cleanups", "count", recovered)
+	}
 	// Credentials rotated through the console live in encrypted settings. Load
 	// them before deciding whether authentication is configured, so a deployment
 	// that removed the environment variables after rotating still stays locked.
@@ -818,6 +826,14 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 		runs, _ := value.([]subscription.Run)
 		if len(runs) > 0 {
 			application.Logger.Info("subscription checks completed", "runs", len(runs))
+		}
+		return nil
+	})
+	scheduler.Add("upgrade_recovery", func() time.Duration {
+		return time.Minute
+	}, func(jobCtx context.Context) error {
+		if _, err := application.RecoverUpgradeCleanups(jobCtx); err != nil {
+			return err
 		}
 		return nil
 	})

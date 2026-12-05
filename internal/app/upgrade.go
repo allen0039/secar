@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -223,67 +224,57 @@ func (a *App) verifyUpgradeCleanupLocked(ctx context.Context, cleanup *domain.Up
 			"upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
 		return false
 	}
+	// A recorded delivery must at least have left the queue, but that fact alone
+	// never proves an Emby item is the new version.
+	if strings.TrimSpace(cleanup.NewDeliveryJobID) != "" &&
+		!a.upgradeDeliverySubmitted(ctx, cleanup.NewDeliveryJobID) {
+		return false
+	}
+	target := a.upgradeVersionTarget(ctx, *cleanup)
 	oldIDs := stringSet(cleanup.OldEmbyIDs)
-	oldPaths := stringSet(cleanup.OldEmbyPaths)
+	oldPaths := upgradePathSet(cleanup.OldEmbyPaths)
 	newIDs := []string{}
 	mergedIDs := []string{}
 	newPaths := []string{}
 	tierVerified := false
 	for _, item := range active {
-		merged := false
-		for _, source := range item.MediaSources {
-			candidate := strings.TrimSpace(source.Path)
-			if candidate == "" {
-				continue
+		itemNewPaths := []string{}
+		for _, candidate := range embyItemVersionPaths(item) {
+			if upgradePathAttributable(candidate, target, oldPaths) {
+				itemNewPaths = appendUniqueString(itemNewPaths, candidate)
 			}
-			if _, isOld := oldIDs[item.EmbyID]; isOld {
-				if !oldPaths[candidate] {
-					merged = true
-					newPaths = appendUniqueString(newPaths, candidate)
-				}
-				continue
-			}
+		}
+		if len(itemNewPaths) == 0 {
+			// No path in this item can be attributed to this delivery. A merely
+			// different Emby id (an old or leftover version) is not evidence.
+			continue
+		}
+		if oldIDs[item.EmbyID] {
+			// Emby merged the new media source into the old item. Its id must be
+			// protected because deleting it would delete the new version too.
+			mergedIDs = appendUniqueString(mergedIDs, item.EmbyID)
+		} else {
+			newIDs = appendUniqueString(newIDs, item.EmbyID)
+		}
+		for _, candidate := range itemNewPaths {
 			newPaths = appendUniqueString(newPaths, candidate)
 		}
-		if item.Path != "" {
-			if _, isOld := oldIDs[item.EmbyID]; !isOld {
-				newPaths = appendUniqueString(newPaths, item.Path)
-			} else if !oldPaths[item.Path] {
-				merged = true
-				newPaths = appendUniqueString(newPaths, item.Path)
-			}
-		}
-		if _, isOld := oldIDs[item.EmbyID]; !isOld {
-			newIDs = appendUniqueString(newIDs, item.EmbyID)
-		} else if merged {
-			mergedIDs = appendUniqueString(mergedIDs, item.EmbyID)
-		}
-		if (merged || !oldIDs[item.EmbyID]) && item.VersionTier >= cleanup.NewTier {
+		if item.VersionTier >= cleanup.NewTier {
 			tierVerified = true
 		}
 	}
 	if len(newIDs) == 0 && len(newPaths) == 0 {
-		// The new version has not reached Emby yet; keep waiting.
-		return false
-	}
-	// A non-empty job id is the proof that this upgrade actually submitted a
-	// delivery. Without it, an unrelated low-tier/leftover item must not satisfy
-	// verification merely because it has a different Emby id.
-	if !tierVerified && cleanup.NewDeliveryJobID != "" &&
-		!a.upgradeDeliverySubmitted(ctx, cleanup.NewDeliveryJobID) {
+		// The delivered version has not reached Emby yet; keep waiting rather
+		// than accepting an unrelated version as the new one.
 		return false
 	}
 
-	signal := ""
-	switch {
-	case tierVerified:
+	signal := "emby_new_item_with_delivery"
+	if len(newIDs) == 0 {
+		signal = "emby_merged_item_with_delivery"
+	}
+	if tierVerified {
 		signal = "emby_tier_verified"
-	case len(newIDs) > 0:
-		signal = "emby_new_item_with_delivery"
-	case len(newPaths) > 0:
-		signal = "emby_new_item_with_delivery"
-	default:
-		return false
 	}
 
 	cleanup.NewEmbyIDs = append([]string{}, newIDs...)
@@ -340,7 +331,8 @@ func (a *App) upgradeDeliverySubmitted(ctx context.Context, jobID string) bool {
 		return false
 	}
 	switch job.State {
-	case domain.DeliverySubmitted, domain.DeliveryCompleted:
+	case domain.DeliverySubmitted, domain.DeliveryDownloading,
+		domain.DeliveryCompleted, domain.DeliverySkippedDuplicate:
 		return true
 	default:
 		return false
@@ -348,7 +340,10 @@ func (a *App) upgradeDeliverySubmitted(ctx context.Context, jobID string) bool {
 }
 
 // ExecuteUpgradeCleanup runs the three cleanup layers. It refuses to delete
-// anything unless the new version is still active in Emby.
+// anything unless the new version is still active in Emby. A row left in the
+// cleaning state by an interrupted or cancelled request is resumed: each layer
+// result is persisted as it completes, so a retry never repeats a finished
+// deletion.
 func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*domain.UpgradeCleanup, error) {
 	lock := upgradeCleanupLock(strings.TrimSpace(cleanupID))
 	lock.Lock()
@@ -359,18 +354,24 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 		return nil, err
 	}
 	switch cleanup.Status {
-	case domain.UpgradePendingConfirm, domain.UpgradePartialFailed, domain.UpgradeFailed:
+	case domain.UpgradePendingConfirm, domain.UpgradePartialFailed,
+		domain.UpgradeFailed, domain.UpgradeCleaning:
 	default:
 		return nil, fmt.Errorf("升级清理 %s 当前状态 %s 不可执行", cleanupID, cleanup.Status)
 	}
 
-	active, safetyErr := a.upgradeNewVersionActive(ctx, *cleanup)
+	state, safetyErr := a.upgradeNewVersionState(ctx, *cleanup)
 	if safetyErr != nil {
 		return nil, safetyErr
 	}
-	if !active {
+	if !state.Active {
 		return nil, errors.New("refusing cleanup: new version not active in Emby")
 	}
+	// Emby can merge the new media source into an old item after verification.
+	// Refresh the protection set from the live inventory before computing what
+	// is deletable so a late merge is never removed.
+	cleanup.NewEmbyIDs = mergeUpgradeIDs(cleanup.NewEmbyIDs, state.NewEmbyIDs, state.ProtectedIDs)
+	cleanup.NewEmbyPaths = mergeUpgradeIDs(cleanup.NewEmbyPaths, state.NewEmbyPaths)
 
 	cleanup.Status = domain.UpgradeCleaning
 	cleanup.Error = ""
@@ -385,6 +386,15 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	cd2Root := effectiveCD2SaveRoot(settings.CD2SaveDir)
 	failed := false
 
+	// persistProgress stores each finished layer immediately. If the request is
+	// cancelled or the process dies, recovery and retries see the real partial
+	// result instead of re-running dangerous deletes. A failed write aborts
+	// before the next layer so no deletion can happen untracked.
+	persistProgress := func() error {
+		cleanup.CleanupReport = report
+		return a.Store.UpdateUpgradeCleanup(context.WithoutCancel(ctx), cleanup)
+	}
+
 	// Layer 1: the isolated CloudDrive2 folder of the old version.
 	switch {
 	case cleanupLayerDeleted(report, "cd2"):
@@ -392,8 +402,12 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 		// Retrying must not send a second delete for a path that is now gone.
 	case strings.TrimSpace(cleanup.OldCD2Path) == "":
 		report["cd2"] = "skipped_no_path"
-	case cleanup.OldCD2Path == cleanup.NewCD2Path:
+	case sameUpgradePath(cleanup.OldCD2Path, cleanup.NewCD2Path):
 		report["cd2"] = "skipped_same_path"
+	case upgradeNewVersionInsideOldCD2(*cleanup, state):
+		// A merged media source lives inside the old folder. Removing the folder
+		// would remove the new version too.
+		report["cd2"] = "skipped_merged_version"
 	case !delivery.IsSafeVersionedCD2Path(cleanup.OldCD2Path, cd2Root):
 		report["cd2"] = "skipped_unsafe_path"
 	default:
@@ -419,6 +433,9 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	if report["cd2"] != "failed" {
 		delete(report, "cd2_error")
 	}
+	if err := persistProgress(); err != nil {
+		return nil, fmt.Errorf("persist upgrade cleanup progress: %w", err)
+	}
 
 	// Layer 2: Emby old items. An id still present in new_emby_ids means Emby
 	// merged both versions under one ItemId; deleting it would kill the new
@@ -442,8 +459,15 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 			break
 		}
 		deleted := []string{}
+		alreadyRemoved := []string{}
 		layerFailed := false
 		for _, oldID := range deletable {
+			if !state.ActiveIDs[oldID] {
+				// An interrupted earlier attempt already removed it, or Emby no
+				// longer reports it. Never send a second delete for it.
+				alreadyRemoved = appendUniqueString(alreadyRemoved, oldID)
+				continue
+			}
 			a.RegisterEmbyDeleteExpectation(oldID)
 			if err := client.DeleteItem(ctx, oldID); err != nil {
 				layerFailed = true
@@ -470,6 +494,9 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 			}
 		}
 		report["emby_deleted"] = deleted
+		if len(alreadyRemoved) > 0 {
+			report["emby_already_removed"] = alreadyRemoved
+		}
 		if layerFailed {
 			failed = true
 			report["emby"] = "failed"
@@ -479,6 +506,9 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	}
 	if report["emby"] != "failed" {
 		delete(report, "emby_error")
+	}
+	if err := persistProgress(); err != nil {
+		return nil, fmt.Errorf("persist upgrade cleanup progress: %w", err)
 	}
 
 	// Layer 3: the old qBittorrent torrent, when the old version came from qB.
@@ -500,16 +530,20 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	if report["qb"] != "failed" {
 		delete(report, "qb_error")
 	}
+	if err := persistProgress(); err != nil {
+		return nil, fmt.Errorf("persist upgrade cleanup progress: %w", err)
+	}
 
 	cleanup.CleanupReport = report
+	finalCtx := context.WithoutCancel(ctx)
 	now := time.Now().UTC()
 	if failed {
 		cleanup.Status = domain.UpgradePartialFailed
 		cleanup.Error = "部分清理层执行失败，请在洗版队列重试"
-		if err := a.Store.UpdateUpgradeCleanup(ctx, cleanup); err != nil {
+		if err := a.Store.UpdateUpgradeCleanup(finalCtx, cleanup); err != nil {
 			return nil, err
 		}
-		a.notifyUpgrade(ctx, *cleanup, fmt.Sprintf(
+		a.notifyUpgrade(finalCtx, *cleanup, fmt.Sprintf(
 			"洗版清理部分失败：%s（%s → %s），请在控制台「洗版队列」重试",
 			cleanup.Code, quality.TierLabel(quality.Tier(cleanup.OldTier)),
 			quality.TierLabel(quality.Tier(cleanup.NewTier))))
@@ -518,11 +552,11 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	cleanup.Status = domain.UpgradeCompleted
 	cleanup.ExecutedAt = &now
 	cleanup.Mode = a.resolveUpgradeCleanupMode(cleanup.Mode)
-	if err := a.Store.UpdateUpgradeCleanup(ctx, cleanup); err != nil {
+	if err := a.Store.UpdateUpgradeCleanup(finalCtx, cleanup); err != nil {
 		return nil, err
 	}
-	a.completeUpgradeSubscriptionItem(ctx, cleanup)
-	a.notifyUpgrade(ctx, *cleanup, fmt.Sprintf("洗版清理完成：%s（%s → %s）",
+	a.completeUpgradeSubscriptionItem(finalCtx, cleanup)
+	a.notifyUpgrade(finalCtx, *cleanup, fmt.Sprintf("洗版清理完成：%s（%s → %s）",
 		cleanup.Code, quality.TierLabel(quality.Tier(cleanup.OldTier)),
 		quality.TierLabel(quality.Tier(cleanup.NewTier))))
 	return cleanup, nil
@@ -533,6 +567,102 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 func cleanupLayerDeleted(report map[string]any, layer string) bool {
 	value, ok := report[layer].(string)
 	return ok && value == "deleted"
+}
+
+// cleanupLayerResolved also accepts the safe skip results, so recovery can tell
+// a finished layer from one that never ran.
+func cleanupLayerResolved(report map[string]any, layer string) bool {
+	value, ok := report[layer].(string)
+	if !ok {
+		return false
+	}
+	return value == "deleted" || strings.HasPrefix(value, "skipped_")
+}
+
+// upgradeCleanupLayersResolved reports whether every layer that had work to do
+// has a recorded terminal result. Used by recovery to finalize a row whose
+// last status write was lost after all deletions had already succeeded.
+func upgradeCleanupLayersResolved(cleanup domain.UpgradeCleanup) bool {
+	report := cleanup.CleanupReport
+	if normalizeUpgradePath(cleanup.OldCD2Path) != "" && !cleanupLayerResolved(report, "cd2") {
+		return false
+	}
+	if len(cleanup.OldEmbyIDs) > 0 && !cleanupLayerResolved(report, "emby") {
+		return false
+	}
+	if strings.TrimSpace(cleanup.OldQBHash) != "" && !cleanupLayerResolved(report, "qb") {
+		return false
+	}
+	return true
+}
+
+// RecoverUpgradeCleanups repairs rows left in the cleaning state by a process
+// restart or a request that was cancelled before the final status write. Layer
+// results are persisted as they complete, so a row whose layers all resolved is
+// finalized without deleting anything again; any other row becomes retryable.
+// The per-cleanup lock plus the status reload keep recovery safe even when it
+// races a live execution or another recovery pass.
+func (a *App) RecoverUpgradeCleanups(ctx context.Context) (int, error) {
+	if a == nil || a.Store == nil {
+		return 0, nil
+	}
+	rows, err := a.Store.ListUpgradeCleanups(ctx, domain.UpgradeCleaning, 500)
+	if err != nil {
+		return 0, err
+	}
+	recovered := 0
+	for index := range rows {
+		id := rows[index].ID
+		lock := upgradeCleanupLock(strings.TrimSpace(id))
+		lock.Lock()
+		latest, loadErr := a.Store.UpgradeCleanupByID(ctx, id)
+		if loadErr != nil {
+			lock.Unlock()
+			a.Logger.Warn("upgrade recovery could not reload cleanup",
+				"upgrade_id", id, "error", proxy.RedactText(loadErr.Error()))
+			continue
+		}
+		if latest.Status != domain.UpgradeCleaning {
+			lock.Unlock()
+			continue
+		}
+		recoverErr := a.recoverUpgradeCleanupLocked(ctx, latest)
+		lock.Unlock()
+		if recoverErr != nil {
+			a.Logger.Warn("upgrade recovery failed",
+				"upgrade_id", id, "error", proxy.RedactText(recoverErr.Error()))
+			continue
+		}
+		recovered++
+	}
+	return recovered, nil
+}
+
+func (a *App) recoverUpgradeCleanupLocked(ctx context.Context, cleanup *domain.UpgradeCleanup) error {
+	finalCtx := context.WithoutCancel(ctx)
+	if upgradeCleanupLayersResolved(*cleanup) {
+		now := time.Now().UTC()
+		cleanup.Status = domain.UpgradeCompleted
+		cleanup.ExecutedAt = &now
+		cleanup.Error = ""
+		cleanup.Mode = a.resolveUpgradeCleanupMode(cleanup.Mode)
+		if cleanup.CleanupReport == nil {
+			cleanup.CleanupReport = map[string]any{}
+		}
+		cleanup.CleanupReport["result"] = "recovered_completed"
+		if err := a.Store.UpdateUpgradeCleanup(finalCtx, cleanup); err != nil {
+			return err
+		}
+		a.completeUpgradeSubscriptionItem(finalCtx, cleanup)
+		return nil
+	}
+	cleanup.Status = domain.UpgradePartialFailed
+	cleanup.Error = "清理执行被中断，已恢复为可重试状态"
+	if cleanup.CleanupReport == nil {
+		cleanup.CleanupReport = map[string]any{}
+	}
+	cleanup.CleanupReport["result"] = "recovered_interrupted"
+	return a.Store.UpdateUpgradeCleanup(finalCtx, cleanup)
 }
 
 // DismissUpgradeCleanup keeps both versions. A new tier is recorded only when
@@ -585,31 +715,205 @@ func (a *App) activeEmbyItemsForUpgrade(ctx context.Context, cleanup domain.Upgr
 	return out, nil
 }
 
-// upgradeNewVersionActive is the pre-delete hard guard: at least one active
-// Emby item must be either a new item id or expose a new path.
-func (a *App) upgradeNewVersionActive(ctx context.Context, cleanup domain.UpgradeCleanup) (bool, error) {
+// upgradeNewVersionState is the pre-delete hard guard. It re-derives which
+// active Emby items belong to this cleanup's delivery, so a new version that
+// disappeared cannot be replaced by an unrelated version with a different id.
+// It also returns the old item ids that now carry the new version, which must
+// never be deleted.
+type upgradeNewVersionState struct {
+	Active       bool
+	NewEmbyIDs   []string
+	NewEmbyPaths []string
+	ProtectedIDs []string
+	ActiveIDs    map[string]bool
+}
+
+func (a *App) upgradeNewVersionState(ctx context.Context, cleanup domain.UpgradeCleanup) (upgradeNewVersionState, error) {
 	active, err := a.activeEmbyItemsForUpgrade(ctx, cleanup)
 	if err != nil {
-		return false, err
+		return upgradeNewVersionState{}, err
 	}
+	target := a.upgradeVersionTarget(ctx, cleanup)
 	oldIDs := stringSet(cleanup.OldEmbyIDs)
-	oldPaths := stringSet(cleanup.OldEmbyPaths)
-	newPaths := stringSet(cleanup.NewEmbyPaths)
+	oldPaths := upgradePathSet(cleanup.OldEmbyPaths)
+	storedNewIDs := stringSet(cleanup.NewEmbyIDs)
+	storedNewPaths := upgradePathSet(cleanup.NewEmbyPaths)
+	state := upgradeNewVersionState{ActiveIDs: map[string]bool{}}
 	for _, item := range active {
-		if !oldIDs[item.EmbyID] {
-			return true, nil
+		state.ActiveIDs[item.EmbyID] = true
+		itemNewPaths := []string{}
+		for _, candidate := range embyItemVersionPaths(item) {
+			if oldPaths[candidate] {
+				continue
+			}
+			if storedNewPaths[candidate] || upgradePathAttributable(candidate, target, oldPaths) {
+				itemNewPaths = appendUniqueString(itemNewPaths, candidate)
+			}
 		}
-		if item.Path != "" && newPaths[item.Path] && !oldPaths[item.Path] {
-			return true, nil
+		if oldIDs[item.EmbyID] {
+			if len(itemNewPaths) > 0 {
+				state.ProtectedIDs = appendUniqueString(state.ProtectedIDs, item.EmbyID)
+				for _, candidate := range itemNewPaths {
+					state.NewEmbyPaths = appendUniqueString(state.NewEmbyPaths, candidate)
+				}
+			}
+			continue
 		}
-		for _, source := range item.MediaSources {
-			candidate := strings.TrimSpace(source.Path)
-			if candidate != "" && newPaths[candidate] && !oldPaths[candidate] {
-				return true, nil
+		if len(itemNewPaths) == 0 && !storedNewIDs[item.EmbyID] {
+			continue
+		}
+		state.NewEmbyIDs = appendUniqueString(state.NewEmbyIDs, item.EmbyID)
+		for _, candidate := range itemNewPaths {
+			state.NewEmbyPaths = appendUniqueString(state.NewEmbyPaths, candidate)
+		}
+	}
+	state.Active = len(state.NewEmbyIDs) > 0 || len(state.ProtectedIDs) > 0
+	return state, nil
+}
+
+// mergeUpgradeIDs appends only values not already present across all groups.
+func mergeUpgradeIDs(groups ...[]string) []string {
+	out := []string{}
+	for _, values := range groups {
+		for _, value := range values {
+			out = appendUniqueString(out, value)
+		}
+	}
+	return out
+}
+
+// normalizeUpgradePath converts a recorded Emby/CD2 path into a clean absolute
+// form. Anything that cannot be a path is ignored rather than guessed at.
+func normalizeUpgradePath(value string) string {
+	value = strings.TrimSpace(strings.ReplaceAll(value, `\`, "/"))
+	if value == "" || !strings.HasPrefix(value, "/") {
+		return ""
+	}
+	cleaned := path.Clean(value)
+	if cleaned == "/" || cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+func upgradePathSet(values []string) map[string]bool {
+	out := map[string]bool{}
+	for _, value := range values {
+		if normalized := normalizeUpgradePath(value); normalized != "" {
+			out[normalized] = true
+		}
+	}
+	return out
+}
+
+func sameUpgradePath(left, right string) bool {
+	normalizedLeft := normalizeUpgradePath(left)
+	return normalizedLeft != "" && normalizedLeft == normalizeUpgradePath(right)
+}
+
+// upgradePathWithin reports whether candidate is parent or a descendant of
+// parent, using path-boundary matching so /a/b never matches /a/bc.
+func upgradePathWithin(candidate, parent string) bool {
+	value := normalizeUpgradePath(candidate)
+	prefix := normalizeUpgradePath(parent)
+	if value == "" || prefix == "" {
+		return false
+	}
+	return value == prefix || strings.HasPrefix(value, prefix+"/")
+}
+
+// upgradeVersionTarget is the delivery destination that makes an Emby item
+// attributable to this specific upgrade. Emby may see a path-mapped local root,
+// so the stable tier-folder component is matched in addition to full paths.
+type upgradeVersionTarget struct {
+	segment string
+	paths   []string
+}
+
+func (a *App) upgradeVersionTarget(ctx context.Context, cleanup domain.UpgradeCleanup) upgradeVersionTarget {
+	target := upgradeVersionTarget{segment: delivery.TierFolderSegment(cleanup.NewTier)}
+	addPath := func(value string) {
+		if normalized := normalizeUpgradePath(value); normalized != "" {
+			target.paths = appendUniqueString(target.paths, normalized)
+		}
+	}
+	addPath(cleanup.NewCD2Path)
+	if strings.TrimSpace(cleanup.NewDeliveryJobID) != "" {
+		if job, err := a.Store.DeliveryJobByID(ctx, cleanup.NewDeliveryJobID); err == nil && job != nil {
+			addPath(job.SavePath)
+		}
+	}
+	if len(target.paths) > 0 {
+		if base := path.Base(target.paths[0]); base != "" && base != "." && base != "/" {
+			target.segment = base
+		}
+	}
+	return target
+}
+
+// upgradePathAttributable reports whether candidate belongs to the destination
+// of this cleanup's delivery. exclude holds paths already known to be old.
+func upgradePathAttributable(candidate string, target upgradeVersionTarget, exclude map[string]bool) bool {
+	normalized := normalizeUpgradePath(candidate)
+	if normalized == "" || exclude[normalized] {
+		return false
+	}
+	for _, prefix := range target.paths {
+		if normalized == prefix || strings.HasPrefix(normalized, prefix+"/") {
+			return true
+		}
+	}
+	if target.segment == "" {
+		return false
+	}
+	for _, component := range strings.Split(normalized, "/") {
+		if component == target.segment {
+			return true
+		}
+	}
+	return false
+}
+
+// upgradeNewVersionInsideOldCD2 reports whether deleting the old CloudDrive2
+// folder would also remove media that belongs to the new version.
+func upgradeNewVersionInsideOldCD2(cleanup domain.UpgradeCleanup, state upgradeNewVersionState) bool {
+	if upgradePathWithin(cleanup.NewCD2Path, cleanup.OldCD2Path) {
+		return true
+	}
+	oldPath := normalizeUpgradePath(cleanup.OldCD2Path)
+	if oldPath == "" {
+		return false
+	}
+	// A local Emby mount can hide the shared folder behind a different root.
+	// When the old path is a versioned tier directory, any live new-version file
+	// inside a folder with the same name is a merged source in that directory.
+	oldSegment := path.Base(oldPath)
+	if oldSegment == "" || oldSegment != delivery.TierFolderSegment(cleanup.OldTier) {
+		return false
+	}
+	for _, candidate := range state.NewEmbyPaths {
+		for _, component := range strings.Split(normalizeUpgradePath(candidate), "/") {
+			if component == oldSegment {
+				return true
 			}
 		}
 	}
-	return false, nil
+	return false
+}
+
+// embyItemVersionPaths returns every path an active Emby item exposes, whether
+// as its main path or as an additional media source.
+func embyItemVersionPaths(item domain.EmbyItem) []string {
+	out := []string{}
+	if candidate := normalizeUpgradePath(item.Path); candidate != "" {
+		out = appendUniqueString(out, candidate)
+	}
+	for _, source := range item.MediaSources {
+		if candidate := normalizeUpgradePath(source.Path); candidate != "" {
+			out = appendUniqueString(out, candidate)
+		}
+	}
+	return out
 }
 
 func (a *App) markUpgradeSubscriptionItem(ctx context.Context, cleanup *domain.UpgradeCleanup, state string) {
