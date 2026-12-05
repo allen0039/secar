@@ -4336,21 +4336,58 @@ function fillEmbySettings(settings) {
   apiKey.value = "";
   setSecretPlaceholder(apiKey, settings.emby_api_key_present, "已配置，留空表示不修改");
   q("#setting-emby-user-id").value = settings.emby_user_id || "";
-  const webhookToken = q("#setting-emby-webhook-token");
-  webhookToken.value = "";
-  setSecretPlaceholder(webhookToken, settings.emby_webhook_token_present, "已配置，留空表示不修改");
   q("#setting-emby-auto-sync").checked = Boolean(settings.emby_auto_sync);
   q("#setting-emby-interval").value = settings.emby_sync_interval_minutes || 60;
   q("#setting-emby-allow-delete").checked = Boolean(settings.emby_allow_delete);
   renderEmbyLibraries(settings.emby_library_ids || [], settings.emby_library_names || {});
-  const configured = Boolean(settings.emby_ready);
-  const enabled = Boolean(settings.emby_enabled);
-  setCardStatus(
-    q("#emby-status"),
-    configured ? (enabled ? "已启用" : "已配置 · 未启用") : "未配置",
-    configured && enabled ? "is-configured" : "is-unconfigured",
-  );
+  renderEmbyWebhookURL("");
+  const present = Boolean(settings.emby_webhook_token_present);
+  q("#emby-webhook-box").hidden = !present;
+  if (present) {
+    loadEmbyWebhookURL().catch(() => {});
+  }
+  applyEmbyStatus(settings.emby_status, settings.emby_last_event_at);
 }
+
+// applyEmbyStatus distinguishes "never configured", "configured but no callback
+// received yet" and "a real media event was accepted", with the event time.
+function applyEmbyStatus(status, lastEventAt) {
+  const node = q("#emby-status");
+  const detail = q("#emby-status-detail");
+  if (!node) return;
+  const when = lastEventAt ? formatTime(lastEventAt) : "";
+  if (status === "active") {
+    setCardStatus(node, "回调已验证", "is-configured");
+    node.title = when ? `最近一次媒体事件：${when}` : "已收到有效媒体事件";
+    if (detail) detail.textContent = when ? `最近收到有效媒体事件：${when}` : "已收到有效媒体事件。";
+    return;
+  }
+  if (status === "awaiting_callback") {
+    setCardStatus(node, "等待回调验证", "is-configured");
+    node.title = "连接已配置，尚未收到有效媒体事件；请在 Emby 中触发一次入库或更新。";
+    if (detail) detail.textContent = "连接已配置，尚未收到有效媒体事件；可在 Emby 中触发一次入库或更新来验证回调。";
+    return;
+  }
+  setCardStatus(node, "未配置", "is-unconfigured");
+  node.title = "填写 Emby 地址与 API Key 后验证连接并生成 Webhook。";
+  if (detail) detail.textContent = "";
+}
+
+function renderEmbyWebhookURL(value) {
+  const box = q("#emby-webhook-box");
+  const input = q("#setting-emby-webhook-url");
+  if (input) input.value = value || "";
+  if (box) box.hidden = !value;
+}
+
+// loadEmbyWebhookURL asks the server to re-derive the copyable URL from the
+// stored token; the token itself never enters the settings payload.
+async function loadEmbyWebhookURL() {
+  const result = await api("/api/settings/integrations/emby/webhook");
+  renderEmbyWebhookURL(result.webhook_url || "");
+  return result.webhook_url || "";
+}
+
 
 // renderEmbyLibraries keeps the saved selection visible even before the Emby
 // server is reachable; "读取媒体库" later merges in the server's real list.
@@ -4400,8 +4437,9 @@ function embyLibrarySelection() {
   return { ids, names };
 }
 
-// embyDraft owns only this card's fields; blank secrets are omitted so a save
-// never overwrites an encrypted API key or webhook token with an empty string.
+// embyDraft owns only this card's fields; a blank API key is omitted so a save
+// never overwrites the encrypted secret with an empty string. The webhook token
+// is provisioned and rotated server-side, never typed into this form.
 function embyDraft() {
   const selection = embyLibrarySelection();
   const patch = {
@@ -4416,15 +4454,40 @@ function embyDraft() {
   };
   const apiKey = q("#setting-emby-api-key").value.trim();
   if (apiKey) patch.emby_api_key = apiKey;
-  const webhookToken = q("#setting-emby-webhook-token").value.trim();
-  if (webhookToken) patch.emby_webhook_token = webhookToken;
   return patch;
 }
 
-function generateEmbyToken() {
-  const bytes = new Uint8Array(24);
-  window.crypto.getRandomValues(bytes);
-  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+async function provisionEmbyWebhook(button, rotate = false) {
+  const feedback = q("#emby-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    showCardFeedback(feedback, rotate ? "正在轮换 Webhook 令牌…" : "正在验证 Emby 连接并生成 Webhook…");
+    const result = await api("/api/settings/integrations/emby/webhook", {
+      method: "POST",
+      body: {
+        url: q("#setting-emby-url").value.trim(),
+        api_key: q("#setting-emby-api-key").value.trim(),
+        rotate,
+      },
+    });
+    renderEmbyWebhookURL(result.webhook_url || "");
+    if (result.settings) {
+      q("#setting-emby-enabled").checked = Boolean(result.settings.emby_enabled);
+      applyEmbyStatus(result.settings.emby_status, result.settings.emby_last_event_at);
+    }
+    const message = rotate
+      ? "Webhook 令牌已轮换，请把新地址更新到 Emby。"
+      : "Emby 连接正常，Webhook 地址已生成，请复制到 Emby Webhook 插件。";
+    showCardFeedback(feedback, message, "is-ok");
+    toast(rotate ? "Webhook 令牌已轮换" : "Webhook 地址已生成");
+  });
+}
+
+async function copyEmbyWebhook() {
+  const input = q("#setting-emby-webhook-url");
+  const value = input?.value || (await loadEmbyWebhookURL());
+  if (!value) throw new Error("Webhook 地址尚未生成");
+  await copyText(value);
+  toast("Webhook 地址已复制");
 }
 
 async function saveEmbyCard(button) {
@@ -6161,10 +6224,9 @@ function bindEvents() {
   });
   q("#test-emby").addEventListener("click", () => testEmbyCard(q("#test-emby")).catch(reportError));
   q("#load-emby-libraries").addEventListener("click", () => loadEmbyLibraries(q("#load-emby-libraries")).catch(reportError));
-  q("#generate-emby-webhook").addEventListener("click", () => {
-    q("#setting-emby-webhook-token").value = generateEmbyToken();
-    toast("已生成 Webhook 令牌，保存后生效");
-  });
+  q("#provision-emby-webhook").addEventListener("click", () => provisionEmbyWebhook(q("#provision-emby-webhook")).catch(reportError));
+  q("#rotate-emby-webhook").addEventListener("click", () => provisionEmbyWebhook(q("#rotate-emby-webhook"), true).catch(reportError));
+  q("#copy-emby-webhook").addEventListener("click", () => copyEmbyWebhook().catch(reportError));
   for (const button of qAll("[data-test-integration]")) {
     button.addEventListener("click", () => testIntegration(button.dataset.testIntegration, button).catch(reportError));
   }

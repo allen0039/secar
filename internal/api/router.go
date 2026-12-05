@@ -151,6 +151,8 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Post("/settings/integrations/javdb/clear", s.clearJavDBSettings)
 		apiRouter.Post("/settings/integrations/javdb/reset-guard", s.resetJavDBGuard)
 		apiRouter.Post("/settings/integrations/test", s.testIntegration)
+		apiRouter.Get("/settings/integrations/emby/webhook", s.embyWebhookInfo)
+		apiRouter.Post("/settings/integrations/emby/webhook", s.provisionEmbyWebhook)
 		apiRouter.Get("/settings/proxy", s.getProxySettings)
 		apiRouter.Put("/settings/proxy", s.putProxySettings)
 		apiRouter.Post("/settings/proxy/test", s.testProxySettings)

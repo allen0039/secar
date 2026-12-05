@@ -14,6 +14,7 @@ import (
 	"mgb-light/internal/config"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/emby"
+	"mgb-light/internal/integrations"
 	"mgb-light/internal/proxy"
 	"mgb-light/internal/quality"
 	"mgb-light/internal/store"
@@ -47,11 +48,81 @@ func (a *App) EffectiveEmbySettings() config.Emby {
 	return effective
 }
 
-// EmbyWebhookEnabled reports whether the webhook endpoint should bypass the
-// console login. It is evaluated per request so saving a token in the console
-// enables the exemption immediately.
+// EmbyWebhookEnabled reports whether the webhook endpoint may bypass the
+// console login. A disabled or half-configured integration must not keep the
+// public callback alive.
 func (a *App) EmbyWebhookEnabled() bool {
-	return strings.TrimSpace(a.EffectiveEmbySettings().WebhookToken) != ""
+	return a.EmbyConfigured() && strings.TrimSpace(a.EffectiveEmbySettings().WebhookToken) != ""
+}
+
+// VerifyEmbyCredentials probes an unsaved Emby URL/API-key pair so the console
+// can verify the connection before provisioning an inbound webhook token.
+func (a *App) VerifyEmbyCredentials(ctx context.Context, baseURL, apiKey string) (*emby.ServerInfo, error) {
+	client := emby.New(a.Fetcher, baseURL, apiKey, "")
+	if !client.Configured() {
+		return nil, errors.New("Emby URL and API key are not configured")
+	}
+	return client.TestConnection(ctx)
+}
+
+// ProvisionEmbyWebhook verifies the supplied credentials, then keeps or
+// rotates the inbound token and enables the integration. It returns the token
+// so the caller can build a copyable webhook URL; callers must never log it.
+func (a *App) ProvisionEmbyWebhook(ctx context.Context, baseURL, apiKey string, rotate bool) (string, error) {
+	baseURL = strings.TrimSpace(baseURL)
+	apiKey = strings.TrimSpace(apiKey)
+	current := a.EffectiveEmbySettings()
+	if baseURL == "" {
+		baseURL = current.BaseURL
+	}
+	if apiKey == "" {
+		apiKey = current.APIKey
+	}
+	if _, err := a.VerifyEmbyCredentials(ctx, baseURL, apiKey); err != nil {
+		return "", err
+	}
+	token := strings.TrimSpace(current.WebhookToken)
+	if rotate || token == "" {
+		generated, err := integrations.NewWebhookToken()
+		if err != nil {
+			return "", err
+		}
+		token = generated
+	}
+	enabled := true
+	if _, err := a.Integrations.Update(ctx, integrations.Update{
+		EmbyEnabled: &enabled, EmbyURL: baseURL, EmbyAPIKey: apiKey, EmbyWebhookToken: token,
+	}); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+// EmbyStatus reports the three operator-visible states without exposing the
+// inbound token: unconfigured, awaiting_callback, or active (a valid media
+// event has been accepted).
+func (a *App) EmbyStatus() string {
+	if !a.EmbyConfigured() {
+		return "unconfigured"
+	}
+	if a.Store == nil {
+		return "awaiting_callback"
+	}
+	if last, err := a.Store.EmbyLastWebhookEventAt(context.Background()); err == nil && last != nil {
+		return "active"
+	}
+	return "awaiting_callback"
+}
+
+func (a *App) EmbyLastWebhookEventAt() *time.Time {
+	if a.Store == nil {
+		return nil
+	}
+	last, err := a.Store.EmbyLastWebhookEventAt(context.Background())
+	if err != nil {
+		return nil
+	}
+	return last
 }
 
 func (a *App) EmbyClient() (*emby.Client, error) {
@@ -118,6 +189,9 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 	}
 
 	libraryIDs := a.embyLibraryIDs()
+	// Persist the scope this run was supposed to cover so a later run can tell
+	// a genuine deletion apart from the user narrowing the scanned libraries.
+	run.LibraryIDs = append([]string(nil), libraryIDs...)
 	var items []emby.Item
 	scanErrors := 0
 	report := func(read, total int) {
@@ -210,12 +284,23 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 		if countErr != nil {
 			return finish(countErr)
 		}
-		if embyEmptyScanShouldTrip(len(items), activeBefore) {
-			// Empty-library circuit breaker: never delete history because Emby
-			// returned nothing (wrong API key, library re-index, outage).
+		previousScope, hasPrevious, scopeErr := a.Store.PreviousCompletedEmbySyncLibraries(ctx, run.ID)
+		if scopeErr != nil {
+			return finish(scopeErr)
+		}
+		candidates, candidateErr := a.Store.CountEmbyItemsNotInRun(ctx, run.ID)
+		if candidateErr != nil {
+			return finish(candidateErr)
+		}
+		if reason := embyRemovalDeferralReason(run.Scanned, activeBefore, candidates,
+			previousScope, libraryIDs, hasPrevious); reason != "" {
+			// Never delete history because Emby returned nothing, because the
+			// scanned library scope changed, or because an implausibly large
+			// share of the library vanished in one pass.
 			breaker = true
-			a.Logger.Warn("Emby sync returned zero items while the library was non-empty; removal detection skipped",
-				"active_items", activeBefore, "run", run.ID)
+			a.Logger.Warn("Emby sync deferred removal detection",
+				"reason", reason, "active_items", activeBefore,
+				"candidates", candidates, "run", run.ID)
 		} else {
 			removed, removeErr := a.Store.MarkEmbyItemsRemovedExcept(ctx, run.ID, time.Now().UTC(), "user_deleted")
 			if removeErr != nil {
@@ -255,6 +340,53 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 
 func embyEmptyScanShouldTrip(scanned, activeBefore int) bool {
 	return scanned == 0 && activeBefore > 0
+}
+
+// embyRemovalDeferralReason decides whether a completed reconciliation may mark
+// untouched items as removed. It returns a short reason when removal must be
+// deferred and "" when the pass is trustworthy. Every uncertain case errs
+// toward keeping history: an empty scan, a first run without a baseline, a
+// changed library scope, or a mass disappearance that looks like a bad scan.
+func embyRemovalDeferralReason(scanned, activeBefore, candidates int, previousScope, currentScope []string, hasPrevious bool) string {
+	if embyEmptyScanShouldTrip(scanned, activeBefore) {
+		return "empty_scan"
+	}
+	if !hasPrevious {
+		return "no_baseline"
+	}
+	if !sameStringSet(previousScope, currentScope) {
+		return "library_scope_changed"
+	}
+	// Defer when more than a quarter of a sizeable library would be removed at
+	// once; a real user deletion of that scale can still be reconciled by hand.
+	if activeBefore >= 20 && candidates*4 > activeBefore {
+		return "anomalous_decrease"
+	}
+	return ""
+}
+
+func sameStringSet(a, b []string) bool {
+	left := normalizedStringSet(a)
+	right := normalizedStringSet(b)
+	if len(left) != len(right) {
+		return false
+	}
+	for value := range left {
+		if !right[value] {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizedStringSet(values []string) map[string]bool {
+	set := make(map[string]bool, len(values))
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			set[trimmed] = true
+		}
+	}
+	return set
 }
 
 func (a *App) embyLibraryIDs() []string {
@@ -346,10 +478,12 @@ func (a *App) handleEmbyItemArrived(ctx context.Context, event *emby.WebhookEven
 	if err != nil {
 		return nil, err
 	}
-	if a.OnEmbyItemArrived != nil && linked.Item != nil {
+	if a.OnEmbyItemArrived != nil && linked.Item != nil && (linked.Event != "" || linked.Linked) {
 		a.OnEmbyItemArrived(ctx, linked.Item)
 	}
-	if linked.Item != nil {
+	// A repeated webhook for an unchanged item must not re-run subscription or
+	// upgrade side effects; only a real add/update or a new movie link may.
+	if linked.Item != nil && (linked.Event != "" || linked.Linked) {
 		a.handleEmbyArrivalForSubscriptions(ctx, linked.Item)
 		a.VerifyPendingUpgradesOnEmbyArrival(ctx, linked.Item)
 	}

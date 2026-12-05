@@ -3,6 +3,7 @@ package integrations
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,65 +76,69 @@ type Settings struct {
 }
 
 type View struct {
-	AVFanBaseURL              string            `json:"avfan_base_url"`
-	AVFanCookiePresent        bool              `json:"avfan_cookie_present"`
-	SehuatangBaseURL          string            `json:"sehuatang_base_url"`
-	SehuatangCookiePresent    bool              `json:"sehuatang_cookie_present"`
-	SehuatangForumID          string            `json:"sehuatang_forum_id"`
-	QBittorrentURL            string            `json:"qbittorrent_url"`
-	QBittorrentUser           string            `json:"qbittorrent_user"`
-	QBittorrentPassPresent    bool              `json:"qbittorrent_password_present"`
-	QBittorrentSaveDir        string            `json:"qbittorrent_save_dir"`
-	CD2URL                    string            `json:"cd2_url"`
-	CD2AuthMode               string            `json:"cd2_auth_mode"`
-	CD2TokenPresent           bool              `json:"cd2_token_present"`
-	CD2Username               string            `json:"cd2_username"`
-	CD2PasswordPresent        bool              `json:"cd2_password_present"`
-	CD2SaveDir                string            `json:"cd2_save_dir"`
-	AutoSync                  bool              `json:"auto_sync"`
-	SyncIntervalMin           int               `json:"sync_interval_minutes"`
-	IntegratedSourcesReady    bool              `json:"integrated_sources_ready"`
-	QBittorrentReady          bool              `json:"qbittorrent_ready"`
-	CD2Ready                  bool              `json:"cd2_ready"`
-	JavDBEnabled              bool              `json:"javdb_enabled"`
-	JavDBMetadata             bool              `json:"javdb_metadata"`
-	JavDBSearch               bool              `json:"javdb_search"`
-	JavDBRanking              bool              `json:"javdb_ranking"`
-	JavDBBaseURL              string            `json:"javdb_base_url"`
-	JavDBAppBaseURL           string            `json:"javdb_app_base_url"`
-	JavDBCookiePresent        bool              `json:"javdb_cookie_present"`
-	JavDBAppKeyPresent        bool              `json:"javdb_app_key_present"`
-	JavDBAppUsernamePresent   bool              `json:"javdb_app_username_present"`
-	JavDBAppPasswordPresent   bool              `json:"javdb_app_password_present"`
-	JavDBAppReady             bool              `json:"javdb_app_ready"`
-	JavDBHasLogin             bool              `json:"javdb_has_login"`
-	JavDBActiveChannel        string            `json:"javdb_active_channel"`
-	JavDBConfigured           bool              `json:"javdb_configured"`
-	JavDBMinIntervalSec       int               `json:"javdb_min_interval_seconds"`
-	JavDBHourlyLimit          int               `json:"javdb_hourly_limit"`
-	JavDBGuardState           string            `json:"javdb_guard_state,omitempty"`
-	JavDBGuardReason          string            `json:"javdb_guard_reason,omitempty"`
-	JavDBCooldownUntil        string            `json:"javdb_cooldown_until,omitempty"`
-	JavDBMinuteUsed           int               `json:"javdb_minute_used"`
-	JavDBMinuteLimit          int               `json:"javdb_minute_limit"`
-	JavDBHourUsed             int               `json:"javdb_hour_used"`
-	JavDBHourLimit            int               `json:"javdb_hour_limit"`
-	FlareSolverrEnabled       bool              `json:"flaresolverr_enabled"`
-	FlareSolverrEndpoint      string            `json:"flaresolverr_endpoint"`
-	FlareSolverrConfigured    bool              `json:"flaresolverr_configured"`
-	EmbyEnabled               bool              `json:"emby_enabled"`
-	EmbyURL                   string            `json:"emby_url"`
-	EmbyAPIKeyPresent         bool              `json:"emby_api_key_present"`
-	EmbyUserID                string            `json:"emby_user_id"`
-	EmbyWebhookTokenPresent   bool              `json:"emby_webhook_token_present"`
-	EmbyAutoSync              bool              `json:"emby_auto_sync"`
-	EmbySyncIntervalMin       int               `json:"emby_sync_interval_minutes"`
-	EmbyLibraryIDs            []string          `json:"emby_library_ids"`
-	EmbyLibraryNames          map[string]string `json:"emby_library_names,omitempty"`
-	EmbyAllowDelete           bool              `json:"emby_allow_delete"`
-	EmbyReady                 bool              `json:"emby_ready"`
-	UpgradeCleanupDefaultMode string            `json:"upgrade_cleanup_default_mode"`
-	LoadWarning               string            `json:"load_warning,omitempty"`
+	AVFanBaseURL            string            `json:"avfan_base_url"`
+	AVFanCookiePresent      bool              `json:"avfan_cookie_present"`
+	SehuatangBaseURL        string            `json:"sehuatang_base_url"`
+	SehuatangCookiePresent  bool              `json:"sehuatang_cookie_present"`
+	SehuatangForumID        string            `json:"sehuatang_forum_id"`
+	QBittorrentURL          string            `json:"qbittorrent_url"`
+	QBittorrentUser         string            `json:"qbittorrent_user"`
+	QBittorrentPassPresent  bool              `json:"qbittorrent_password_present"`
+	QBittorrentSaveDir      string            `json:"qbittorrent_save_dir"`
+	CD2URL                  string            `json:"cd2_url"`
+	CD2AuthMode             string            `json:"cd2_auth_mode"`
+	CD2TokenPresent         bool              `json:"cd2_token_present"`
+	CD2Username             string            `json:"cd2_username"`
+	CD2PasswordPresent      bool              `json:"cd2_password_present"`
+	CD2SaveDir              string            `json:"cd2_save_dir"`
+	AutoSync                bool              `json:"auto_sync"`
+	SyncIntervalMin         int               `json:"sync_interval_minutes"`
+	IntegratedSourcesReady  bool              `json:"integrated_sources_ready"`
+	QBittorrentReady        bool              `json:"qbittorrent_ready"`
+	CD2Ready                bool              `json:"cd2_ready"`
+	JavDBEnabled            bool              `json:"javdb_enabled"`
+	JavDBMetadata           bool              `json:"javdb_metadata"`
+	JavDBSearch             bool              `json:"javdb_search"`
+	JavDBRanking            bool              `json:"javdb_ranking"`
+	JavDBBaseURL            string            `json:"javdb_base_url"`
+	JavDBAppBaseURL         string            `json:"javdb_app_base_url"`
+	JavDBCookiePresent      bool              `json:"javdb_cookie_present"`
+	JavDBAppKeyPresent      bool              `json:"javdb_app_key_present"`
+	JavDBAppUsernamePresent bool              `json:"javdb_app_username_present"`
+	JavDBAppPasswordPresent bool              `json:"javdb_app_password_present"`
+	JavDBAppReady           bool              `json:"javdb_app_ready"`
+	JavDBHasLogin           bool              `json:"javdb_has_login"`
+	JavDBActiveChannel      string            `json:"javdb_active_channel"`
+	JavDBConfigured         bool              `json:"javdb_configured"`
+	JavDBMinIntervalSec     int               `json:"javdb_min_interval_seconds"`
+	JavDBHourlyLimit        int               `json:"javdb_hourly_limit"`
+	JavDBGuardState         string            `json:"javdb_guard_state,omitempty"`
+	JavDBGuardReason        string            `json:"javdb_guard_reason,omitempty"`
+	JavDBCooldownUntil      string            `json:"javdb_cooldown_until,omitempty"`
+	JavDBMinuteUsed         int               `json:"javdb_minute_used"`
+	JavDBMinuteLimit        int               `json:"javdb_minute_limit"`
+	JavDBHourUsed           int               `json:"javdb_hour_used"`
+	JavDBHourLimit          int               `json:"javdb_hour_limit"`
+	FlareSolverrEnabled     bool              `json:"flaresolverr_enabled"`
+	FlareSolverrEndpoint    string            `json:"flaresolverr_endpoint"`
+	FlareSolverrConfigured  bool              `json:"flaresolverr_configured"`
+	EmbyEnabled             bool              `json:"emby_enabled"`
+	EmbyURL                 string            `json:"emby_url"`
+	EmbyAPIKeyPresent       bool              `json:"emby_api_key_present"`
+	EmbyUserID              string            `json:"emby_user_id"`
+	EmbyWebhookTokenPresent bool              `json:"emby_webhook_token_present"`
+	EmbyAutoSync            bool              `json:"emby_auto_sync"`
+	EmbySyncIntervalMin     int               `json:"emby_sync_interval_minutes"`
+	EmbyLibraryIDs          []string          `json:"emby_library_ids"`
+	EmbyLibraryNames        map[string]string `json:"emby_library_names,omitempty"`
+	EmbyAllowDelete         bool              `json:"emby_allow_delete"`
+	EmbyReady               bool              `json:"emby_ready"`
+	// EmbyStatus is derived at read time from the saved connection and the
+	// last accepted webhook event: unconfigured, awaiting_callback or active.
+	EmbyStatus                string     `json:"emby_status"`
+	EmbyLastEventAt           *time.Time `json:"emby_last_event_at,omitempty"`
+	UpgradeCleanupDefaultMode string     `json:"upgrade_cleanup_default_mode"`
+	LoadWarning               string     `json:"load_warning,omitempty"`
 }
 
 type Update struct {
@@ -947,4 +952,14 @@ func newUUIDv4() string {
 	raw[8] = (raw[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
 		raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16])
+}
+
+// NewWebhookToken returns a high-entropy inbound token. It is generated on the
+// server so the browser never has to be the source of an auth secret.
+func NewWebhookToken() (string, error) {
+	var raw [24]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", errors.New("generate webhook token")
+	}
+	return hex.EncodeToString(raw[:]), nil
 }

@@ -215,6 +215,23 @@ func (s *Store) ActiveEmbyItemCount(ctx context.Context) (int, error) {
 	return count, nil
 }
 
+// EmbyLastWebhookEventAt returns the timestamp of the most recent accepted
+// media webhook event. It backs the console's "callback verified" status.
+func (s *Store) EmbyLastWebhookEventAt(ctx context.Context) (*time.Time, error) {
+	var last sql.NullTime
+	err := s.db.QueryRowContext(ctx, `
+		SELECT max(created_at) FROM emby_events
+		WHERE source = 'webhook' AND event_type IN ('added','updated')`).Scan(&last)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if !last.Valid {
+		return nil, nil
+	}
+	value := last.Time
+	return &value, nil
+}
+
 func (s *Store) InsertEmbyEvent(ctx context.Context, event *domain.EmbyEvent) error {
 	if event == nil || strings.TrimSpace(event.EventType) == "" {
 		return errors.New("Emby event type is required")
@@ -282,17 +299,19 @@ func (s *Store) UpdateEmbyItemTierByMovie(ctx context.Context, movieID string, t
 }
 
 type EmbySyncRun struct {
-	ID            string     `json:"id"`
-	Status        string     `json:"status"`
-	Scanned       int        `json:"scanned"`
-	Matched       int        `json:"matched"`
-	CreatedMovies int        `json:"created_movies"`
-	AddedItems    int        `json:"added_items"`
-	UpdatedItems  int        `json:"updated_items"`
-	RemovedItems  int        `json:"removed_items"`
-	Error         string     `json:"error,omitempty"`
-	StartedAt     time.Time  `json:"started_at"`
-	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+	ID            string `json:"id"`
+	Status        string `json:"status"`
+	Scanned       int    `json:"scanned"`
+	Matched       int    `json:"matched"`
+	CreatedMovies int    `json:"created_movies"`
+	AddedItems    int    `json:"added_items"`
+	UpdatedItems  int    `json:"updated_items"`
+	RemovedItems  int    `json:"removed_items"`
+	// LibraryIDs is the scope this reconciliation actually scanned.
+	LibraryIDs []string   `json:"library_ids,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
 func (s *Store) CreateEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
@@ -305,13 +324,14 @@ func (s *Store) CreateEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 	if run.Status == "" {
 		run.Status = "running"
 	}
+	libraryIDs, _ := json.Marshal(nonNilStringSlice(run.LibraryIDs))
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO emby_sync_runs(id, status, scanned, matched, created_movies,
-			added_items, updated_items, removed_items, error_text, started_at, finished_at)
-		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			added_items, updated_items, removed_items, error_text, started_at, finished_at, library_ids_json)
+		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
 	`, run.ID, run.Status, run.Scanned, run.Matched, run.CreatedMovies,
 		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error),
-		run.StartedAt.UTC(), run.FinishedAt)
+		run.StartedAt.UTC(), run.FinishedAt, string(libraryIDs))
 	return mapError(err)
 }
 
@@ -320,29 +340,72 @@ func (s *Store) FinishEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 	if run.FinishedAt != nil {
 		finished = run.FinishedAt.UTC()
 	}
+	libraryIDs, _ := json.Marshal(nonNilStringSlice(run.LibraryIDs))
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE emby_sync_runs SET status=$2, scanned=$3, matched=$4,
 			created_movies=$5, added_items=$6, updated_items=$7, removed_items=$8,
-			error_text=$9, finished_at=$10 WHERE id=$1
+			error_text=$9, finished_at=$10, library_ids_json=$11::jsonb WHERE id=$1
 	`, run.ID, run.Status, run.Scanned, run.Matched, run.CreatedMovies,
-		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error), finished)
+		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error),
+		finished, string(libraryIDs))
 	return mapError(err)
+}
+
+// PreviousCompletedEmbySyncLibraries returns the scope of the latest completed
+// run other than excludeRunID. hasPrevious is false on a fresh installation,
+// in which case removal detection must not run.
+func (s *Store) PreviousCompletedEmbySyncLibraries(ctx context.Context, excludeRunID string) ([]string, bool, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT library_ids_json::text FROM emby_sync_runs
+		WHERE id <> $1 AND status = 'completed'
+		ORDER BY started_at DESC LIMIT 1`, excludeRunID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, mapError(err)
+	}
+	var ids []string
+	_ = json.Unmarshal([]byte(raw), &ids)
+	return ids, true, nil
+}
+
+// CountEmbyItemsNotInRun counts active rows a removal pass would mark removed.
+// Callers use it to defer anomalous mass-delete decisions.
+func (s *Store) CountEmbyItemsNotInRun(ctx context.Context, syncRunID string) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT count(*) FROM emby_items
+		WHERE status = 'active' AND (last_sync_run_id = '' OR last_sync_run_id <> $1)`,
+		syncRunID).Scan(&count)
+	return count, mapError(err)
+}
+
+func nonNilStringSlice(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }
 
 func (s *Store) LatestEmbySync(ctx context.Context) (*EmbySyncRun, error) {
 	var run EmbySyncRun
 	var errorText sql.NullString
 	var finished sql.NullTime
+	var libraryIDs string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, status, scanned, matched, created_movies, added_items,
-			updated_items, removed_items, error_text, started_at, finished_at
+			updated_items, removed_items, error_text, started_at, finished_at,
+			library_ids_json::text
 		FROM emby_sync_runs ORDER BY started_at DESC LIMIT 1`,
 	).Scan(&run.ID, &run.Status, &run.Scanned, &run.Matched, &run.CreatedMovies,
 		&run.AddedItems, &run.UpdatedItems, &run.RemovedItems, &errorText,
-		&run.StartedAt, &finished)
+		&run.StartedAt, &finished, &libraryIDs)
 	if err != nil {
 		return nil, mapError(err)
 	}
+	_ = json.Unmarshal([]byte(libraryIDs), &run.LibraryIDs)
 	run.Error = errorText.String
 	if finished.Valid {
 		value := finished.Time

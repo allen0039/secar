@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -16,6 +17,70 @@ import (
 	"mgb-light/internal/quality"
 	"mgb-light/internal/tasks"
 )
+
+// embyWebhookURL builds a copyable callback URL from the current request host.
+// The token is part of the path query by design: Emby's webhook plugin cannot
+// set arbitrary headers, so the console shows the complete URL once.
+func embyWebhookURL(r *http.Request, token string) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); forwarded == "http" || forwarded == "https" {
+		scheme = forwarded
+	}
+	host := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0])
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" {
+		return ""
+	}
+	return scheme + "://" + host + "/emby/webhook?token=" + url.QueryEscape(token)
+}
+
+type embyWebhookProvisionRequest struct {
+	URL    string `json:"url"`
+	APIKey string `json:"api_key"`
+	Rotate bool   `json:"rotate"`
+}
+
+// provisionEmbyWebhook verifies the connection first, then keeps or rotates the
+// server-generated inbound token. The token is returned only in this response.
+func (s *Server) provisionEmbyWebhook(w http.ResponseWriter, r *http.Request) {
+	var request embyWebhookProvisionRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeRequestError(w, err, "invalid_json", "invalid Emby webhook request")
+		return
+	}
+	token, err := s.App.ProvisionEmbyWebhook(r.Context(), request.URL, request.APIKey, request.Rotate)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "emby_verify_failed", proxy.RedactText(err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"webhook_url": embyWebhookURL(r, token),
+		"rotated":     request.Rotate,
+		"settings":    s.App.IntegrationsView(),
+	})
+}
+
+// embyWebhookInfo re-derives the copyable URL for an already provisioned
+// token. It is intentionally a separate authenticated call so the token never
+// appears in the general settings payload.
+func (s *Server) embyWebhookInfo(w http.ResponseWriter, r *http.Request) {
+	effective := s.App.EffectiveEmbySettings()
+	token := strings.TrimSpace(effective.WebhookToken)
+	if token == "" || !s.App.EmbyConfigured() {
+		writeError(w, http.StatusNotFound, "webhook_not_configured", "Emby webhook is not provisioned")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"webhook_url": embyWebhookURL(r, token),
+	})
+}
 
 func (s *Server) embyStats(w http.ResponseWriter, r *http.Request) {
 	stats, err := s.App.Store.EmbyStats(r.Context())
@@ -104,6 +169,10 @@ func (s *Server) syncEmby(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) embyWebhook(w http.ResponseWriter, r *http.Request) {
+	if !s.App.EmbyConfigured() {
+		writeError(w, http.StatusServiceUnavailable, "webhook_disabled", "Emby integration is not configured or is disabled")
+		return
+	}
 	expected := strings.TrimSpace(s.App.EffectiveEmbySettings().WebhookToken)
 	if expected == "" {
 		writeError(w, http.StatusServiceUnavailable, "webhook_disabled", "Emby webhook token is not configured")

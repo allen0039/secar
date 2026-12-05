@@ -785,7 +785,9 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 	scheduler := jobs.New(logger)
 	scheduler.Add("emby_auto_sync", func() time.Duration {
 		effective := application.EffectiveEmbySettings()
-		if !effective.Enabled || !effective.AutoSync {
+		// A disabled or half-configured integration must not keep scheduling
+		// scans that can only fail.
+		if !application.EmbyConfigured() || !effective.AutoSync {
 			return 0
 		}
 		return time.Duration(effective.SyncIntervalMin) * time.Minute

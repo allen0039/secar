@@ -5,7 +5,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"mgb-light/internal/config"
 	"mgb-light/internal/domain"
@@ -187,6 +190,107 @@ func TestEmbyConfiguredUsesRuntimeSettings(t *testing.T) {
 	}
 	if env.app.EmbyConfigured() {
 		t.Fatal("disabled Emby integration was reported as configured")
+	}
+}
+
+func TestEmbyRemovalDeferralGuard(t *testing.T) {
+	cases := []struct {
+		name          string
+		scanned       int
+		activeBefore  int
+		candidates    int
+		previousScope []string
+		currentScope  []string
+		hasPrevious   bool
+		want          string
+	}{
+		{"empty scan", 0, 10, 0, []string{"lib-a"}, []string{"lib-a"}, true, "empty_scan"},
+		{"first run", 10, 10, 2, nil, nil, false, "no_baseline"},
+		{"scope narrowed", 10, 10, 2, []string{"lib-a", "lib-b"}, []string{"lib-a"}, true, "library_scope_changed"},
+		{"scope widened", 10, 10, 2, nil, []string{"lib-a"}, true, "library_scope_changed"},
+		{"mass disappearance", 10, 100, 30, []string{"lib-a"}, []string{"lib-a"}, true, "anomalous_decrease"},
+		{"small library below threshold", 5, 12, 5, nil, nil, true, ""},
+		{"normal diff", 90, 100, 10, []string{"lib-a"}, []string{"lib-a"}, true, ""},
+		{"scope order does not matter", 95, 100, 5, []string{"lib-b", "lib-a"}, []string{"lib-a", "lib-b"}, true, ""},
+	}
+	for _, tc := range cases {
+		got := embyRemovalDeferralReason(tc.scanned, tc.activeBefore, tc.candidates,
+			tc.previousScope, tc.currentScope, tc.hasPrevious)
+		if got != tc.want {
+			t.Fatalf("%s: reason = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestEmbyWebhookRepeatedEventDoesNotRepeatSideEffects(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	arrivals := 0
+	env.app.OnEmbyItemArrived = func(context.Context, *domain.EmbyItem) { arrivals++ }
+	event := &emby.WebhookEvent{
+		Event: "library.new",
+		Item: emby.Item{
+			ID: "emby-webhook-dup", Name: "DUP-001", Type: "Movie",
+			Code: "DUP-001", Path: "/media/DUP-001.mkv",
+		},
+	}
+	if _, err := env.app.IngestEmbyWebhook(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.IngestEmbyWebhook(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if arrivals != 1 {
+		t.Fatalf("arrival side effects ran %d times, want 1", arrivals)
+	}
+}
+
+func TestProvisionEmbyWebhookKeepsAndRotatesServerToken(t *testing.T) {
+	app, _, _ := newJavDBTestApp(t)
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/System/Info" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"Id":"srv-1","ServerName":"fixture","Version":"4.8.0"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	token, err := app.ProvisionEmbyWebhook(ctx, server.URL, "synthetic-emby-api-key", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(token) != 48 {
+		t.Fatalf("generated token length = %d, want 48", len(token))
+	}
+	if !app.EmbyWebhookEnabled() {
+		t.Fatal("provisioned webhook was not enabled")
+	}
+	if status := app.EmbyStatus(); status != "awaiting_callback" {
+		t.Fatalf("status = %q, want awaiting_callback", status)
+	}
+	kept, err := app.ProvisionEmbyWebhook(ctx, server.URL, "synthetic-emby-api-key", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept != token {
+		t.Fatal("provisioning without rotation replaced the existing token")
+	}
+	rotated, err := app.ProvisionEmbyWebhook(ctx, server.URL, "synthetic-emby-api-key", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated == token || len(rotated) != 48 {
+		t.Fatalf("rotated token = %q", rotated)
+	}
+	if err := app.Store.InsertEmbyEvent(ctx, &domain.EmbyEvent{
+		EmbyID: "emby-1", EventType: "added", Source: "webhook", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status := app.EmbyStatus(); status != "active" {
+		t.Fatalf("status after a media event = %q, want active", status)
 	}
 }
 

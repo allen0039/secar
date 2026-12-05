@@ -998,53 +998,75 @@
             <div class="setting-head-text">
               <h2 id="settings-emby-title">Emby 媒体库</h2>
               <p>连接 Emby 监控媒体库版本与增删变化；保存后立即生效，无需重启</p>
+              <small id="emby-status-detail" class="field-hint"></small>
             </div>
             <span id="emby-status" class="setting-status-pill is-unconfigured">未配置</span>
           </div>
           <div class="setting-fields">
-            <label class="switch-row">
-              <span class="switch-text"><b>启用 Emby 集成</b><small>关闭后媒体库面板显示为未启用，并停止定时同步与 Webhook 处理</small></span>
-              <input id="setting-emby-enabled" class="switch-input" type="checkbox">
-            </label>
             <label class="setting-field" for="setting-emby-url">服务地址
               <input id="setting-emby-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.10:8096">
               <small class="field-hint">Emby 服务根地址；Docker 环境请使用局域网 IP 或 host.docker.internal，不要使用 localhost。</small>
             </label>
             <label class="setting-field" for="setting-emby-api-key">API Key
               <input id="setting-emby-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="已配置，留空表示不修改">
-              <small class="field-hint">在 Emby 控制台 → API 密钥中创建；已配置时留空表示不修改。</small>
-            </label>
-            <label class="setting-field" for="setting-emby-user-id">用户 ID（可选）
-              <input id="setting-emby-user-id" type="text" autocomplete="off" spellcheck="false" placeholder="用于按用户视图读取媒体库">
-              <small class="field-hint">留空时使用管理员接口读取全部电影库。</small>
-            </label>
-            <label class="setting-field" for="setting-emby-webhook-token">Webhook 令牌
-              <input id="setting-emby-webhook-token" type="password" autocomplete="off" spellcheck="false" placeholder="已配置，留空表示不修改">
-              <small class="field-hint">Emby Webhook 插件回调时放在 X-Webhook-Token 或 ?token= 中；配置后该路径免登录。</small>
+              <small class="field-hint">在 Emby 控制台 → API 密钥中创建；已配置时留空表示沿用已保存的密钥。</small>
             </label>
             <div class="setting-actions">
-              <button id="generate-emby-webhook" class="button subtle small-button" type="button">生成随机令牌</button>
+              <button id="provision-emby-webhook" class="button subtle" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>验证连接并生成 Webhook
+              </button>
             </div>
-            <label class="switch-row">
-              <span class="switch-text"><b>定时同步</b><small>按间隔自动扫描媒体库，记录新增、版本变化与移除</small></span>
-              <input id="setting-emby-auto-sync" class="switch-input" type="checkbox">
-            </label>
-            <label class="setting-field" for="setting-emby-interval">同步间隔（分钟）
-              <input id="setting-emby-interval" type="number" min="5" max="1440" step="5">
-              <small class="field-hint">最小 5 分钟，最大 1440 分钟（24 小时）。</small>
-            </label>
-            <div class="setting-field">
-              <span class="setting-field-label">监控媒体库
-                <button id="load-emby-libraries" class="button subtle small-button" type="button">读取媒体库</button>
-              </span>
-              <div id="emby-library-list" class="emby-library-list">保存连接配置后可读取媒体库；不选择表示监控全部电影库。</div>
-              <small class="field-hint">只监控勾选的媒体库；名称会一并保存，便于在变更记录中显示。</small>
+            <div id="emby-webhook-box" class="setting-field" hidden>
+              <span class="setting-field-label">Webhook 地址</span>
+              <div class="setting-field-row">
+                <input id="setting-emby-webhook-url" type="text" readonly spellcheck="false" aria-label="Emby Webhook 地址">
+                <button id="copy-emby-webhook" class="button subtle small-button" type="button">复制</button>
+              </div>
+              <small class="field-hint">在 Emby → Webhook 插件中新增该地址即可。入站令牌由服务端生成，刷新页面后仍可再次复制；不会在日志中输出。</small>
             </div>
-            <label class="switch-row">
-              <span class="switch-text"><b>允许删除 Emby 旧条目</b><small>默认关闭；启用后确认删旧时会调用 Emby DELETE 接口移除旧条目；115 隔离目录与旧种子按删旧策略独立清理</small></span>
-              <input id="setting-emby-allow-delete" class="switch-input" type="checkbox">
-            </label>
           </div>
+          <details id="emby-advanced" class="settings-advanced">
+            <summary class="settings-advanced-summary">
+              <span class="settings-advanced-text"><b>高级设置</b><small>启用开关、媒体库范围、用户 ID、定时同步与删旧</small></span>
+              <svg class="icon settings-advanced-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+            </summary>
+            <div class="settings-advanced-body">
+              <label class="switch-row">
+                <span class="switch-text"><b>启用 Emby 集成</b><small>关闭后媒体库面板显示为未启用，并停止定时同步与 Webhook 处理；验证连接会自动开启</small></span>
+                <input id="setting-emby-enabled" class="switch-input" type="checkbox">
+              </label>
+              <label class="setting-field" for="setting-emby-user-id">用户 ID（旧版兼容，可选）
+                <input id="setting-emby-user-id" type="text" autocomplete="off" spellcheck="false" placeholder="用于按用户视图读取媒体库">
+                <small class="field-hint">留空时使用管理员接口读取全部电影库；新配置无需填写。</small>
+              </label>
+              <label class="switch-row">
+                <span class="switch-text"><b>低频补漏同步</b><small>默认关闭，以 Webhook 实时事件为主；开启后按间隔补齐漏掉的变更</small></span>
+                <input id="setting-emby-auto-sync" class="switch-input" type="checkbox">
+              </label>
+              <label class="setting-field" for="setting-emby-interval">补漏间隔（分钟）
+                <input id="setting-emby-interval" type="number" min="5" max="1440" step="5">
+                <small class="field-hint">最小 5 分钟，最大 1440 分钟（24 小时）。</small>
+              </label>
+              <div class="setting-field">
+                <span class="setting-field-label">监控媒体库
+                  <button id="load-emby-libraries" class="button subtle small-button" type="button">读取媒体库</button>
+                </span>
+                <div id="emby-library-list" class="emby-library-list">保存连接配置后可读取媒体库；不选择表示监控全部电影库。</div>
+                <small class="field-hint">只监控勾选的媒体库；名称会一并保存，便于在变更记录中显示。</small>
+              </div>
+              <label class="switch-row">
+                <span class="switch-text"><b>允许删除 Emby 旧条目</b><small>默认关闭；启用后确认删旧时会调用 Emby DELETE 接口移除旧条目；115 隔离目录与旧种子按删旧策略独立清理</small></span>
+                <input id="setting-emby-allow-delete" class="switch-input" type="checkbox">
+              </label>
+              <div class="setting-field">
+                <span class="setting-field-label">Webhook 令牌</span>
+                <small class="field-hint">令牌由服务端生成且不在页面展示；仅在怀疑泄露时轮换，轮换后需同步更新 Emby Webhook 地址。</small>
+                <div class="setting-actions">
+                  <button id="rotate-emby-webhook" class="button subtle small-button" type="button">轮换 Webhook 令牌</button>
+                </div>
+              </div>
+            </div>
+          </details>
           <div class="setting-actions">
             <button id="test-emby" class="button" type="button">
               <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>测试连接
@@ -1055,8 +1077,9 @@
           </div>
           <p id="emby-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
           <div class="settings-callout is-note">
+            <p>• 默认由 Emby Webhook 实时驱动，定时同步仅作低频补漏；未配置 Webhook 时仍可手动「同步媒体库」对账。</p>
             <p>• 版本按「普通版 → 中文字幕 → 无码破解 → 无码破解+中字」四级排序；4K 只记录清晰度，不参与升级比较。</p>
-            <p>• 媒体库条目消失时会记录移除原因：用户删除或升级清理；扫描结果为空且库内已有条目时不会误删历史。</p>
+            <p>• 媒体库条目消失时会记录移除原因：用户删除或升级清理；扫描为空、库范围变化或异常减量时会暂缓删减判定。</p>
           </div>
         </form>
 

@@ -1351,7 +1351,11 @@ func TestConsoleEmbyCardAndLibraryHealth(t *testing.T) {
 		`id="setting-emby-enabled"`,
 		`id="setting-emby-url"`,
 		`id="setting-emby-api-key"`,
-		`id="setting-emby-webhook-token"`,
+		`id="provision-emby-webhook"`,
+		`id="setting-emby-webhook-url"`,
+		`id="copy-emby-webhook"`,
+		`id="rotate-emby-webhook"`,
+		`id="emby-advanced"`,
 		`id="load-emby-libraries"`,
 		`id="emby-library-list"`,
 		`id="test-emby"`,
@@ -1386,12 +1390,15 @@ func TestConsoleEmbyCardAndLibraryHealth(t *testing.T) {
 	js := string(script)
 	for _, want := range []string{
 		`function fillEmbySettings(settings)`,
+		`function applyEmbyStatus(status, lastEventAt)`,
 		`function embyDraft()`,
 		`function renderEmbyLibraries(ids, names)`,
 		`async function saveEmbyCard(button)`,
 		`async function testEmbyCard(button)`,
 		`async function loadEmbyLibraries(button)`,
-		`function generateEmbyToken()`,
+		`async function provisionEmbyWebhook(button, rotate = false)`,
+		`async function copyEmbyWebhook()`,
+		`api("/api/settings/integrations/emby/webhook")`,
 		`body: { target: "emby" }`,
 		`api("/api/emby/libraries")`,
 		`api("/api/emby/events?limit=10")`,
@@ -1400,6 +1407,13 @@ func TestConsoleEmbyCardAndLibraryHealth(t *testing.T) {
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("console/app.js is missing Emby wiring %q", want)
+		}
+	}
+	// The inbound token is generated and rotated by the server; the browser must
+	// never mint it or echo it back through the general settings draft.
+	for _, unwanted := range []string{`generateEmbyToken`, `window.crypto.getRandomValues`} {
+		if strings.Contains(js, unwanted) {
+			t.Fatalf("console/app.js must not generate the Emby webhook token client-side (%q)", unwanted)
 		}
 	}
 }

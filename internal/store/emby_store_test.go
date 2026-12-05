@@ -8,6 +8,60 @@ import (
 	"mgb-light/internal/domain"
 )
 
+func TestEmbySyncScopePersistsAndCountsRemovalCandidates(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	first := &EmbySyncRun{ID: "run-1", Status: "running", LibraryIDs: []string{"lib-b", "lib-a"},
+		StartedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+	if err := st.CreateEmbySyncRun(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	finished := first.StartedAt.Add(time.Minute)
+	first.Status = "completed"
+	first.FinishedAt = &finished
+	if err := st.FinishEmbySyncRun(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := st.LatestEmbySync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(latest.LibraryIDs) != 2 || latest.LibraryIDs[0] != "lib-b" {
+		t.Fatalf("persisted library ids = %#v", latest.LibraryIDs)
+	}
+
+	second := &EmbySyncRun{ID: "run-2", Status: "running", LibraryIDs: []string{"lib-a"},
+		StartedAt: first.StartedAt.Add(time.Hour)}
+	if err := st.CreateEmbySyncRun(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	previous, hasPrevious, err := st.PreviousCompletedEmbySyncLibraries(ctx, second.ID)
+	if err != nil || !hasPrevious {
+		t.Fatalf("previous scope = %#v, hasPrevious=%v, err=%v", previous, hasPrevious, err)
+	}
+	if len(previous) != 2 {
+		t.Fatalf("previous scope = %#v", previous)
+	}
+
+	for _, item := range []domain.EmbyItem{
+		{EmbyID: "emby-a", Name: "a", Status: "active", LastSyncRunID: second.ID},
+		{EmbyID: "emby-b", Name: "b", Status: "active", LastSyncRunID: first.ID},
+		{EmbyID: "emby-c", Name: "c", Status: "active"},
+	} {
+		stored := item
+		if err := st.UpsertEmbyItem(ctx, &stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	candidates, err := st.CountEmbyItemsNotInRun(ctx, second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidates != 2 {
+		t.Fatalf("removal candidates = %d, want 2", candidates)
+	}
+}
+
 func TestEmbyStatsUseDistinctLinkedMovies(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

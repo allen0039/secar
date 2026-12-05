@@ -160,6 +160,10 @@ func (a *App) IntegrationsView() integrations.View {
 		view.JavDBHourUsed = status.HourUsed
 		view.JavDBHourLimit = status.HourLimit
 	}
+	if a != nil && a.Store != nil && a.Integrations != nil {
+		view.EmbyStatus = a.EmbyStatus()
+		view.EmbyLastEventAt = a.EmbyLastWebhookEventAt()
+	}
 	return view
 }
 
