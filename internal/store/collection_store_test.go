@@ -90,8 +90,42 @@ func TestCollectionPostsPageLightweightHasMoreAndExactModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exact.Total != 3 || len(exact.Posts) != 2 {
+	if exact.Total != 3 || len(exact.Posts) != 2 || !exact.HasMore {
 		t.Fatalf("exact page = %#v", exact)
+	}
+
+	// The default (exact) query keeps the complete stored body; only the
+	// explicit lightweight mode trims it. This is the legacy contract the
+	// console's count=0 requests opt out of.
+	longBody := strings.Repeat("正文摘要素材 ", 120) + "FULL-BODY-END"
+	longPost := domain.ContentPost{
+		SourceID: "sehuatang", ExternalID: "light-long", ForumID: "777",
+		Title: "long body", URL: "https://fixture.invalid/light-long", BodyText: longBody,
+	}
+	if _, err := st.SaveContentBundleWithResult(ctx, &longPost, nil); err != nil {
+		t.Fatal(err)
+	}
+	full, err := st.CollectionPostsPage(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang"}, ForumID: "777", Page: 1, PageSize: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Posts) != 1 || full.Posts[0].BodyText != longBody {
+		t.Fatalf("default page body = %d chars, want the full body", len([]rune(full.Posts[0].BodyText)))
+	}
+	light, err := st.CollectionPostsPage(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang"}, ForumID: "777", Page: 1, PageSize: 10, Lightweight: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(light.Posts) != 1 {
+		t.Fatalf("lightweight page = %#v", light)
+	}
+	lightBody := light.Posts[0].BodyText
+	if strings.Contains(lightBody, "FULL-BODY-END") || len([]rune(lightBody)) > 280 {
+		t.Fatalf("lightweight body = %d runes, want a summary", len([]rune(lightBody)))
 	}
 }
 
@@ -313,5 +347,35 @@ func TestRecentContentPostsResourcesAndCollectionStats(t *testing.T) {
 	}
 	if !allowed || owner.SourceID != "agaghhh" || owner.PostURL != importedPost.URL {
 		t.Fatalf("imported image owner = %#v allowed=%v", owner, allowed)
+	}
+}
+
+func TestResourcesForPostsDoesNotReloadPostBody(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	post := domain.ContentPost{
+		SourceID: "sehuatang", ExternalID: "no-body-batch", Title: "batch",
+		URL: "https://fixture.invalid/no-body-batch", BodyText: "large original body",
+	}
+	resource := domain.Resource{
+		AssetType: "magnet", URI: "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc",
+		Infohash: "cccccccccccccccccccccccccccccccccccccccc",
+	}
+	if err := st.SaveContentBundle(ctx, &post, []domain.Resource{resource}); err != nil {
+		t.Fatal(err)
+	}
+	byPost, err := st.ResourcesForPosts(ctx, []string{post.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources := byPost[post.ID]
+	if len(resources) != 1 {
+		t.Fatalf("batch resources = %#v", resources)
+	}
+	if resources[0].BodyText != "" {
+		t.Fatal("batch resource read still loads the original post body")
 	}
 }

@@ -1260,6 +1260,8 @@ func TestConsoleSubscriptionDrawerAndItems(t *testing.T) {
 		`id="subscription-initial-mode"`,
 		`id="subscription-conditions"`,
 		`id="subscription-forums-wrap"`,
+		`id="subscription-forum-select-wrap"`,
+		`id="subscription-forum-select"`,
 		`id="subscription-sources-hint"`,
 		`id="subscription-forums-hint"`,
 		`id="subscription-delivery"`,
@@ -1393,6 +1395,7 @@ func TestConsoleEmbyCardAndLibraryHealth(t *testing.T) {
 		`id="setting-emby-webhook-url"`,
 		`id="copy-emby-webhook"`,
 		`id="rotate-emby-webhook"`,
+		`id="emby-baseline"`,
 		`id="emby-advanced"`,
 		`id="load-emby-libraries"`,
 		`id="emby-library-list"`,
@@ -1436,6 +1439,9 @@ func TestConsoleEmbyCardAndLibraryHealth(t *testing.T) {
 		`async function loadEmbyLibraries(button)`,
 		`async function provisionEmbyWebhook(button, rotate = false)`,
 		`async function copyEmbyWebhook()`,
+		`q("#emby-baseline").addEventListener`,
+		`function renderSubscriptionForumOptions(selected)`,
+		`function subscriptionFieldDirty(key)`,
 		`api("/api/settings/integrations/emby/webhook")`,
 		`body: { target: "emby" }`,
 		`api("/api/emby/libraries")`,
@@ -1549,6 +1555,32 @@ func TestConsoleUpgradeQueueAndSubscriptionSettings(t *testing.T) {
 	for _, want := range []string{`.upgrade-card .upgrade-paths`, `.upgrade-card .upgrade-report`, `#upgrade-tab-badge`} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("console upgrade styles are missing %q", want)
+		}
+	}
+}
+
+func TestConsoleSubscriptionPayloadKeepsUneditedFields(t *testing.T) {
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(script)
+	for _, want := range []string{
+		// Only edited fields may replace stored values; the payload always
+		// spreads the saved subscription first.
+		`const existing = state.editingSubscription || null;`,
+		`if (!existing || subscriptionFieldDirty("min_size"))`,
+		`if (!existing || subscriptionFieldDirty("max_size"))`,
+		`if (!existing || subscriptionFieldDirty("sources")) payload.sources`,
+		`if (!existing || subscriptionFieldDirty("forums")) payload.forums`,
+		`if (kind === "movie" && targetValue && (!existing || subscriptionFieldDirty("target_value")))`,
+		// The forum selector stores the board id in query and keeps unknown
+		// legacy ids as an explicit option.
+		`kind === "sehuatang_sync" ? subscriptionForumValue() : q("#subscription-query").value.trim()`,
+		`未知板块（${current}）`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("console/app.js no longer preserves unedited subscription fields: missing %q", want)
 		}
 	}
 }

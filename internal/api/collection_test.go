@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"mgb-light/internal/domain"
@@ -142,5 +145,78 @@ func TestSehuatangCollectionResults(t *testing.T) {
 	if status != http.StatusOK || stats["posts"] != float64(4) || stats["resources"] != float64(4) ||
 		len(forumFacets) == 0 || body["items"] != nil {
 		t.Fatalf("collection summary status=%d body=%#v", status, body)
+	}
+}
+
+func TestCollectionLightweightListAndAuthenticatedDetail(t *testing.T) {
+	env := newEnvironment(t, nil)
+	ctx := context.Background()
+	longBody := strings.Repeat("正文摘要素材 ", 120) + "FULL-BODY-END"
+	for index := 0; index < 2; index++ {
+		post := domain.ContentPost{
+			SourceID: "sehuatang", ExternalID: "light-" + strconv.Itoa(index),
+			ForumID: "103", Title: "lightweight " + strconv.Itoa(index),
+			URL:      "https://sehuatang.invalid/thread-light-" + strconv.Itoa(index),
+			BodyText: longBody,
+		}
+		if err := env.app.Store.SaveContentBundle(ctx, &post, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored, err := env.app.Store.ContentPostByExternalID(ctx, "sehuatang", "light-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status, body, _ := env.request(t, http.MethodGet,
+		"/api/sehuatang/results?page=1&page_size=1&source=sehuatang", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("legacy list status=%d body=%#v", status, body)
+	}
+	legacyItems, _ := body["items"].([]any)
+	if len(legacyItems) != 1 {
+		t.Fatalf("legacy items = %#v", legacyItems)
+	}
+	legacyItem, _ := legacyItems[0].(map[string]any)
+	if !strings.Contains(fmt.Sprint(legacyItem["body_text"]), "FULL-BODY-END") {
+		t.Fatal("the historical API default stopped returning the full post body")
+	}
+	legacyExcerpt := fmt.Sprint(legacyItem["excerpt"])
+	if !strings.HasPrefix(strings.Join(strings.Fields(longBody), " "), strings.TrimSuffix(legacyExcerpt, "…")) {
+		t.Fatalf("legacy excerpt = %q", legacyExcerpt)
+	}
+	if body["has_more"] != true {
+		t.Fatalf("exact-count has_more = %#v, want true", body["has_more"])
+	}
+
+	status, body, _ = env.request(t, http.MethodGet,
+		"/api/sehuatang/results?page=1&page_size=1&source=sehuatang&count=0", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("lightweight list status=%d body=%#v", status, body)
+	}
+	lightItems, _ := body["items"].([]any)
+	if len(lightItems) != 1 {
+		t.Fatalf("lightweight items = %#v", lightItems)
+	}
+	lightItem, _ := lightItems[0].(map[string]any)
+	if lightItem["body_text"] != nil {
+		t.Fatalf("lightweight list returned the complete body: %#v", lightItem["body_text"])
+	}
+	lightExcerpt := fmt.Sprint(lightItem["excerpt"])
+	if strings.Contains(lightExcerpt, "FULL-BODY-END") || len([]rune(lightExcerpt)) > 281 {
+		t.Fatalf("lightweight excerpt = %q", lightExcerpt)
+	}
+	if body["has_more"] != true {
+		t.Fatalf("lightweight has_more = %#v, want true", body["has_more"])
+	}
+
+	status, detail, _ := env.request(t, http.MethodGet,
+		"/api/sehuatang/results/"+stored.ID, nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("detail status=%d body=%#v", status, detail)
+	}
+	item, _ := detail["item"].(map[string]any)
+	if !strings.Contains(fmt.Sprint(item["body_text"]), "FULL-BODY-END") {
+		t.Fatal("authenticated detail did not return the full stored body")
 	}
 }

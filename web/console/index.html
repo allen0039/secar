@@ -1024,6 +1024,12 @@
               </div>
               <small class="field-hint">在 Emby → Webhook 插件中新增该地址即可。入站令牌由服务端生成，刷新页面后仍可再次复制；不会在日志中输出。</small>
             </div>
+            <div class="setting-field">
+              <span class="setting-field-label">初始档案
+                <button id="emby-baseline" class="button subtle small-button" type="button">建立初始档案</button>
+              </span>
+              <small class="field-hint">首次启用时完整扫描一次选定媒体库，作为后续增删对账的基线；可随时重跑，重跑就是一次人工核对，不会删除范围外的条目。</small>
+            </div>
           </div>
           <details id="emby-advanced" class="settings-advanced">
             <summary class="settings-advanced-summary">
@@ -1394,6 +1400,10 @@
         </label>
         <label id="subscription-query-wrap"><span id="subscription-query-label">榜单 / 关键词</span>
           <input id="subscription-query" type="text" placeholder="hot_24h 或搜索词">
+        </label>
+        <label id="subscription-forum-select-wrap" hidden>色花堂板块
+          <select id="subscription-forum-select"></select>
+          <small class="field-hint">按名称选择要同步的论坛板块；保存后仍按板块 ID 存储，旧配置中的未知板块会原样保留。</small>
         </label>
         <label class="switch-row" id="subscription-auto-push-wrap">
           <span class="switch-text"><b>命中后动作</b><small>默认进入「待确认」；开启后自动提交下载（显式启用）</small></span>

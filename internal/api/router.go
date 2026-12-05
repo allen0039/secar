@@ -55,6 +55,10 @@ type Server struct {
 	// invalidates it immediately instead of waiting for the TTL.
 	collectionSummaryMu    sync.Mutex
 	collectionSummaryCache collectionSummaryCacheEntry
+	// collectionSummaryCompute serializes the cold-start rebuilds. Without it
+	// several concurrent requests all miss the same empty cache and repeat the
+	// two heavy aggregate queries.
+	collectionSummaryCompute sync.Mutex
 }
 
 type collectionSummaryCacheEntry struct {
@@ -99,6 +103,7 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Get("/sehuatang/forums", s.listSehuatangForums)
 		apiRouter.Post("/sehuatang/sync", s.syncSehuatang)
 		apiRouter.Get("/sehuatang/results", s.collectionResults)
+		apiRouter.Get("/sehuatang/results/{id}", s.collectionPostDetail)
 		apiRouter.Get("/sehuatang/summary", s.collectionSummary)
 		apiRouter.Post("/resource-pool/cleanup", s.cleanResourcePool)
 		apiRouter.Get("/sehuatang/image", s.collectionImage)

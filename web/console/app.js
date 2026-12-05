@@ -1388,6 +1388,18 @@ function openCollection(item) {
   document.body.classList.add("is-locked");
   renderCollectionDetail(item);
   q("#collection-drawer").scrollTop = 0;
+  // The list is a summary payload; the drawer upgrades to the complete stored
+  // post through the authenticated detail endpoint when one is available.
+  const postID = String(item?.post?.id || "").trim();
+  if (!postID) return;
+  api(`/api/sehuatang/results/${encodeURIComponent(postID)}`).then((detail) => {
+    if (q("#collection-drawer").hidden || !detail?.item) return;
+    if (state.collectionDetailRequest !== postID) return;
+    renderCollectionDetail(detail.item);
+  }).catch(() => {
+    /* keep the summary rendering when the detail request fails */
+  });
+  state.collectionDetailRequest = postID;
 }
 
 function closeCollectionDrawer() {
@@ -1421,7 +1433,10 @@ function renderCollectionDetail(item) {
   copy.append(el("span", { className: "detail-code", text: code }));
   copy.append(el("h2", { text: post.title || movie?.title || "未命名采集结果" }));
   if (movie?.title && movie.title !== post.title) copy.append(el("p", { className: "detail-description", text: movie.title }));
-  if (item.excerpt) copy.append(el("p", { className: "detail-description", text: item.excerpt }));
+  // The list payload only carries an excerpt; once the authenticated detail
+  // request lands, `body_text` holds the complete stored post text.
+  const description = item.body_text || item.excerpt;
+  if (description) copy.append(el("p", { className: "detail-description", text: description }));
   if (!movie) {
     copy.append(el("p", { className: "notice is-warn", text: "这个帖子还没有匹配到影片，资源可以直接复制使用。" }));
   }
@@ -3424,6 +3439,78 @@ function subscriptionForumName(value) {
   return forum?.name ? `${forum.name}（${id}）` : id;
 }
 
+// sehuatang_sync stores the board id in its query field. The drawer shows the
+// board catalogue by name and keeps an unknown legacy id as an explicit option
+// instead of silently replacing or dropping it.
+function renderSubscriptionForumOptions(selected) {
+  const select = q("#subscription-forum-select");
+  if (!select) return;
+  const current = String(selected ?? select.value ?? "").trim();
+  clear(select);
+  const forums = (state.collectionForums?.length ? state.collectionForums : state.forums) || [];
+  const seen = new Set();
+  for (const forum of forums) {
+    const id = String(forum.id || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = forum.name ? `${forum.name}（${id}）` : id;
+    select.append(el("option", { value: id, text: label }));
+  }
+  if (current && !seen.has(current)) {
+    select.append(el("option", { value: current, text: `未知板块（${current}）` }));
+  }
+  if (!select.options.length) {
+    select.append(el("option", { value: current || "103", text: current ? `未知板块（${current}）` : "默认板块（103）" }));
+  }
+  select.value = current || select.options[0].value;
+}
+
+function subscriptionForumValue() {
+  return String(q("#subscription-forum-select")?.value || "").trim();
+}
+
+// subscriptionBytesInput mirrors the read-only display value, so an untouched
+// threshold keeps its original byte count even when it is not a round 0.1 GiB.
+function subscriptionBytesInput(value) {
+  return value ? String(Math.round((value / (1024 * 1024 * 1024)) * 10) / 10) : "0";
+}
+
+function subscriptionFormSnapshot() {
+  const kind = q("#subscription-kind").value;
+  return {
+    name: q("#subscription-name").value.trim(),
+    kind,
+    target_value: q("#subscription-target-value").value.trim(),
+    query: kind === "sehuatang_sync" ? subscriptionForumValue() : q("#subscription-query").value.trim(),
+    prefix: q("#subscription-prefix").value.trim(),
+    sources: q("#subscription-sources").value.trim(),
+    forums: q("#subscription-forums").value.trim(),
+    include_keywords: q("#subscription-include-keywords").value.trim(),
+    exclude_keywords: q("#subscription-exclude-keywords").value.trim(),
+    title_regex: q("#subscription-title-regex").value.trim(),
+    min_size: q("#subscription-min-size").value.trim(),
+    max_size: q("#subscription-max-size").value.trim(),
+    required_tier: q("#subscription-required-tier").value,
+    upgrade_enabled: q("#subscription-upgrade-enabled").checked ? "1" : "0",
+    upgrade_cutoff: q("#subscription-upgrade-cutoff").value,
+    delay_hours: q("#subscription-delay-hours").value,
+    upgrade_cleanup_mode: q("#subscription-upgrade-cleanup-mode").value,
+    interval: q("#subscription-interval").value,
+    initial_mode: q("#subscription-initial-mode").value,
+    delivery_target: q("#subscription-delivery-target").value,
+    save_path: q("#subscription-save-path").value.trim(),
+    skip_emby: q("#subscription-skip-emby").checked ? "1" : "0",
+    auto_push: q("#subscription-auto-push").checked ? "1" : "0",
+    notify: q("#subscription-notify").checked ? "1" : "0",
+  };
+}
+
+function subscriptionFieldDirty(key) {
+  const baseline = state.subscriptionBaseline;
+  if (!baseline) return true;
+  return baseline[key] !== subscriptionFormSnapshot()[key];
+}
+
 // The board filter only means something for Sehuatang resources, so it stays
 // hidden unless the rule explicitly includes that source (or is a Sehuatang /
 // pool rule, which defaults to it).
@@ -3461,16 +3548,17 @@ function syncSubscriptionFormVisibility() {
   const targetLabel = q("#subscription-target-label");
   const queryLabel = q("#subscription-query-label");
   if (targetWrap) targetWrap.hidden = !subscriptionTargetKinds.includes(kind);
-  if (queryWrap) queryWrap.hidden = !external && kind !== "sehuatang_sync";
+  if (queryWrap) queryWrap.hidden = !external;
+  const forumSelectWrap = q("#subscription-forum-select-wrap");
+  if (forumSelectWrap) forumSelectWrap.hidden = kind !== "sehuatang_sync";
+  if (kind === "sehuatang_sync") {
+    renderSubscriptionForumOptions(subscriptionForumValue());
+  }
   if (targetLabel) {
     targetLabel.textContent = { movie: "番号", actor: "演员名", maker: "片商名", series: "系列名" }[kind] || "目标值";
   }
   if (queryLabel) {
-    queryLabel.textContent = kind === "avfan_ranking"
-      ? "榜单类型（如 hot_24h）"
-      : kind === "sehuatang_sync"
-        ? "包含关键词（可选）"
-        : "搜索关键词";
+    queryLabel.textContent = kind === "avfan_ranking" ? "榜单类型（如 hot_24h）" : "搜索关键词";
   }
   const runDetails = q("#subscription-run-details");
   if (runDetails) runDetails.open = external;
@@ -3498,6 +3586,8 @@ function autoSubscriptionName() {
   let value = "";
   if (subscriptionExternalKinds.includes(kind)) {
     value = q("#subscription-query").value.trim();
+  } else if (kind === "sehuatang_sync") {
+    value = subscriptionForumName(subscriptionForumValue());
   } else if (subscriptionTargetKinds.includes(kind)) {
     value = q("#subscription-target-value").value.trim();
   }
@@ -3526,46 +3616,59 @@ function subscriptionGBToBytes(value) {
 
 function subscriptionFormPayload() {
   const kind = q("#subscription-kind").value;
-  const targetValue = q("#subscription-target-value").value.trim();
-  const prefixes = subscriptionCSV("#subscription-prefix");
-  const conditions = { ...(state.editingSubscription?.conditions || {}) };
-  if (kind === "movie" && targetValue) {
+  const existing = state.editingSubscription || null;
+  const current = subscriptionFormSnapshot();
+  const targetValue = current.target_value;
+  const conditions = JSON.parse(JSON.stringify(existing?.conditions || {}));
+  // Only the fields the operator actually changed may replace stored values.
+  // An unedited movie keeps its old condition codes, and untouched hidden
+  // advanced options keep the original payload the form spread in below.
+  if (kind === "movie" && targetValue && (!existing || subscriptionFieldDirty("target_value"))) {
     conditions.codes = [targetValue];
   }
-  if (prefixes.length) conditions.code_prefixes = prefixes;
-  else delete conditions.code_prefixes;
-  const titleRegex = q("#subscription-title-regex").value.trim();
-  if (titleRegex) conditions.title_regex = titleRegex;
-  else delete conditions.title_regex;
+  const prefixes = subscriptionCSV("#subscription-prefix");
+  if (!existing || subscriptionFieldDirty("prefix")) {
+    if (prefixes.length) conditions.code_prefixes = prefixes;
+    else delete conditions.code_prefixes;
+  }
+  const titleRegex = current.title_regex;
+  if (!existing || subscriptionFieldDirty("title_regex")) {
+    if (titleRegex) conditions.title_regex = titleRegex;
+    else delete conditions.title_regex;
+  }
   const payload = {
-    ...(state.editingSubscription || {}),
-    name: q("#subscription-name").value.trim(),
-    enabled: state.editingSubscription ? Boolean(state.editingSubscription.enabled) : true,
+    ...(existing || {}),
+    name: current.name,
+    enabled: existing ? Boolean(existing.enabled) : true,
     kind,
     target_type: ["movie", "actor", "maker", "series", "pool_rule"].includes(kind) ? kind : "source",
     target_value: targetValue,
-    query: q("#subscription-query").value.trim(),
+    query: current.query,
     conditions,
-    sources: subscriptionCSV("#subscription-sources"),
-    forums: subscriptionCSV("#subscription-forums"),
-    include_keywords: subscriptionCSV("#subscription-include-keywords"),
-    exclude_keywords: subscriptionCSV("#subscription-exclude-keywords"),
-    min_size_bytes: subscriptionGBToBytes(q("#subscription-min-size").value),
-    max_size_bytes: subscriptionGBToBytes(q("#subscription-max-size").value),
-    required_tier: Number(q("#subscription-required-tier").value) || 0,
+    required_tier: Number(current.required_tier) || 0,
     upgrade_enabled: q("#subscription-upgrade-enabled").checked,
-    upgrade_cutoff_tier: Number(q("#subscription-upgrade-cutoff").value) || 4,
-    delay_hours: Number(q("#subscription-delay-hours").value) || 0,
-    upgrade_cleanup_mode: q("#subscription-upgrade-cleanup-mode").value || "default",
-    interval_minutes: Number(q("#subscription-interval").value) || 60,
-    initial_mode: q("#subscription-initial-mode").value || state.editingSubscription?.initial_mode || "watch",
-    max_pages: state.editingSubscription?.max_pages || 1,
-    delivery_target: q("#subscription-delivery-target").value,
-    save_path: q("#subscription-save-path").value.trim(),
+    upgrade_cutoff_tier: Number(current.upgrade_cutoff) || 4,
+    delay_hours: Number(current.delay_hours) || 0,
+    upgrade_cleanup_mode: current.upgrade_cleanup_mode || "default",
+    interval_minutes: Number(current.interval) || 60,
+    initial_mode: current.initial_mode || existing?.initial_mode || "watch",
+    max_pages: existing?.max_pages || 1,
+    delivery_target: current.delivery_target,
+    save_path: current.save_path,
     skip_emby_existing: q("#subscription-skip-emby").checked,
     auto_push: q("#subscription-auto-push").checked,
     notify_telegram: q("#subscription-notify").checked,
   };
+  if (!existing || subscriptionFieldDirty("sources")) payload.sources = subscriptionCSV("#subscription-sources");
+  if (!existing || subscriptionFieldDirty("forums")) payload.forums = subscriptionCSV("#subscription-forums");
+  if (!existing || subscriptionFieldDirty("include_keywords")) payload.include_keywords = subscriptionCSV("#subscription-include-keywords");
+  if (!existing || subscriptionFieldDirty("exclude_keywords")) payload.exclude_keywords = subscriptionCSV("#subscription-exclude-keywords");
+  if (!existing || subscriptionFieldDirty("min_size")) {
+    payload.min_size_bytes = subscriptionGBToBytes(q("#subscription-min-size").value);
+  }
+  if (!existing || subscriptionFieldDirty("max_size")) {
+    payload.max_size_bytes = subscriptionGBToBytes(q("#subscription-max-size").value);
+  }
   delete payload.counts;
   return payload;
 }
@@ -3578,6 +3681,9 @@ function fillSubscriptionForm(item) {
   q("#subscription-kind").value = item?.kind || "movie";
   q("#subscription-target-value").value = item?.target_value || "";
   q("#subscription-query").value = item?.query || "";
+  // Only a Sehuatang sync subscription stores a board id in query; do not
+  // turn another kind's search text into a fake forum option.
+  renderSubscriptionForumOptions(item?.kind === "sehuatang_sync" ? item?.query : "");
   q("#subscription-prefix").value = (item?.conditions?.code_prefixes || []).join(",");
   q("#subscription-sources").value = (item?.sources || []).join(",");
   q("#subscription-forums").value = (item?.forums || []).join(",");
@@ -3589,8 +3695,8 @@ function fillSubscriptionForm(item) {
   q("#subscription-upgrade-cutoff").value = String(item?.upgrade_cutoff_tier || 4);
   q("#subscription-delay-hours").value = String(item?.delay_hours || 0);
   q("#subscription-upgrade-cleanup-mode").value = item?.upgrade_cleanup_mode || "default";
-  q("#subscription-min-size").value = item?.min_size_bytes ? String(Math.round((item.min_size_bytes / (1024 * 1024 * 1024)) * 10) / 10) : "0";
-  q("#subscription-max-size").value = item?.max_size_bytes ? String(Math.round((item.max_size_bytes / (1024 * 1024 * 1024)) * 10) / 10) : "0";
+  q("#subscription-min-size").value = subscriptionBytesInput(item?.min_size_bytes);
+  q("#subscription-max-size").value = subscriptionBytesInput(item?.max_size_bytes);
   q("#subscription-interval").value = String(item?.interval_minutes || 60);
   q("#subscription-initial-mode").value = item?.initial_mode || "watch";
   q("#subscription-delivery-target").value = item?.delivery_target || "auto";
@@ -3606,6 +3712,9 @@ function fillSubscriptionForm(item) {
   syncSubscriptionFormVisibility();
   syncSubscriptionEmbyFields();
   syncSubscriptionAutoName();
+  // Capture the untouched field values now; save compares against this
+  // snapshot so rounding or hidden fields can never rewrite old data.
+  state.subscriptionBaseline = item ? subscriptionFormSnapshot() : null;
 }
 
 function resetSubscriptionForm() {
@@ -3643,7 +3752,12 @@ function editSubscription(item) {
   if (!item) return;
   fillSubscriptionForm(item);
   openDrawer("subscription");
-  loadSehuatangForums().then(syncSubscriptionNameHints).catch(() => {});
+  loadSehuatangForums().then(() => {
+    // The catalogue may have arrived after the form was seeded; rebuild the
+    // options around the stored board id so an unknown legacy id survives.
+    renderSubscriptionForumOptions(subscriptionForumValue());
+    syncSubscriptionNameHints();
+  }).catch(() => {});
 }
 
 async function createSubscription(button) {
@@ -4492,6 +4606,8 @@ function fillEmbySettings(settings) {
   q("#setting-emby-interval").value = settings.emby_sync_interval_minutes || 60;
   q("#setting-emby-allow-delete").checked = Boolean(settings.emby_allow_delete);
   renderEmbyLibraries(settings.emby_library_ids || [], settings.emby_library_names || {});
+  const baseline = q("#emby-baseline");
+  if (baseline) baseline.disabled = !(settings.emby_enabled && settings.emby_ready);
   renderEmbyWebhookURL("");
   const present = Boolean(settings.emby_webhook_token_present);
   q("#emby-webhook-box").hidden = !present;
@@ -4510,14 +4626,14 @@ function applyEmbyStatus(status, lastEventAt) {
   const when = lastEventAt ? formatTime(lastEventAt) : "";
   if (status === "active") {
     setCardStatus(node, "回调已验证", "is-configured");
-    node.title = when ? `最近一次媒体事件：${when}` : "已收到有效媒体事件";
-    if (detail) detail.textContent = when ? `最近收到有效媒体事件：${when}` : "已收到有效媒体事件。";
+    node.title = when ? `最近一次有效回调：${when}` : "已收到有效回调";
+    if (detail) detail.textContent = when ? `最近收到有效回调：${when}` : "已收到有效回调。";
     return;
   }
   if (status === "awaiting_callback") {
     setCardStatus(node, "等待回调验证", "is-configured");
-    node.title = "连接已配置，尚未收到有效媒体事件；请在 Emby 中触发一次入库或更新。";
-    if (detail) detail.textContent = "连接已配置，尚未收到有效媒体事件；可在 Emby 中触发一次入库或更新来验证回调。";
+    node.title = "连接已配置，尚未收到有效回调；请在 Emby 中触发一次入库、更新或删除。";
+    if (detail) detail.textContent = "连接已配置，尚未收到有效回调；可在 Emby 中触发一次入库、更新或删除来验证回调。";
     return;
   }
   setCardStatus(node, "未配置", "is-unconfigured");
@@ -6283,7 +6399,10 @@ function bindEvents() {
   q("#new-subscription").addEventListener("click", () => {
     resetSubscriptionForm();
     openDrawer("subscription");
-    loadSehuatangForums().then(syncSubscriptionNameHints).catch(() => {});
+    loadSehuatangForums().then(() => {
+      renderSubscriptionForumOptions(subscriptionForumValue());
+      syncSubscriptionNameHints();
+    }).catch(() => {});
   });
   q("#subscription-kind").addEventListener("change", () => {
     syncSubscriptionFormVisibility();
@@ -6292,6 +6411,7 @@ function bindEvents() {
   for (const id of ["#subscription-target-value", "#subscription-query"]) {
     q(id).addEventListener("input", syncSubscriptionAutoName);
   }
+  q("#subscription-forum-select").addEventListener("change", syncSubscriptionAutoName);
   for (const id of ["#subscription-sources", "#subscription-forums"]) {
     q(id).addEventListener("input", syncSubscriptionFormVisibility);
   }
@@ -6336,6 +6456,14 @@ function bindEvents() {
   q("#emby-sync").addEventListener("click", () => withBusy(q("#emby-sync"), async () => {
     const task = await api("/api/emby/sync", { method: "POST", body: {} });
     toast("Emby 同步已启动");
+    await refreshTasks();
+    highlightTask(task.id);
+  }).catch(reportError));
+  q("#emby-baseline").addEventListener("click", () => withBusy(q("#emby-baseline"), async () => {
+    // The baseline action reuses the same reconciliation as the manual sync, so
+    // a rerun is a safe, explicit re-inventory rather than a second code path.
+    const task = await api("/api/emby/sync", { method: "POST", body: {} });
+    toast("初始档案扫描已启动，完成后可在变更记录中人工核对");
     await refreshTasks();
     highlightTask(task.id);
   }).catch(reportError));

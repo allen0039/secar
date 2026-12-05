@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -8,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"mgb-light/internal/delivery"
 	"mgb-light/internal/discovery/agaghhh"
@@ -18,23 +21,27 @@ import (
 )
 
 type collectionItemView struct {
-	Post          domain.ContentPost `json:"post"`
-	SourceID      string             `json:"source_id,omitempty"`
-	SourceName    string             `json:"source_name,omitempty"`
-	ForumName     string             `json:"forum_name,omitempty"`
-	ForumGroup    string             `json:"forum_group,omitempty"`
-	ForumKind     string             `json:"forum_kind,omitempty"`
-	ThreadType    string             `json:"thread_type,omitempty"`
-	Excerpt       string             `json:"excerpt,omitempty"`
-	Movie         *domain.Movie      `json:"movie,omitempty"`
-	MovieStatus   string             `json:"movie_status"`
-	Resources     []resourceView     `json:"resources"`
-	ResourceTypes []string           `json:"resource_types"`
-	ImageCount    int                `json:"image_count"`
-	TotalSize     int64              `json:"total_size"`
-	SizeHint      int64              `json:"size_hint,omitempty"`
-	SizeComplete  bool               `json:"size_complete"`
-	SearchText    string             `json:"search_text,omitempty"`
+	Post       domain.ContentPost `json:"post"`
+	SourceID   string             `json:"source_id,omitempty"`
+	SourceName string             `json:"source_name,omitempty"`
+	ForumName  string             `json:"forum_name,omitempty"`
+	ForumGroup string             `json:"forum_group,omitempty"`
+	ForumKind  string             `json:"forum_kind,omitempty"`
+	ThreadType string             `json:"thread_type,omitempty"`
+	Excerpt    string             `json:"excerpt,omitempty"`
+	// Body is the complete stored post text. The historical list response
+	// includes it; the console's lightweight list omits it and fetches the
+	// authenticated detail endpoint when a card is opened.
+	Body          string         `json:"body_text,omitempty"`
+	Movie         *domain.Movie  `json:"movie,omitempty"`
+	MovieStatus   string         `json:"movie_status"`
+	Resources     []resourceView `json:"resources"`
+	ResourceTypes []string       `json:"resource_types"`
+	ImageCount    int            `json:"image_count"`
+	TotalSize     int64          `json:"total_size"`
+	SizeHint      int64          `json:"size_hint,omitempty"`
+	SizeComplete  bool           `json:"size_complete"`
+	SearchText    string         `json:"search_text,omitempty"`
 }
 
 var collectionSources = []struct {
@@ -69,12 +76,54 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		Page:         page,
 		PageSize:     pageSize,
 		SkipCount:    skipCount,
+		Lightweight:  skipCount,
 	})
 	if err != nil {
 		s.internalError(w, err)
 		return
 	}
-	posts := pageData.Posts
+	items, err := s.collectionItems(r, pageData.Posts, !skipCount)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	total := pageData.Total
+	pages := 1
+	if skipCount {
+		pages = page
+		if pageData.HasMore {
+			pages = page + 1
+		}
+	} else if total > 0 {
+		pages = (total + pageSize - 1) / pageSize
+	}
+	result := map[string]any{
+		"source":    sehuatang.SourceID,
+		"sources":   sources,
+		"items":     items,
+		"page":      page,
+		"page_size": pageSize,
+		"pages":     pages,
+		"total":     total,
+		"has_more":  pageData.HasMore,
+	}
+	if values.Get("summary") != "0" {
+		summary, err := s.collectionSummaryData(r)
+		if err != nil {
+			s.internalError(w, err)
+			return
+		}
+		result["stats"] = summary["stats"]
+		result["facets"] = summary["facets"]
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// collectionItems builds the list/detail view for a set of posts. The list
+// endpoint feeds a page, the authenticated detail endpoint feeds one post.
+// includeBody adds the complete stored text; the lightweight list omits it.
+func (s *Server) collectionItems(r *http.Request, postsArg []domain.ContentPost, includeBody bool) ([]collectionItemView, error) {
+	posts := postsArg
 	postIDs := make([]string, 0, len(posts))
 	movieIDs := []string{}
 	for _, post := range posts {
@@ -82,8 +131,7 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 	}
 	resourcesByPost, err := s.App.Store.ResourcesForPosts(r.Context(), postIDs)
 	if err != nil {
-		s.internalError(w, err)
-		return
+		return nil, err
 	}
 	for _, resources := range resourcesByPost {
 		for _, resource := range resources {
@@ -94,8 +142,7 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 	}
 	moviesByID, err := s.App.Store.MoviesByIDs(r.Context(), movieIDs)
 	if err != nil {
-		s.internalError(w, err)
-		return
+		return nil, err
 	}
 	items := make([]collectionItemView, 0, len(posts))
 	for _, post := range posts {
@@ -115,6 +162,9 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 			ResourceTypes: []string{},
 			ImageCount:    len(post.Images),
 			SizeComplete:  len(resources) > 0,
+		}
+		if includeBody {
+			item.Body = post.BodyText
 		}
 		item.SizeHint = sizeHintFromText(post.Title + " " + item.Excerpt)
 		item.SearchText = strings.Join([]string{
@@ -148,36 +198,31 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item)
 	}
 
-	total := pageData.Total
-	pages := 1
-	if skipCount {
-		pages = page
-		if pageData.HasMore {
-			pages = page + 1
-		}
-	} else if total > 0 {
-		pages = (total + pageSize - 1) / pageSize
+	return items, nil
+}
+
+// collectionPostDetail is the authenticated on-demand read for the drawer. The
+// list stays lightweight; opening one card fetches the complete stored post.
+func (s *Server) collectionPostDetail(w http.ResponseWriter, r *http.Request) {
+	post, err := s.App.Store.ContentPostByID(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "post_not_found", "collection post not found")
+		return
 	}
-	result := map[string]any{
-		"source":    sehuatang.SourceID,
-		"sources":   sources,
-		"items":     items,
-		"page":      page,
-		"page_size": pageSize,
-		"pages":     pages,
-		"total":     total,
-		"has_more":  pageData.HasMore,
+	if err != nil {
+		s.internalError(w, err)
+		return
 	}
-	if values.Get("summary") != "0" {
-		summary, err := s.collectionSummaryData(r)
-		if err != nil {
-			s.internalError(w, err)
-			return
-		}
-		result["stats"] = summary["stats"]
-		result["facets"] = summary["facets"]
+	items, err := s.collectionItems(r, []domain.ContentPost{*post}, true)
+	if err != nil {
+		s.internalError(w, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	if len(items) != 1 {
+		s.internalError(w, errors.New("collection detail produced no item"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"item": items[0]})
 }
 
 func (s *Server) collectionSummary(w http.ResponseWriter, r *http.Request) {
@@ -190,26 +235,39 @@ func (s *Server) collectionSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) collectionSummaryData(r *http.Request) (map[string]any, error) {
-	version := s.App.Store.CollectionVersion()
-	now := time.Now()
-	s.collectionSummaryMu.Lock()
-	if cached := s.collectionSummaryCache; cached.value != nil &&
-		cached.version == version && now.Sub(cached.at) < collectionSummaryTTL {
-		s.collectionSummaryMu.Unlock()
-		return cached.value, nil
+	if cached, ok := s.cachedCollectionSummary(); ok {
+		return cached, nil
 	}
-	s.collectionSummaryMu.Unlock()
-
+	// Single-flight the cold rebuild: the second caller waits here, then finds
+	// the first caller's fresh entry instead of repeating the heavy aggregate.
+	s.collectionSummaryCompute.Lock()
+	defer s.collectionSummaryCompute.Unlock()
+	if cached, ok := s.cachedCollectionSummary(); ok {
+		return cached, nil
+	}
+	version := s.App.Store.CollectionVersion()
 	summary, err := s.computeCollectionSummary(r)
 	if err != nil {
 		return nil, err
 	}
 	s.collectionSummaryMu.Lock()
 	s.collectionSummaryCache = collectionSummaryCacheEntry{
-		version: version, at: now, value: summary,
+		version: version, at: time.Now(), value: summary,
 	}
 	s.collectionSummaryMu.Unlock()
 	return summary, nil
+}
+
+func (s *Server) cachedCollectionSummary() (map[string]any, bool) {
+	version := s.App.Store.CollectionVersion()
+	now := time.Now()
+	s.collectionSummaryMu.Lock()
+	defer s.collectionSummaryMu.Unlock()
+	cached := s.collectionSummaryCache
+	if cached.value != nil && cached.version == version && now.Sub(cached.at) < collectionSummaryTTL {
+		return cached.value, true
+	}
+	return nil, false
 }
 
 // collectionSummaryTTL bounds staleness from writes this process did not see

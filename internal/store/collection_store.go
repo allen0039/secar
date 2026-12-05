@@ -30,6 +30,10 @@ type CollectionPostQuery struct {
 	// the next-page signal, while callers that need an exact total (exports,
 	// external API consumers) keep the default exact count.
 	SkipCount bool
+	// Lightweight trims body_text to a short excerpt for list responses. The
+	// historical API default keeps full bodies; the console asks for summaries
+	// and loads the full post from the authenticated detail endpoint on demand.
+	Lightweight bool
 }
 
 // CollectionPage is one page of pool posts. Total is -1 when the caller asked
@@ -210,10 +214,14 @@ func (s *Store) CollectionPostsPage(ctx context.Context, query CollectionPostQue
 		limit = pageSize + 1
 	}
 	args = append(args, limit, (page-1)*pageSize)
+	bodyExpr := "coalesce(p.body_text,'')"
+	if query.Lightweight {
+		bodyExpr = "left(coalesce(p.body_text,''), 280)"
+	}
 	rows, err := s.db.QueryContext(ctx, prefix+`
 		SELECT p.id, p.source_id, p.external_id, coalesce(p.forum_id,''), p.title, p.url,
 			coalesce(p.author,''), coalesce(p.published_at,''),
-			left(coalesce(p.body_text,''), 1200),
+			`+bodyExpr+`,
 			p.content_hash, coalesce(p.parse_warnings_json,'[]'::jsonb)::text,
 			coalesce(p.metadata_json,'{}'::jsonb)::text, p.fetched_at
 		FROM `+fromSQL+`
@@ -252,6 +260,10 @@ func (s *Store) CollectionPostsPage(ctx context.Context, query CollectionPostQue
 			posts = posts[:pageSize]
 		}
 		total = -1
+	} else {
+		// Exact mode knows the total, so HasMore must be accurate rather than
+		// silently false for every non-final page.
+		hasMore = page*pageSize < total
 	}
 	return CollectionPage{Posts: posts, Total: total, HasMore: hasMore}, nil
 }
@@ -307,13 +319,16 @@ func (s *Store) ResourcesForPosts(ctx context.Context, postIDs []string) (map[st
 		placeholders[index] = "$" + strconv.Itoa(index+1)
 		args[index] = id
 	}
+	// The list never renders the original post body per resource, and joining
+	// it here made every batch read the full text again. Keep only the fields
+	// the card and delivery views consume.
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT links.post_id, r.id, r.source_id, coalesce(r.post_id,''), coalesce(r.movie_id,''),
 			r.asset_type, r.uri_hash, coalesce(r.infohash,''), coalesce(r.ed2k_hash,''),
 			coalesce(r.torrent_sha1,''), coalesce(r.name,''), coalesce(r.size_bytes,0),
 			coalesce(r.quality_json,'[]'::jsonb)::text, coalesce(r.subtitle_json,'[]'::jsonb)::text,
 			coalesce(r.published_at,''), coalesce(r.metadata_json,'{}'::jsonb)::text,
-			r.created_at, coalesce(p.body_text,'')
+			r.created_at
 		FROM (
 			SELECT post_id, id AS resource_id FROM resources
 			WHERE post_id IN (`+strings.Join(placeholders, ",")+`)
@@ -322,7 +337,6 @@ func (s *Store) ResourcesForPosts(ctx context.Context, postIDs []string) (map[st
 			WHERE link.post_id IN (`+strings.Join(placeholders, ",")+`)
 		) links
 		JOIN resources r ON r.id = links.resource_id
-		LEFT JOIN content_posts p ON p.id = r.post_id
 		ORDER BY links.post_id, r.created_at, r.id`, args...)
 	if err != nil {
 		return nil, err
@@ -331,15 +345,14 @@ func (s *Store) ResourcesForPosts(ctx context.Context, postIDs []string) (map[st
 	for rows.Next() {
 		var postID string
 		var resource domain.Resource
-		var qualityJSON, subtitleJSON, metadataJSON, body string
+		var qualityJSON, subtitleJSON, metadataJSON string
 		if err := rows.Scan(&postID, &resource.ID, &resource.SourceID, &resource.PostID,
 			&resource.MovieID, &resource.AssetType, &resource.URIHash, &resource.Infohash,
 			&resource.ED2KHash, &resource.TorrentSHA1, &resource.Name, &resource.SizeBytes,
 			&qualityJSON, &subtitleJSON, &resource.PublishedAt, &metadataJSON,
-			&resource.CreatedAt, &body); err != nil {
+			&resource.CreatedAt); err != nil {
 			return nil, err
 		}
-		resource.BodyText = body
 		resource.Attachment = resource.Name
 		_ = json.Unmarshal([]byte(qualityJSON), &resource.Quality)
 		_ = json.Unmarshal([]byte(subtitleJSON), &resource.Subtitles)
