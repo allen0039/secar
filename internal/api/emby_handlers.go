@@ -169,7 +169,7 @@ func (s *Server) syncEmby(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) embyWebhook(w http.ResponseWriter, r *http.Request) {
-	if !s.App.EmbyConfigured() {
+	if !s.App.EmbyWebhookEnabled() {
 		writeError(w, http.StatusServiceUnavailable, "webhook_disabled", "Emby integration is not configured or is disabled")
 		return
 	}

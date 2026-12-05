@@ -49,10 +49,12 @@ func (a *App) EffectiveEmbySettings() config.Emby {
 }
 
 // EmbyWebhookEnabled reports whether the webhook endpoint may bypass the
-// console login. A disabled or half-configured integration must not keep the
-// public callback alive.
+// console login. Inbound-only setups (a token without outbound credentials)
+// stay valid, but an integration the operator disabled must stop accepting
+// callbacks.
 func (a *App) EmbyWebhookEnabled() bool {
-	return a.EmbyConfigured() && strings.TrimSpace(a.EffectiveEmbySettings().WebhookToken) != ""
+	effective := a.EffectiveEmbySettings()
+	return effective.Enabled && strings.TrimSpace(effective.WebhookToken) != ""
 }
 
 // VerifyEmbyCredentials probes an unsaved Emby URL/API-key pair so the console
@@ -102,7 +104,7 @@ func (a *App) ProvisionEmbyWebhook(ctx context.Context, baseURL, apiKey string, 
 // inbound token: unconfigured, awaiting_callback, or active (a valid media
 // event has been accepted).
 func (a *App) EmbyStatus() string {
-	if !a.EmbyConfigured() {
+	if !a.EmbyConfigured() && !a.EmbyWebhookEnabled() {
 		return "unconfigured"
 	}
 	if a.Store == nil {

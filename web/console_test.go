@@ -204,7 +204,8 @@ func TestConsoleUsesServerCollectionPagination(t *testing.T) {
 	for _, want := range []string{
 		`page_size: String(filters.pageSize)`,
 		`params.set("q", filters.query.trim())`,
-		`state.collection.total = Number(data?.total) || 0`,
+		`state.collection.totalUnknown = !Number.isFinite(rawTotal) || rawTotal < 0`,
+		`state.collection.total = rawTotal > 0 ? rawTotal : 0`,
 		`state.collection.facets = data?.facets ||`,
 		`Number(stats.image_posts || 0)`,
 		`requestToken !== filters.requestToken`,
@@ -1478,7 +1479,7 @@ func TestConsoleUpgradeQueueAndSubscriptionSettings(t *testing.T) {
 		`data-upgrade-status="partial_failed"`,
 		`id="upgrade-list"`,
 		// Subscription drawer upgrade + cooling-period block.
-		`<h3 class="drawer-subtitle">洗版与冷静期</h3>`,
+		`id="subscription-upgrade-block"`,
 		`id="subscription-upgrade-enabled"`,
 		`id="subscription-upgrade-cutoff"`,
 		`<option value="4" selected>无码破解+中字（默认，不含 4K）</option>`,
@@ -1531,7 +1532,7 @@ func TestConsoleUpgradeQueueAndSubscriptionSettings(t *testing.T) {
 		`upgrade_cleanup_mode: q("#subscription-upgrade-cleanup-mode").value || "default",`,
 		`const conditions = { ...(state.editingSubscription?.conditions || {}) };`,
 		`conditions.codes = [targetValue];`,
-		`initial_mode: state.editingSubscription?.initial_mode || "watch",`,
+		`initial_mode: q("#subscription-initial-mode").value || state.editingSubscription?.initial_mode || "watch",`,
 		// The default switch and status filters reload the queue.
 		`button.dataset.upgradeDefault`,
 		`state.upgradeStatus = button.dataset.upgradeStatus || "";`,
