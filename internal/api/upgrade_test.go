@@ -2,10 +2,15 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"mgb-light/internal/domain"
+	"mgb-light/internal/integrations"
 )
 
 func seedUpgradeCleanupAPI(t *testing.T, env *testEnvironment, code string, status string, mutate func(*domain.UpgradeCleanup)) *domain.UpgradeCleanup {
@@ -20,6 +25,7 @@ func seedUpgradeCleanupAPI(t *testing.T, env *testEnvironment, code string, stat
 		OldEmbyIDs: []string{"emby-old-" + code}, NewEmbyIDs: []string{"emby-new-" + code},
 		OldEmbyPaths: []string{"/mnt/" + code + "/v1_base/a.strm"},
 		NewEmbyPaths: []string{"/mnt/" + code + "/v2_zh_sub/a.strm"},
+		NewCD2Path:   "/AV/" + code + "/v2_zh_sub",
 		Mode:         "confirm", Status: status,
 	}
 	if mutate != nil {
@@ -29,6 +35,47 @@ func seedUpgradeCleanupAPI(t *testing.T, env *testEnvironment, code string, stat
 		t.Fatal(err)
 	}
 	return cleanup
+}
+
+// configureAPIUpgradeEmby enables Emby against a fake that serves the live item
+// inventory. The cleanup executor re-reads the new version from this endpoint
+// before deleting anything, so the API path needs a live source too.
+func configureAPIUpgradeEmby(t *testing.T, env *testEnvironment, live map[string][]string) {
+	t.Helper()
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/Items/")
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		mu.Lock()
+		paths, ok := live[id]
+		mu.Unlock()
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		sources := make([]map[string]any, 0, len(paths))
+		for _, candidate := range paths {
+			sources = append(sources, map[string]any{"Path": candidate})
+		}
+		payload := map[string]any{"Id": id, "Name": id, "MediaSources": sources}
+		if len(paths) > 0 {
+			payload["Path"] = paths[0]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+	t.Cleanup(server.Close)
+	enabled := true
+	if _, err := env.app.Integrations.Update(context.Background(), integrations.Update{
+		EmbyEnabled: &enabled,
+		EmbyURL:     server.URL,
+		EmbyAPIKey:  "api-test-emby-key",
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func seedActiveUpgradeEmby(t *testing.T, env *testEnvironment, movieID, embyID, code string) {
@@ -100,6 +147,10 @@ func TestUpgradeAPIListFiltersAndDefaults(t *testing.T) {
 func TestUpgradeAPIConfirmDismissRetry(t *testing.T) {
 	env := newEnvironment(t, nil)
 	token := env.csrf(t)
+	configureAPIUpgradeEmby(t, env, map[string][]string{
+		"emby-new-SSIS-111": {"/mnt/SSIS-111/v2_zh_sub/a.strm"},
+		"emby-new-SSIS-115": {"/mnt/SSIS-115/v2_zh_sub/a.strm"},
+	})
 
 	// Confirm succeeds when the new version is active in Emby.
 	runnable := seedUpgradeCleanupAPI(t, env, "SSIS-111", domain.UpgradePendingConfirm, nil)
