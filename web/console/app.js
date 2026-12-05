@@ -4490,7 +4490,7 @@ async function refreshTasks() {
   try {
     const data = await api("/api/tasks?limit=30");
     state.tasks = data.tasks || [];
-    renderQuickTasks();
+    renderTaskPill();
   } catch {
     /* transient task polling failures should not interrupt browsing */
   }
@@ -4501,7 +4501,6 @@ function openQuickAccessDialog() {
   if (!dialog || dialog.open) return;
   dialog.showModal();
   q("#quick-access-button")?.setAttribute("aria-expanded", "true");
-  renderQuickTasks();
   refreshQuickHealth().catch(reportError);
 }
 
@@ -4531,67 +4530,14 @@ function closeQuickAccessDialog() {
 async function refreshQuickHealth() {
   const status = q("#quick-health-status");
   if (!status) return;
-  status.textContent = "正在检查…";
+  status.textContent = "正在检测延迟…";
+  const started = performance.now();
   const health = await checkHealth();
+  const latency = Math.max(0, Math.round(performance.now() - started));
   if (health && health.status === "ok") {
-    status.textContent = health.version ? `服务正常 · v${health.version}` : "服务正常";
+    status.textContent = health.version ? `服务正常 · v${health.version} · ${latency} ms` : `服务正常 · ${latency} ms`;
   } else {
-    status.textContent = "健康检查未通过 · 点击重试";
-  }
-}
-
-// The task pill carries the live progress while the more-functions dialog
-// keeps the richer recent-task list and its view/cancel actions.
-function renderQuickTasks() {
-  const summary = q("#quick-recent-summary");
-  const tileText = q("#quick-task-summary");
-  const running = state.tasks.filter((task) => task.state === "running");
-  const button = q("#quick-access-button");
-  if (button) button.title = "更多功能";
-  if (tileText) {
-    tileText.textContent = running.length ? `运行中 ${running.length} 个 · 可查看或取消` : "查看运行与历史任务";
-  }
-  if (summary) {
-    if (running.length) {
-      const progress = Math.round(running.reduce((sum, task) => sum + Number(task.progress || 0), 0) / running.length);
-      summary.textContent = `运行中 ${running.length} 个 · 平均进度 ${progress}%`;
-    } else {
-      summary.textContent = state.tasks.length ? `最近 ${state.tasks.length} 条记录` : "暂无任务记录";
-    }
-  }
-  renderTaskPill();
-  renderRecentTasks(state.tasks.slice(0, 5));
-}
-
-function renderRecentTasks(tasks) {
-  const list = q("#quick-recent-list");
-  if (!list) return;
-  const signature = JSON.stringify(tasks.map((task) => [task.id, task.state, task.message, task.progress]));
-  if (list.dataset.taskSignature === signature) return;
-  list.dataset.taskSignature = signature;
-  clear(list);
-  list.className = "compact-list quick-recent-list";
-  if (!tasks.length) list.append(emptyState("暂无任务记录。"));
-  for (const task of tasks) {
-    const cancel = el("button", { className: "text-button danger-text", type: "button", text: "取消" });
-    cancel.addEventListener("click", (event) => {
-      event.stopPropagation();
-      withBusy(cancel, async () => {
-        await api(`/api/tasks/${encodeURIComponent(task.id)}/cancel`, { method: "POST", body: {} });
-        toast("已请求取消任务");
-        await refreshTasks();
-      }).catch(reportError);
-    });
-    list.append(el(
-      "div",
-      { className: "popover-task" },
-      el("div", { className: "popover-task-copy" },
-        el("b", { text: taskDisplayLabel(task) }),
-        el("small", { text: task.state === "running" ? `${taskDisplayMessage(task.message)} ${task.progress || 0}%`
-          : `${taskStateLabels[task.state] || task.state} · ${formatShortTime(task.finished_at)}` })),
-      el("div", { className: "popover-task-actions" }, taskLogButton(task), task.state === "running" && cancel),
-      task.state === "running" && progressBar(task.progress, "progress-bar"),
-    ));
+    status.textContent = `健康检查未通过 · ${latency} ms · 点击重试`;
   }
 }
 
@@ -4602,7 +4548,7 @@ async function pollRunningTasks() {
     const limit = state.view === "tasks" ? 100 : state.view === "collect" ? 40 : 30;
     const data = await api(`/api/tasks?limit=${limit}`);
     state.tasks = data.tasks || [];
-    renderQuickTasks();
+    renderTaskPill();
     const running = state.tasks.filter((task) => task.state === "running");
     const runningKinds = new Set(running.map((task) => task.kind));
     const finishedKinds = [...state.lastRunningKinds].filter((kind) => !runningKinds.has(kind));

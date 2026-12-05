@@ -73,6 +73,10 @@ type ConnectivityResult struct {
 // and Host is reduced to host:port so credentials never reach the browser.
 func (a *App) ConnectivityTargets() []ConnectivityTarget {
 	integrations := a.Integrations.Settings()
+	embyURL := ""
+	if !a.Config.Emby.EnabledSet || a.Config.Emby.Enabled {
+		embyURL = firstNonEmptyURL(a.Config.Emby.BaseURL, sourceBaseURL(a.Config, "emby"))
+	}
 	targets := []ConnectivityTarget{
 		{
 			ID: "google", Name: "Google（国际出口基准）", Group: ConnectivityGroupBaseline,
@@ -118,7 +122,7 @@ func (a *App) ConnectivityTargets() []ConnectivityTarget {
 			ID: "emby", Name: "Emby 媒体库", Group: ConnectivityGroupServices, SourceID: "emby",
 			// MGB_EMBY_URL / YAML land on Config.Emby.BaseURL, not on the sources
 			// map; reading only the map left real deployments "未配置" forever.
-			URL: firstNonEmptyURL(a.Config.Emby.BaseURL, sourceBaseURL(a.Config, "emby")),
+			URL: embyURL,
 		},
 	}
 	for index := range targets {
@@ -132,6 +136,9 @@ func (a *App) ConnectivityTargets() []ConnectivityTarget {
 		}
 		target.Configured = true
 		target.Host = host
+	}
+	if a.Config.Emby.EnabledSet && !a.Config.Emby.Enabled {
+		targets = targets[:len(targets)-1]
 	}
 	return targets
 }
