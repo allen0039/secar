@@ -1254,6 +1254,16 @@ func TestConsoleSubscriptionDrawerAndItems(t *testing.T) {
 	for _, want := range []string{
 		`id="subscription-drawer"`,
 		`id="subscription-target-value"`,
+		`id="subscription-auto-push-wrap"`,
+		`id="subscription-run-details"`,
+		`id="subscription-initial-mode"`,
+		`id="subscription-conditions"`,
+		`id="subscription-forums-wrap"`,
+		`id="subscription-sources-hint"`,
+		`id="subscription-forums-hint"`,
+		`id="subscription-delivery"`,
+		`id="subscription-upgrade-block"`,
+		`id="subscription-upgrade-fields"`,
 		`id="subscription-sources"`,
 		`id="subscription-forums"`,
 		`id="subscription-include-keywords"`,
@@ -1298,6 +1308,13 @@ func TestConsoleSubscriptionDrawerAndItems(t *testing.T) {
 		`function renderSubscriptions(items)`,
 		`function subscriptionFormPayload()`,
 		`function fillSubscriptionForm(item)`,
+		`function syncSubscriptionFormVisibility()`,
+		`function syncSubscriptionEmbyFields()`,
+		`function syncSubscriptionAutoName()`,
+		`function subscriptionIncludesSehuatang()`,
+		`function subscriptionSourceName(value)`,
+		`function subscriptionForumName(value)`,
+		`subscriptionExternalKinds`,
 		`async function createSubscription(button)`,
 		`api("/api/subscriptions/preview?limit=25"`,
 		`function renderSubscriptionPreview(preview)`,
@@ -1318,6 +1335,26 @@ func TestConsoleSubscriptionDrawerAndItems(t *testing.T) {
 	}
 	if strings.Contains(js, "MOMO") {
 		t.Fatal("console still shows MOMO branding")
+	}
+	// Editing only the name must round-trip the saved type, advanced conditions,
+	// initial mode and delivery behavior instead of rebuilding a default rule.
+	for _, want := range []string{
+		`...(state.editingSubscription || {})`,
+		`const conditions = { ...(state.editingSubscription?.conditions || {}) };`,
+		`initial_mode: q("#subscription-initial-mode").value || state.editingSubscription?.initial_mode || "watch"`,
+		`enabled: state.editingSubscription ? Boolean(state.editingSubscription.enabled) : true`,
+		`if (!input || state.editingSubscriptionId) return;`,
+		`&& !state.editingSubscriptionId`,
+		`runDetails.open = external;`,
+		`block.hidden = !ready;`,
+		`forumsWrap.hidden = !subscriptionIncludesSehuatang();`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("subscription form is missing preservation or visibility wiring %q", want)
+		}
+	}
+	if strings.Contains(js, "conditions = {};") {
+		t.Fatal("subscription form clears saved advanced conditions on edit")
 	}
 	declarations := map[string]bool{}
 	for _, line := range strings.Split(js, "\n") {

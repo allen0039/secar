@@ -1372,102 +1372,151 @@
     </div>
     <div class="drawer-body">
       <form id="subscription-form" class="stack-form">
-        <label>名称<input id="subscription-name" type="text" placeholder="例如：S1 新人" required></label>
-        <label>类型
-          <select id="subscription-kind">
-            <option value="movie">单部追片</option>
-            <option value="actor">演员追更</option>
-            <option value="maker">片商追更</option>
-            <option value="series">系列追更</option>
-            <option value="pool_rule">资源池规则</option>
-            <option value="avfan_ranking">AVFan 榜单</option>
-            <option value="avfan_search">AVFan 搜索</option>
-            <option id="sub-opt-javdb-search" value="javdb_search" hidden>JavDB 搜索（可选）</option>
-            <option id="sub-opt-javdb-api-search" value="javdb_api_search" hidden>JavDB App API（可选）</option>
-            <option value="sehuatang_sync">SeHuaTang 论坛</option>
-          </select>
-        </label>
-        <label>目标值 / 番号<input id="subscription-target-value" type="text" placeholder="SSIS-001 或演员/片商/系列名称"></label>
-        <label>榜单 / 关键词<input id="subscription-query" type="text" placeholder="hot_24h 或搜索词"></label>
-        <label>番号前缀<input id="subscription-prefix" type="text" placeholder="SSIS-,S1-"></label>
-        <label>来源（逗号分隔）<input id="subscription-sources" type="text" placeholder="sehuatang,agaghhh"></label>
-        <label>色花堂板块（逗号分隔）<input id="subscription-forums" type="text" placeholder="103,36,38"></label>
-        <label>包含关键词（逗号分隔）<input id="subscription-include-keywords" type="text" placeholder="中文字幕,无码"></label>
-        <label>排除关键词（逗号分隔）<input id="subscription-exclude-keywords" type="text" placeholder="合集,精选"></label>
-        <label>标题正则<input id="subscription-title-regex" type="text" placeholder="可选，例如 ^SSIS-"></label>
-        <label>最低版本要求
-          <select id="subscription-required-tier">
-            <option value="0">不限</option>
-            <option value="1">普通版</option>
-            <option value="2">中文字幕</option>
-            <option value="3">无码破解</option>
-            <option value="4">无码破解+中字</option>
-          </select>
-        </label>
         <div class="form-grid-two">
-          <label>最小体积（GB）<input id="subscription-min-size" type="number" min="0" step="0.1" value="0"></label>
-          <label>最大体积（GB）<input id="subscription-max-size" type="number" min="0" step="0.1" value="0"></label>
+          <label>类型
+            <select id="subscription-kind">
+              <option value="movie">单部追片</option>
+              <option value="actor">演员追更</option>
+              <option value="maker">片商追更</option>
+              <option value="series">系列追更</option>
+              <option value="pool_rule">资源池规则</option>
+              <option value="avfan_ranking">AVFan 榜单</option>
+              <option value="avfan_search">AVFan 搜索</option>
+              <option id="sub-opt-javdb-search" value="javdb_search" hidden>JavDB 搜索（可选）</option>
+              <option id="sub-opt-javdb-api-search" value="javdb_api_search" hidden>JavDB App API（可选）</option>
+              <option value="sehuatang_sync">SeHuaTang 论坛</option>
+            </select>
+          </label>
+          <label>名称<input id="subscription-name" type="text" placeholder="自动生成，可修改" required></label>
         </div>
-        <label>同步频率（分钟）<input id="subscription-interval" type="number" min="5" max="10080" value="60"></label>
-        <label>投递目标
-          <select id="subscription-delivery-target">
-            <option value="auto">自动路由</option>
-            <option value="cd2">CloudDrive2</option>
-            <option value="qbittorrent">qBittorrent</option>
-            <option value="push_rules">全局推送规则</option>
-          </select>
+        <label id="subscription-target-wrap"><span id="subscription-target-label">番号</span>
+          <input id="subscription-target-value" type="text" placeholder="SSIS-001 或目标名称">
         </label>
-        <label>自定义保存路径<input id="subscription-save-path" type="text" placeholder="留空使用默认路径"></label>
-        <h3 class="drawer-subtitle">洗版与冷静期</h3>
-        <div class="switch-list">
-          <label class="switch-row">
-            <span class="switch-text"><b>Emby 闭环洗版</b><small>发现更高版本时投递到独立子目录，验收通过后清理旧版</small></span>
-            <input id="subscription-upgrade-enabled" class="switch-input" type="checkbox">
-          </label>
-        </div>
-        <label>洗版封顶版本
-          <select id="subscription-upgrade-cutoff">
-            <option value="1">普通版</option>
-            <option value="2">中文字幕</option>
-            <option value="3">无码破解</option>
-            <option value="4" selected>无码破解+中字（默认，不含 4K）</option>
-          </select>
+        <label id="subscription-query-wrap"><span id="subscription-query-label">榜单 / 关键词</span>
+          <input id="subscription-query" type="text" placeholder="hot_24h 或搜索词">
         </label>
-        <label>冷静期
-          <select id="subscription-delay-hours">
-            <option value="0">不等待</option>
-            <option value="24">24 小时</option>
-            <option value="48">48 小时</option>
-            <option value="72">72 小时</option>
-          </select>
+        <label class="switch-row" id="subscription-auto-push-wrap">
+          <span class="switch-text"><b>命中后动作</b><small>默认进入「待确认」；开启后自动提交下载（显式启用）</small></span>
+          <input id="subscription-auto-push" class="switch-input" type="checkbox">
         </label>
-        <label>删旧策略
-          <select id="subscription-upgrade-cleanup-mode">
-            <option value="default">跟随全局默认</option>
-            <option value="confirm">确认后删旧</option>
-            <option value="auto">自动删除旧版</option>
-            <option value="keep">保留两版</option>
-          </select>
-        </label>
-        <div class="switch-list">
-          <label class="switch-row">
-            <span class="switch-text"><b>跳过 Emby 已有</b><small>Emby 中已存在的影片不重复下载</small></span>
-            <input id="subscription-skip-emby" class="switch-input" type="checkbox" checked>
-          </label>
-          <label class="switch-row">
-            <span class="switch-text"><b>自动推送</b><small>命中新片后自动提交到下载器</small></span>
-            <input id="subscription-auto-push" class="switch-input" type="checkbox">
-          </label>
-          <label class="switch-row">
-            <span class="switch-text"><b>Telegram 通知</b><small>命中、推送与入库时发送消息</small></span>
-            <input id="subscription-notify" class="switch-input" type="checkbox">
-          </label>
-        </div>
+        <details id="subscription-run-details" class="settings-advanced">
+          <summary class="settings-advanced-summary">
+            <span class="settings-advanced-text"><b>运行与补漏</b><small>同步频率与首次运行范围；事件驱动的类型默认折叠</small></span>
+            <svg class="icon settings-advanced-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+          </summary>
+          <div class="settings-advanced-body">
+            <label>同步频率（分钟）<input id="subscription-interval" type="number" min="5" max="10080" value="60"></label>
+            <label>追更起点
+              <select id="subscription-initial-mode">
+                <option value="watch">从当前开始（只看新命中）</option>
+                <option value="backfill">补齐历史（首次回填）</option>
+              </select>
+            </label>
+          </div>
+        </details>
+        <details id="subscription-conditions" class="settings-advanced">
+          <summary class="settings-advanced-summary">
+            <span class="settings-advanced-text"><b>筛选条件</b><small>来源、板块、关键词、体积与正则；留空表示不限制</small></span>
+            <svg class="icon settings-advanced-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+          </summary>
+          <div class="settings-advanced-body">
+            <label>番号前缀（逗号分隔）<input id="subscription-prefix" type="text" placeholder="SSIS-,S1-"></label>
+            <label id="subscription-sources-wrap">来源（逗号分隔）<input id="subscription-sources" type="text" placeholder="sehuatang,avfan">
+              <small id="subscription-sources-hint" class="field-hint">常用：色花堂、AVFan、JavDB</small>
+            </label>
+            <label id="subscription-forums-wrap">色花堂板块（逗号分隔）<input id="subscription-forums" type="text" placeholder="103,36,38">
+              <small id="subscription-forums-hint" class="field-hint">仅在来源包含色花堂时显示；留空表示全部板块</small>
+            </label>
+            <div class="form-grid-two">
+              <label>包含关键词（逗号分隔）<input id="subscription-include-keywords" type="text" placeholder="中文字幕,无码"></label>
+              <label>排除关键词（逗号分隔）<input id="subscription-exclude-keywords" type="text" placeholder="合集,精选"></label>
+            </div>
+            <label>标题正则<input id="subscription-title-regex" type="text" placeholder="可选，例如 ^SSIS-"></label>
+            <label>最低版本要求
+              <select id="subscription-required-tier">
+                <option value="0">不限</option>
+                <option value="1">普通版</option>
+                <option value="2">中文字幕</option>
+                <option value="3">无码破解</option>
+                <option value="4">无码破解+中字</option>
+              </select>
+            </label>
+            <div class="form-grid-two">
+              <label>最小体积（GB）<input id="subscription-min-size" type="number" min="0" step="0.1" value="0"></label>
+              <label>最大体积（GB）<input id="subscription-max-size" type="number" min="0" step="0.1" value="0"></label>
+            </div>
+            <div class="drawer-actions">
+              <button id="subscription-preview" class="button subtle" type="button">命中示例预览</button>
+            </div>
+            <div id="subscription-preview-result" class="preview-result" hidden></div>
+          </div>
+        </details>
+        <details id="subscription-delivery" class="settings-advanced">
+          <summary class="settings-advanced-summary">
+            <span class="settings-advanced-text"><b>投递与通知</b><small>投递目标、保存路径与 Telegram 通知</small></span>
+            <svg class="icon settings-advanced-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+          </summary>
+          <div class="settings-advanced-body">
+            <label>投递目标
+              <select id="subscription-delivery-target">
+                <option value="auto">自动路由</option>
+                <option value="cd2">CloudDrive2</option>
+                <option value="qbittorrent">qBittorrent</option>
+                <option value="push_rules">全局推送规则</option>
+              </select>
+            </label>
+            <label>自定义保存路径<input id="subscription-save-path" type="text" placeholder="留空使用默认路径"></label>
+            <label class="switch-row">
+              <span class="switch-text"><b>Telegram 通知</b><small>命中、推送与入库时发送消息</small></span>
+              <input id="subscription-notify" class="switch-input" type="checkbox">
+            </label>
+          </div>
+        </details>
+        <details id="subscription-upgrade-block" class="settings-advanced" hidden>
+          <summary class="settings-advanced-summary">
+            <span class="settings-advanced-text"><b>Emby 洗版与冷静期</b><small>需要已配置 Emby；默认确认后删旧</small></span>
+            <svg class="icon settings-advanced-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+          </summary>
+          <div class="settings-advanced-body">
+            <label class="switch-row">
+              <span class="switch-text"><b>Emby 闭环洗版</b><small>发现更高版本时投递到独立子目录，验收通过后清理旧版</small></span>
+              <input id="subscription-upgrade-enabled" class="switch-input" type="checkbox">
+            </label>
+            <div id="subscription-upgrade-fields" class="stack-form" hidden>
+              <label>洗版封顶版本
+                <select id="subscription-upgrade-cutoff">
+                  <option value="1">普通版</option>
+                  <option value="2">中文字幕</option>
+                  <option value="3">无码破解</option>
+                  <option value="4" selected>无码破解+中字（默认，不含 4K）</option>
+                </select>
+              </label>
+              <label>冷静期
+                <select id="subscription-delay-hours">
+                  <option value="0">不等待</option>
+                  <option value="24">24 小时</option>
+                  <option value="48">48 小时</option>
+                  <option value="72">72 小时</option>
+                </select>
+              </label>
+              <label>删旧策略
+                <select id="subscription-upgrade-cleanup-mode">
+                  <option value="default">跟随全局默认</option>
+                  <option value="confirm">确认后删旧</option>
+                  <option value="auto">自动删除旧版</option>
+                  <option value="keep">保留两版</option>
+                </select>
+              </label>
+              <label class="switch-row">
+                <span class="switch-text"><b>跳过 Emby 已有</b><small>Emby 中已存在的影片不重复下载</small></span>
+                <input id="subscription-skip-emby" class="switch-input" type="checkbox" checked>
+              </label>
+            </div>
+          </div>
+        </details>
         <div class="drawer-actions">
-          <button id="subscription-preview" class="button subtle" type="button">命中示例预览</button>
           <button id="subscription-cancel-edit" class="button subtle" type="button" hidden>取消编辑</button>
         </div>
-        <div id="subscription-preview-result" class="preview-result" hidden></div>
         <button id="subscription-create" class="button primary full" type="submit">创建订阅</button>
       </form>
     </div>

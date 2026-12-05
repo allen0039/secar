@@ -1707,10 +1707,12 @@ function renderDashboard(data) {
 function syncEmbyIntegration(configured) {
   state.embyConfigured = Boolean(configured);
   const section = q("#emby-integration");
-  if (!section) return;
-  section.hidden = !state.embyConfigured;
-  const button = q("#emby-sync");
-  if (button) button.disabled = !state.embyConfigured;
+  if (section) {
+    section.hidden = !state.embyConfigured;
+    const button = q("#emby-sync");
+    if (button) button.disabled = !state.embyConfigured;
+  }
+  syncSubscriptionEmbyFields();
 }
 
 function javdbEnabled() {
@@ -1760,7 +1762,10 @@ function syncJavDBVisibility() {
     subOptApp.disabled = !appSubAllowed;
   }
   const subKind = q("#subscription-kind");
-  if (subKind && subKind.selectedOptions?.[0]?.disabled) {
+  // Never rewrite the kind of a subscription being edited: the operator may
+  // only be changing its name, and the saved type must survive even while a
+  // source is temporarily unavailable.
+  if (subKind && subKind.selectedOptions?.[0]?.disabled && !state.editingSubscriptionId) {
     subKind.value = "avfan_ranking";
   }
   syncSearchModeUI();
@@ -3374,8 +3379,143 @@ function choosePoolCleanup() {
   return cleanPool("source", select.value, select.selectedOptions[0].textContent);
 }
 
+// Subscription kinds split into three UI shapes: a single target (movie /
+// actor / maker / series), free-form pool filters, and external
+// ranking/search queries that are polled on an interval.
+const subscriptionExternalKinds = ["avfan_ranking", "avfan_search", "javdb_search", "javdb_api_search"];
+const subscriptionTargetKinds = ["movie", "actor", "maker", "series"];
+const subscriptionSourceNames = {
+  sehuatang: "色花堂",
+  avfan: "AVFan",
+  javdb: "JavDB",
+  javdbapi: "JavDB App",
+  agaghhh: "AGAGHHH",
+};
+const subscriptionKindNames = {
+  movie: "追片",
+  actor: "演员",
+  maker: "片商",
+  series: "系列",
+  pool_rule: "资源池规则",
+  avfan_ranking: "AVFan 榜单",
+  avfan_search: "AVFan 搜索",
+  javdb_search: "JavDB 搜索",
+  javdb_api_search: "JavDB App 搜索",
+  sehuatang_sync: "色花堂同步",
+};
+
 function subscriptionCSV(id) {
   return csvValues(q(id).value);
+}
+
+function subscriptionKindIsExternal(kind) {
+  return subscriptionExternalKinds.includes(kind);
+}
+
+function subscriptionSourceName(value) {
+  const key = String(value || "").trim();
+  return subscriptionSourceNames[key.toLowerCase()] || key;
+}
+
+function subscriptionForumName(value) {
+  const id = String(value || "").trim();
+  const forums = (state.collectionForums?.length ? state.collectionForums : state.forums) || [];
+  const forum = forums.find((entry) => String(entry.id) === id);
+  return forum?.name ? `${forum.name}（${id}）` : id;
+}
+
+// The board filter only means something for Sehuatang resources, so it stays
+// hidden unless the rule explicitly includes that source (or is a Sehuatang /
+// pool rule, which defaults to it).
+function subscriptionIncludesSehuatang() {
+  const kind = q("#subscription-kind")?.value || "movie";
+  const sources = subscriptionCSV("#subscription-sources").map((value) => value.toLowerCase());
+  if (sources.length) return sources.includes("sehuatang");
+  // An unrestricted rule can still match Sehuatang resources; external
+  // ranking/search sources never expose boards, so keep the field hidden.
+  return !subscriptionKindIsExternal(kind);
+}
+
+function syncSubscriptionNameHints() {
+  const sources = subscriptionCSV("#subscription-sources");
+  const sourceHint = q("#subscription-sources-hint");
+  if (sourceHint) {
+    sourceHint.textContent = sources.length
+      ? `已选：${sources.map(subscriptionSourceName).join("、")}`
+      : "常用：色花堂、AVFan、JavDB；留空表示全部来源";
+  }
+  const forums = subscriptionCSV("#subscription-forums");
+  const forumHint = q("#subscription-forums-hint");
+  if (forumHint) {
+    forumHint.textContent = forums.length
+      ? `已选：${forums.map(subscriptionForumName).join("、")}`
+      : "仅在来源包含色花堂时显示；留空表示全部板块";
+  }
+}
+
+function syncSubscriptionFormVisibility() {
+  const kind = q("#subscription-kind")?.value || "movie";
+  const external = subscriptionKindIsExternal(kind);
+  const targetWrap = q("#subscription-target-wrap");
+  const queryWrap = q("#subscription-query-wrap");
+  const targetLabel = q("#subscription-target-label");
+  const queryLabel = q("#subscription-query-label");
+  if (targetWrap) targetWrap.hidden = !subscriptionTargetKinds.includes(kind);
+  if (queryWrap) queryWrap.hidden = !external && kind !== "sehuatang_sync";
+  if (targetLabel) {
+    targetLabel.textContent = { movie: "番号", actor: "演员名", maker: "片商名", series: "系列名" }[kind] || "目标值";
+  }
+  if (queryLabel) {
+    queryLabel.textContent = kind === "avfan_ranking"
+      ? "榜单类型（如 hot_24h）"
+      : kind === "sehuatang_sync"
+        ? "包含关键词（可选）"
+        : "搜索关键词";
+  }
+  const runDetails = q("#subscription-run-details");
+  if (runDetails) runDetails.open = external;
+  const conditions = q("#subscription-conditions");
+  if (conditions) conditions.open = kind === "pool_rule";
+  const forumsWrap = q("#subscription-forums-wrap");
+  if (forumsWrap) forumsWrap.hidden = !subscriptionIncludesSehuatang();
+  syncSubscriptionNameHints();
+}
+
+// Emby-dependent fields are hidden until Emby is ready; the upgrade details
+// expand only after the operator explicitly turns the feature on.
+function syncSubscriptionEmbyFields() {
+  const block = q("#subscription-upgrade-block");
+  if (!block) return;
+  const ready = Boolean(state.embyConfigured || state.settings?.emby_ready);
+  block.hidden = !ready;
+  const fields = q("#subscription-upgrade-fields");
+  if (fields) fields.hidden = !q("#subscription-upgrade-enabled").checked;
+}
+
+function autoSubscriptionName() {
+  const kind = q("#subscription-kind")?.value || "movie";
+  const label = subscriptionKindNames[kind] || "订阅";
+  let value = "";
+  if (subscriptionExternalKinds.includes(kind)) {
+    value = q("#subscription-query").value.trim();
+  } else if (subscriptionTargetKinds.includes(kind)) {
+    value = q("#subscription-target-value").value.trim();
+  }
+  return [label, value].filter(Boolean).join(" ");
+}
+
+// The generated name is a convenience only: it is replaced while the operator
+// has not typed a name of their own, and never touched while editing an
+// existing subscription.
+function syncSubscriptionAutoName() {
+  const input = q("#subscription-name");
+  if (!input || state.editingSubscriptionId) return;
+  const current = input.value.trim();
+  if (current && current !== state.subscriptionAutoName) return;
+  const generated = autoSubscriptionName();
+  if (!generated) return;
+  input.value = generated;
+  state.subscriptionAutoName = generated;
 }
 
 function subscriptionGBToBytes(value) {
@@ -3418,7 +3558,7 @@ function subscriptionFormPayload() {
     delay_hours: Number(q("#subscription-delay-hours").value) || 0,
     upgrade_cleanup_mode: q("#subscription-upgrade-cleanup-mode").value || "default",
     interval_minutes: Number(q("#subscription-interval").value) || 60,
-    initial_mode: state.editingSubscription?.initial_mode || "watch",
+    initial_mode: q("#subscription-initial-mode").value || state.editingSubscription?.initial_mode || "watch",
     max_pages: state.editingSubscription?.max_pages || 1,
     delivery_target: q("#subscription-delivery-target").value,
     save_path: q("#subscription-save-path").value.trim(),
@@ -3433,6 +3573,7 @@ function subscriptionFormPayload() {
 function fillSubscriptionForm(item) {
   state.editingSubscriptionId = item?.id || "";
   state.editingSubscription = item || null;
+  state.subscriptionAutoName = "";
   q("#subscription-name").value = item?.name || "";
   q("#subscription-kind").value = item?.kind || "movie";
   q("#subscription-target-value").value = item?.target_value || "";
@@ -3451,6 +3592,7 @@ function fillSubscriptionForm(item) {
   q("#subscription-min-size").value = item?.min_size_bytes ? String(Math.round((item.min_size_bytes / (1024 * 1024 * 1024)) * 10) / 10) : "0";
   q("#subscription-max-size").value = item?.max_size_bytes ? String(Math.round((item.max_size_bytes / (1024 * 1024 * 1024)) * 10) / 10) : "0";
   q("#subscription-interval").value = String(item?.interval_minutes || 60);
+  q("#subscription-initial-mode").value = item?.initial_mode || "watch";
   q("#subscription-delivery-target").value = item?.delivery_target || "auto";
   q("#subscription-save-path").value = item?.save_path || "";
   q("#subscription-skip-emby").checked = item ? Boolean(item.skip_emby_existing) : true;
@@ -3461,6 +3603,9 @@ function fillSubscriptionForm(item) {
   q("#subscription-drawer-title").textContent = item ? "编辑订阅" : "新建订阅";
   q("#subscription-create").textContent = item ? "保存修改" : "创建订阅";
   q("#subscription-cancel-edit").hidden = !item;
+  syncSubscriptionFormVisibility();
+  syncSubscriptionEmbyFields();
+  syncSubscriptionAutoName();
 }
 
 function resetSubscriptionForm() {
@@ -3482,17 +3627,23 @@ function resetSubscriptionForm() {
   q("#subscription-min-size").value = "0";
   q("#subscription-max-size").value = "0";
   q("#subscription-interval").value = "60";
+  q("#subscription-initial-mode").value = "watch";
   q("#subscription-delivery-target").value = "auto";
   q("#subscription-save-path").value = "";
   q("#subscription-skip-emby").checked = true;
   q("#subscription-auto-push").checked = false;
   q("#subscription-notify").checked = false;
+  state.subscriptionAutoName = "";
+  syncSubscriptionFormVisibility();
+  syncSubscriptionEmbyFields();
+  syncSubscriptionAutoName();
 }
 
 function editSubscription(item) {
   if (!item) return;
   fillSubscriptionForm(item);
   openDrawer("subscription");
+  loadSehuatangForums().then(syncSubscriptionNameHints).catch(() => {});
 }
 
 async function createSubscription(button) {
@@ -4326,6 +4477,7 @@ function fillSettings(settings) {
     settings.flaresolverr_configured && settings.flaresolverr_enabled ? "is-configured" : "is-unconfigured",
   );
   syncJavDBVisibility();
+  syncSubscriptionEmbyFields();
   if (settings.load_warning) toast(settings.load_warning, true);
 }
 
@@ -6131,7 +6283,19 @@ function bindEvents() {
   q("#new-subscription").addEventListener("click", () => {
     resetSubscriptionForm();
     openDrawer("subscription");
+    loadSehuatangForums().then(syncSubscriptionNameHints).catch(() => {});
   });
+  q("#subscription-kind").addEventListener("change", () => {
+    syncSubscriptionFormVisibility();
+    syncSubscriptionAutoName();
+  });
+  for (const id of ["#subscription-target-value", "#subscription-query"]) {
+    q(id).addEventListener("input", syncSubscriptionAutoName);
+  }
+  for (const id of ["#subscription-sources", "#subscription-forums"]) {
+    q(id).addEventListener("input", syncSubscriptionFormVisibility);
+  }
+  q("#subscription-upgrade-enabled").addEventListener("change", syncSubscriptionEmbyFields);
   q("#subscription-form").addEventListener("submit", (event) => {
     event.preventDefault();
     createSubscription(q("#subscription-create")).catch(reportError);

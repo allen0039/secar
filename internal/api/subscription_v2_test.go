@@ -86,6 +86,67 @@ func TestQuickSubscriptionAPIIsIdempotent(t *testing.T) {
 	}
 }
 
+// Renaming an existing subscription from the console round-trips the saved
+// type, advanced conditions, initial mode and delivery behavior; the drawer
+// must not fall back to defaults for fields it keeps hidden.
+func TestSubscriptionNameOnlyUpdateKeepsSavedBehavior(t *testing.T) {
+	env := newEnvironment(t, nil)
+	token := env.csrf(t)
+	ctx := context.Background()
+	saved := subscription.Subscription{
+		ID: "sub-name-only", Name: "old name", Enabled: true, Kind: subscription.KindPoolRule,
+		Conditions: subscription.Conditions{
+			CodePrefixes: []string{"SSIS-"}, TitleRegex: "^SSIS-",
+		},
+		Sources: []string{"sehuatang"}, Forums: []string{"103"},
+		IncludeKeywords: []string{"中文字幕"}, ExcludeKeywords: []string{"合集"},
+		MinSizeBytes: 2 << 30, MaxSizeBytes: 8 << 30, RequiredTier: 2,
+		IntervalMinutes: 180, InitialMode: subscription.ModeBackfill,
+		DeliveryTarget: subscription.DeliveryQB, SavePath: "/AV/keep",
+		SkipEmbyExisting: true, AutoPush: false, Notify: true,
+		UpgradeEnabled: true, UpgradeCutoffTier: 3, UpgradeCleanupMode: "keep", DelayHours: 48,
+	}
+	if err := env.app.Store.SaveSubscription(ctx, &saved); err != nil {
+		t.Fatal(err)
+	}
+	status, body, _ := env.request(t, http.MethodGet, "/api/subscriptions/"+saved.ID, nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("get status=%d body=%#v", status, body)
+	}
+	body["name"] = "new name"
+	status, updated, _ := env.request(t, http.MethodPut, "/api/subscriptions/"+saved.ID, body, token)
+	if status != http.StatusOK {
+		t.Fatalf("update status=%d body=%#v", status, updated)
+	}
+	reloaded, err := env.app.Store.SubscriptionByID(ctx, saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Name != "new name" || reloaded.Kind != saved.Kind {
+		t.Fatalf("name/kind = %q/%q, want new name/%q", reloaded.Name, reloaded.Kind, saved.Kind)
+	}
+	if reloaded.InitialMode != subscription.ModeBackfill || reloaded.IntervalMinutes != 180 {
+		t.Fatalf("run mode = %q/%d, want backfill/180", reloaded.InitialMode, reloaded.IntervalMinutes)
+	}
+	if reloaded.DeliveryTarget != subscription.DeliveryQB || reloaded.SavePath != "/AV/keep" {
+		t.Fatalf("delivery = %q/%q", reloaded.DeliveryTarget, reloaded.SavePath)
+	}
+	if reloaded.AutoPush || !reloaded.Notify || !reloaded.SkipEmbyExisting {
+		t.Fatalf("delivery flags = auto:%v notify:%v skipEmby:%v",
+			reloaded.AutoPush, reloaded.Notify, reloaded.SkipEmbyExisting)
+	}
+	if len(reloaded.Forums) != 1 || reloaded.Forums[0] != "103" ||
+		len(reloaded.IncludeKeywords) != 1 || reloaded.IncludeKeywords[0] != "中文字幕" {
+		t.Fatalf("advanced filters = %#v", reloaded)
+	}
+	if reloaded.UpgradeCutoffTier != 3 || reloaded.UpgradeCleanupMode != "keep" || reloaded.DelayHours != 48 {
+		t.Fatalf("upgrade fields = %#v", reloaded)
+	}
+	if reloaded.Conditions.TitleRegex != "^SSIS-" || len(reloaded.Conditions.CodePrefixes) != 1 {
+		t.Fatalf("conditions = %#v", reloaded.Conditions)
+	}
+}
+
 func TestSubscriptionItemsAPIAndActions(t *testing.T) {
 	env := newEnvironment(t, nil)
 	token := env.csrf(t)
