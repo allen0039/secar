@@ -35,6 +35,18 @@ func TierFolderSegment(tier int) string {
 	return "v0_unknown"
 }
 
+// TierFolderSegmentSuffix returns the isolated folder name for a tier with an
+// optional sanitized delivery-specific suffix. The suffix is the durable path
+// identity an upgrade records so a later same-tier delivery or residue at the
+// bare tier folder can never be mistaken for this delivery's version.
+func TierFolderSegmentSuffix(tier int, uniqueSuffix string) string {
+	segment := TierFolderSegment(tier)
+	if suffix := sanitizeVersionSuffix(uniqueSuffix); suffix != "" {
+		return segment + "_" + suffix
+	}
+	return segment
+}
+
 // VersionedCD2Path appends the tier folder to a movie base path, producing a
 // physically isolated CloudDrive2 directory such as /AV/2026/SSIS-123/v2_zh_sub.
 // An optional suffix keeps two deliveries of the same tier from colliding.
@@ -43,11 +55,7 @@ func VersionedCD2Path(basePath string, tier int, uniqueSuffix string) (string, e
 	if err != nil {
 		return "", err
 	}
-	segment := TierFolderSegment(tier)
-	if suffix := sanitizeVersionSuffix(uniqueSuffix); suffix != "" {
-		segment += "_" + suffix
-	}
-	return path.Join(base, segment), nil
+	return path.Join(base, TierFolderSegmentSuffix(tier, uniqueSuffix)), nil
 }
 
 func sanitizeVersionSuffix(value string) string {
@@ -89,9 +97,11 @@ func IsSafeVersionedCD2Path(cloudPath, saveRoot string) bool {
 	return versionedSegmentPattern.MatchString(base)
 }
 
-// VersionedQBPath appends the tier folder to a qBittorrent save directory.
-func VersionedQBPath(basePath string, tier int) string {
-	segment := TierFolderSegment(tier)
+// VersionedQBPath appends the tier folder to a qBittorrent save directory. The
+// optional suffix records this delivery's path identity so an upgrade cleanup
+// never accepts a same-tier residue at the bare folder as the new version.
+func VersionedQBPath(basePath string, tier int, uniqueSuffix string) string {
+	segment := TierFolderSegmentSuffix(tier, uniqueSuffix)
 	base := strings.TrimSpace(basePath)
 	if base == "" || base == "/" {
 		return "/" + segment

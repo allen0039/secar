@@ -122,7 +122,7 @@ func (a *App) deliverForSubscription(ctx context.Context, sub subscription.Subsc
 				movie.NormalizedCode, settings.QBittorrentSaveDir)
 		}
 		if versioned {
-			savePath = delivery.VersionedQBPath(savePath, tier)
+			savePath = delivery.VersionedQBPath(savePath, tier, uniqueSuffix)
 		}
 		result, err := service.ApplyTo(ctx, movie, resource, savePath)
 		if err != nil {

@@ -301,32 +301,38 @@ const (
 // Emby, then drives the three-layer cleanup: CloudDrive2 folder, Emby item and
 // the original qBittorrent torrent.
 type UpgradeCleanup struct {
-	ID                  string         `json:"id"`
-	SubscriptionID      string         `json:"subscription_id"`
-	SubscriptionItemKey string         `json:"subscription_item_key"`
-	MovieID             string         `json:"movie_id"`
-	Code                string         `json:"code,omitempty"`
-	OldTier             int            `json:"old_tier"`
-	NewTier             int            `json:"new_tier"`
-	OldResourceID       string         `json:"old_resource_id,omitempty"`
-	NewResourceID       string         `json:"new_resource_id,omitempty"`
-	OldDeliveryJobID    string         `json:"old_delivery_job_id,omitempty"`
-	NewDeliveryJobID    string         `json:"new_delivery_job_id,omitempty"`
-	OldEmbyIDs          []string       `json:"old_emby_ids,omitempty"`
-	NewEmbyIDs          []string       `json:"new_emby_ids,omitempty"`
-	OldEmbyPaths        []string       `json:"old_emby_paths,omitempty"`
-	NewEmbyPaths        []string       `json:"new_emby_paths,omitempty"`
-	OldCD2Path          string         `json:"old_cd2_path,omitempty"`
-	NewCD2Path          string         `json:"new_cd2_path,omitempty"`
-	OldQBHash           string         `json:"old_qb_hash,omitempty"`
-	Mode                string         `json:"mode"`
-	Status              string         `json:"status"`
-	CleanupReport       map[string]any `json:"cleanup_report,omitempty"`
-	Error               string         `json:"error,omitempty"`
-	CreatedAt           time.Time      `json:"created_at,omitempty"`
-	VerifiedAt          *time.Time     `json:"verified_at,omitempty"`
-	ExecutedAt          *time.Time     `json:"executed_at,omitempty"`
-	UpdatedAt           time.Time      `json:"updated_at,omitempty"`
+	ID                  string   `json:"id"`
+	SubscriptionID      string   `json:"subscription_id"`
+	SubscriptionItemKey string   `json:"subscription_item_key"`
+	MovieID             string   `json:"movie_id"`
+	Code                string   `json:"code,omitempty"`
+	OldTier             int      `json:"old_tier"`
+	NewTier             int      `json:"new_tier"`
+	OldResourceID       string   `json:"old_resource_id,omitempty"`
+	NewResourceID       string   `json:"new_resource_id,omitempty"`
+	OldDeliveryJobID    string   `json:"old_delivery_job_id,omitempty"`
+	NewDeliveryJobID    string   `json:"new_delivery_job_id,omitempty"`
+	OldEmbyIDs          []string `json:"old_emby_ids,omitempty"`
+	NewEmbyIDs          []string `json:"new_emby_ids,omitempty"`
+	OldEmbyPaths        []string `json:"old_emby_paths,omitempty"`
+	NewEmbyPaths        []string `json:"new_emby_paths,omitempty"`
+	OldCD2Path          string   `json:"old_cd2_path,omitempty"`
+	NewCD2Path          string   `json:"new_cd2_path,omitempty"`
+	// NewPathToken is the delivery-specific path identity recorded when the
+	// upgrade was submitted. Verification only accepts destinations whose
+	// version folder carries this token; an empty token means the delivery
+	// could not supply an identity (push rules, reused job, legacy row) and the
+	// old version is kept until a human resolves it.
+	NewPathToken  string         `json:"new_path_token,omitempty"`
+	OldQBHash     string         `json:"old_qb_hash,omitempty"`
+	Mode          string         `json:"mode"`
+	Status        string         `json:"status"`
+	CleanupReport map[string]any `json:"cleanup_report,omitempty"`
+	Error         string         `json:"error,omitempty"`
+	CreatedAt     time.Time      `json:"created_at,omitempty"`
+	VerifiedAt    *time.Time     `json:"verified_at,omitempty"`
+	ExecutedAt    *time.Time     `json:"executed_at,omitempty"`
+	UpdatedAt     time.Time      `json:"updated_at,omitempty"`
 
 	// Read-only display enrichment filled by the store.
 	MovieTitle       string `json:"movie_title,omitempty"`

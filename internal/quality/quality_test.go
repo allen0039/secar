@@ -160,8 +160,10 @@ func TestClassifyEmbyItemReadsVersionIsolationFolders(t *testing.T) {
 	}{
 		{"/media/ABC-123/v1_base/ABC-123.strm", TierBase, false, false},
 		{"/media/ABC-123/v2_zh_sub/ABC-123.strm", TierZhSub, true, false},
+		{"/media/ABC-123/v2_zh_sub_ab12cd34/ABC-123.strm", TierZhSub, true, false},
 		{"/media/ABC-123/v3_uncensored/ABC-123.strm", TierUncensored, false, true},
 		{"/media/ABC-123/v4_uncensored_zh_sub/ABC-123.strm", TierUncensoredZhSub, true, true},
+		{"/media/ABC-123/v4_uncensored_zh_sub_ab12cd34/ABC-123.strm", TierUncensoredZhSub, true, true},
 	}
 	for _, tc := range cases {
 		profile := ClassifyEmbyItem(domain.EmbyItem{Name: "ABC-123", Path: tc.path})

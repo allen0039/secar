@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -107,25 +108,14 @@ func (a *App) startMovieUpgrade(ctx context.Context, sub subscription.Subscripti
 		}
 	}
 
-	// Two deliveries of the same tier would otherwise resolve to the same
-	// folder. Add a short suffix so the new path can never equal the old one.
-	suffix := ""
-	if cleanup.OldCD2Path != "" {
-		base := strings.TrimSpace(sub.SavePath)
-		if base == "" {
-			settings := a.Integrations.Settings()
-			if resolved, err := delivery.RemotePath(strings.TrimSpace(settings.CD2SaveDir), movie.ReleaseDate, movie.NormalizedCode); err == nil {
-				base = resolved
-			}
-		}
-		if base != "" {
-			if prospective, err := delivery.VersionedCD2Path(base, int(profile.Tier), ""); err == nil && prospective == cleanup.OldCD2Path {
-				suffix = shortUpgradeSuffix(resource.ID)
-			}
-		}
-	}
-
-	newJobID, target, err := a.deliverForSubscription(ctx, sub, movie, resource, "", suffix)
+	// Every upgrade delivery carries a per-delivery path token. The token is
+	// written into the versioned folder for both CloudDrive2 and qB, so a
+	// same-tier residue at the bare tier folder can never be accepted as this
+	// delivery. The token is only persisted when the actual delivery destination
+	// contains it; push-rule or reused-job deliveries that ignore the suffix
+	// leave it empty and verification waits safely.
+	pathToken := newUpgradePathToken()
+	newJobID, target, err := a.deliverForSubscription(ctx, sub, movie, resource, "", pathToken)
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +128,9 @@ func (a *App) startMovieUpgrade(ctx context.Context, sub subscription.Subscripti
 			case delivery.TargetQBittorrent:
 				// The upgrade cleanup only removes an old qB torrent; the new one
 				// is intentionally kept.
+			}
+			if upgradeDeliveryCarriesToken(job.SavePath, cleanup.NewTier, pathToken) {
+				cleanup.NewPathToken = pathToken
 			}
 		}
 	}
@@ -175,6 +168,31 @@ func shortUpgradeSuffix(value string) string {
 	}
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])[:6]
+}
+
+// newUpgradePathToken returns a fresh identity for one upgrade delivery. A
+// retry of the same resource must not share it: only a path minted for this
+// delivery may authorise cleanup.
+func newUpgradePathToken() string {
+	buf := make([]byte, 4)
+	if _, err := rand.Read(buf); err != nil {
+		return shortUpgradeSuffix(time.Now().UTC().Format(time.RFC3339Nano))
+	}
+	return hex.EncodeToString(buf)
+}
+
+// upgradeDeliveryCarriesToken reports whether the actual delivery destination
+// ends in the version folder minted for this upgrade. Deliveries that ignore
+// the suffix (push rules, a reused job) fail this check and therefore never
+// produce cleanup evidence.
+func upgradeDeliveryCarriesToken(deliveryPath string, tier int, token string) bool {
+	token = strings.ToLower(strings.TrimSpace(token))
+	normalized := normalizeUpgradePath(deliveryPath)
+	if token == "" || normalized == "" {
+		return false
+	}
+	component := path.Base(normalized)
+	return strings.EqualFold(component, delivery.TierFolderSegmentSuffix(tier, token))
 }
 
 // VerifyPendingUpgradesOnEmbyArrival checks every in-flight upgrade for the
@@ -430,6 +448,14 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 		// Retrying must not send a second delete for a path that is now gone.
 		// Success also supersedes any error recorded by an earlier attempt.
 		delete(report, "cd2_error")
+	case upgradeLayerDeletionAttempted(report, "cd2"):
+		// A prior execute or recovery may have sent the CloudDrive2 delete but
+		// never persisted its result. CD2 has no read-only stat, so resending
+		// merely because the new version is still live could delete twice.
+		// Keep it for manual reconciliation instead.
+		failed = true
+		setUpgradeLayerResult(report, "cd2", "unconfirmed")
+		report["cd2_error"] = "上一次 CloudDrive2 删除请求可能已生效但结果未确认；为避免误删不会自动重试，请人工核对"
 	case oldCD2 == "":
 		setUpgradeLayerResult(report, "cd2", "skipped_no_path")
 	case sameUpgradePath(oldCD2, cleanup.NewCD2Path):
@@ -469,9 +495,13 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 		deleteErr := service.DeleteFile(ctx, oldCD2)
 		_ = service.Close()
 		if deleteErr != nil {
+			// A timeout, cancellation or server error may still mean the delete
+			// took effect. Record it as an attempted-but-unknown delete so a
+			// retry never resends it automatically.
 			failed = true
-			setUpgradeLayerResult(report, "cd2", "failed")
-			report["cd2_error"] = proxy.RedactText(deleteErr.Error())
+			setUpgradeLayerResult(report, "cd2", "unconfirmed")
+			report["cd2_error"] = "CloudDrive2 删除请求未返回明确结果，请人工核对（不会自动重发）：" +
+				proxy.RedactText(deleteErr.Error())
 		} else {
 			setUpgradeLayerResult(report, "cd2", "deleted")
 		}
@@ -564,6 +594,12 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 				unverified = appendUniqueString(unverified, oldID)
 				continue
 			}
+			// The new version can vanish between two old-item deletes. Re-read it
+			// immediately before every actual DeleteItem, not only before the
+			// layer starts.
+			if _, liveOK := ensureLive("Emby"); !liveOK {
+				return cleanup, nil
+			}
 			a.RegisterEmbyDeleteExpectation(oldID)
 			if err := client.DeleteItem(ctx, oldID); err != nil {
 				layerFailed = true
@@ -609,7 +645,9 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 			setUpgradeLayerResult(report, "emby", "failed")
 		case len(unverified) > 0:
 			failed = true
-			setUpgradeLayerResult(report, "emby", "unconfirmed")
+			// No delete was attempted for these items; their evidence is
+			// missing. A retry re-reads them live before doing anything.
+			setUpgradeLayerResult(report, "emby", "deferred_no_evidence")
 			report["emby_error"] = "无法在 Emby 实时确认旧条目内容，已跳过以免误删，请人工核对"
 		case len(protected) > 0 && len(deleted) == 0 && len(alreadyRemoved) == 0:
 			setUpgradeLayerResult(report, "emby", "skipped_merged_version")
@@ -647,6 +685,14 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	case cleanupLayerDeleted(report, "qb"):
 		qbResolved = true
 		delete(report, "qb_error")
+	case upgradeLayerDeletionAttempted(report, "qb"):
+		// A prior execute or recovery may have sent the torrent delete but never
+		// persisted its result. Never resend it merely because the new version
+		// still exists.
+		failed = true
+		setUpgradeLayerResult(report, "qb", "unconfirmed")
+		report["qb_error"] = "上一次种子删除请求可能已生效但结果未确认；为避免误删不会自动重试，请人工核对"
+		qbResolved = true
 	case oldHash == "":
 		setUpgradeLayerResult(report, "qb", "skipped_no_hash")
 		qbResolved = true
@@ -669,7 +715,10 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 		}
 		if unverifiable != "" {
 			failed = true
-			setUpgradeLayerResult(report, "qb", "unconfirmed")
+			// No delete has been attempted: the evidence needed to authorise
+			// one is missing. A retry may reevaluate it, but this state never
+			// authorises a DELETE on its own.
+			setUpgradeLayerResult(report, "qb", "deferred_no_evidence")
 			report["qb_error"] = unverifiable
 		} else {
 			if _, liveOK := ensureLive("qB"); !liveOK {
@@ -686,9 +735,13 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 					return nil, fmt.Errorf("persist upgrade cleanup progress: %w", err)
 				}
 				if deleteErr := service.DeleteTorrent(ctx, oldHash, true); deleteErr != nil {
+					// The request may have taken effect even though the client
+					// saw an error. Keep it as attempted-but-unknown so a retry
+					// never deletes the torrent twice.
 					failed = true
-					setUpgradeLayerResult(report, "qb", "failed")
-					report["qb_error"] = proxy.RedactText(deleteErr.Error())
+					setUpgradeLayerResult(report, "qb", "unconfirmed")
+					report["qb_error"] = "种子删除请求未返回明确结果，请人工核对（不会自动重发）：" +
+						proxy.RedactText(deleteErr.Error())
 				} else {
 					setUpgradeLayerResult(report, "qb", "deleted")
 				}
@@ -704,8 +757,8 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	now := time.Now().UTC()
 	if failed {
 		cleanup.Status = domain.UpgradePartialFailed
-		if upgradeReportHasValue(report, "unconfirmed") {
-			cleanup.Error = "清理结果无法确认，请在洗版队列重试或人工核对"
+		if upgradeReportHasValue(report, "unconfirmed") || upgradeReportHasValue(report, "deferred_no_evidence") {
+			cleanup.Error = "部分清理层结果无法确认或缺少删除依据，请人工核对，避免重复删除"
 		} else {
 			cleanup.Error = "部分清理层执行失败，请在洗版队列重试"
 		}
@@ -749,6 +802,15 @@ func upgradeReportHasValue(report map[string]any, value string) bool {
 	return false
 }
 
+// upgradeLayerDeletionAttempted distinguishes a destructive request that was
+// sent (or may have been sent) from a layer that stopped before attempting one.
+// Only this state forbids an automatic retry for layers without a read-only
+// reconciliation path.
+func upgradeLayerDeletionAttempted(report map[string]any, layer string) bool {
+	value, ok := report[layer].(string)
+	return ok && (value == "deleting" || value == "unconfirmed")
+}
+
 // upgradeDeliveryJob loads a delivery job, treating a missing row as no
 // evidence rather than an error so cleanup can decide conservatively.
 func (a *App) upgradeDeliveryJob(ctx context.Context, jobID string) *domain.DeliveryJob {
@@ -779,13 +841,15 @@ func cleanupLayerResolved(report map[string]any, layer string) bool {
 	return value == "deleted" || strings.HasPrefix(value, "skipped_")
 }
 
-// upgradeCleanupDeletionMarkers returns the layers whose durable "deleting"
-// marker shows an external delete may have been sent without a persisted
-// result. Recovery must reconcile those instead of treating them as resolved.
+// upgradeCleanupDeletionMarkers returns the layers whose durable marker shows
+// an external delete may have been sent without a persisted result. "deleting"
+// is written immediately before the call; "unconfirmed" means the call returned
+// an ambiguous result. Both must be reconciled instead of treated as resolved.
 func upgradeCleanupDeletionMarkers(cleanup domain.UpgradeCleanup) []string {
 	out := []string{}
 	for _, layer := range []string{"cd2", "emby", "qb"} {
-		if value, ok := cleanup.CleanupReport[layer].(string); ok && value == "deleting" {
+		value, ok := cleanup.CleanupReport[layer].(string)
+		if ok && (value == "deleting" || value == "unconfirmed") {
 			out = append(out, layer)
 		}
 	}
@@ -877,10 +941,14 @@ func (a *App) recoverUpgradeCleanupLocked(ctx context.Context, cleanup *domain.U
 		}
 		if len(unresolved) > 0 {
 			cleanup.Status = domain.UpgradePartialFailed
-			cleanup.Error = "清理在删除后未确认结果，已标记为待核对；重试前会实时核验目标"
+			cleanup.Error = "清理在删除后未确认结果，已标记为待人工核对；不会自动重发删除请求"
 			for _, layer := range unresolved {
 				cleanup.CleanupReport[layer] = "unconfirmed"
-				cleanup.CleanupReport[layer+"_error"] = "删除请求已发出但结果未持久化，重试前会实时核验"
+				if layer == "emby" {
+					cleanup.CleanupReport[layer+"_error"] = "删除请求已发出但结果未持久化，重试前会实时核验"
+				} else {
+					cleanup.CleanupReport[layer+"_error"] = "删除请求已发出但结果未确认，为避免误删不会自动重发，请人工核对"
+				}
 			}
 			cleanup.CleanupReport["result"] = "recovered_unconfirmed"
 			return a.Store.UpdateUpgradeCleanup(finalCtx, cleanup)
@@ -1221,9 +1289,15 @@ func upgradePathWithin(candidate, parent string) bool {
 
 // upgradeVersionTarget is the delivery destination that makes an Emby item
 // attributable to this specific upgrade. Emby may see a path-mapped local root,
-// so a contiguous suffix anchored on the movie code and this delivery's version
-// folder is matched. A bare tier folder such as "v2_zh_sub" is never evidence on
-// its own, and a cleanup with no recorded delivery path has no target at all.
+// so a contiguous suffix anchored on the movie code and an identity-bearing
+// version folder is matched.
+//
+// Only destinations whose version folder carries this delivery's identity are
+// used: the recorded NewPathToken when present, or a suffixed version folder
+// for legacy rows. A bare tier folder (for example "v2_zh_sub") is never
+// evidence, and a generic path in the same delivery set never contributes a
+// prefix match. A cleanup with no identity-bearing destination has no target at
+// all, so verification waits and the old version is kept.
 type upgradeVersionTarget struct {
 	paths    []string
 	suffixes [][]string
@@ -1243,31 +1317,59 @@ func (a *App) upgradeVersionTarget(ctx context.Context, cleanup domain.UpgradeCl
 			}
 		}
 	}
+	token := strings.ToLower(strings.TrimSpace(cleanup.NewPathToken))
 	code := strings.TrimSpace(cleanup.Code)
-	tierSegment := delivery.TierFolderSegment(cleanup.NewTier)
 	for _, deliveryPath := range deliveryPaths {
+		suffix, ok := upgradeIdentitySuffix(deliveryPath, code, cleanup.NewTier, token)
+		if !ok {
+			// This destination either lacks a delivery identity or cannot be
+			// anchored on the movie code. It must not broaden matching for the
+			// identity-bearing destinations that remain.
+			continue
+		}
 		target.paths = appendUniqueString(target.paths, deliveryPath)
-		if code == "" {
-			continue
-		}
-		components := strings.Split(strings.Trim(deliveryPath, "/"), "/")
-		suffix := []string{}
-		for index := len(components) - 1; index >= 0; index-- {
-			if strings.EqualFold(components[index], code) {
-				suffix = append([]string{}, components[index:]...)
-				break
-			}
-		}
-		if len(suffix) == 0 || !upgradeVersionFolderMatches(suffix[len(suffix)-1], tierSegment) {
-			// Without a movie-code/version-folder anchor the suffix is either
-			// too generic or the path shape is unexpected. Treat the evidence
-			// as missing instead of guessing.
-			continue
-		}
 		target.suffixes = append(target.suffixes, suffix)
 	}
 	target.ok = len(target.paths) > 0 && len(target.suffixes) > 0
 	return target
+}
+
+// upgradeIdentitySuffix validates that deliveryPath ends in an identity-bearing
+// version folder and returns the contiguous movie-code-anchored suffix used for
+// path-mapped Emby comparisons. When token is set it must match the folder
+// suffix exactly; without a token (legacy row) any non-empty suffix is accepted
+// because the suffixed folder itself is the delivery identity.
+func upgradeIdentitySuffix(deliveryPath, code string, tier int, token string) ([]string, bool) {
+	normalized := normalizeUpgradePath(deliveryPath)
+	if normalized == "" || strings.TrimSpace(code) == "" {
+		return nil, false
+	}
+	components := strings.Split(strings.Trim(normalized, "/"), "/")
+	if len(components) == 0 || !upgradeVersionFolderCarriesIdentity(components[len(components)-1], tier, token) {
+		return nil, false
+	}
+	for index := len(components) - 1; index >= 0; index-- {
+		if strings.EqualFold(components[index], code) {
+			return append([]string{}, components[index:]...), true
+		}
+	}
+	return nil, false
+}
+
+func upgradeVersionFolderCarriesIdentity(component string, tier int, token string) bool {
+	base := strings.ToLower(delivery.TierFolderSegment(tier))
+	value := strings.ToLower(strings.TrimSpace(component))
+	if !strings.HasPrefix(value, base+"_") {
+		return false
+	}
+	suffix := strings.TrimPrefix(value, base+"_")
+	if suffix == "" {
+		return false
+	}
+	if token != "" {
+		return suffix == token
+	}
+	return true
 }
 
 func upgradeVersionFolderMatches(component, tierSegment string) bool {

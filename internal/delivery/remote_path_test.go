@@ -199,11 +199,17 @@ func TestTierFolderSegmentAndVersionedPaths(t *testing.T) {
 			t.Fatalf("VersionedCD2Path(%q) should fail", unsafe)
 		}
 	}
-	if got := VersionedQBPath("/downloads/2026/SSIS-123", 4); got != "/downloads/2026/SSIS-123/v4_uncensored_zh_sub" {
+	if got := VersionedQBPath("/downloads/2026/SSIS-123", 4, ""); got != "/downloads/2026/SSIS-123/v4_uncensored_zh_sub" {
 		t.Fatalf("VersionedQBPath = %q", got)
 	}
-	if got := VersionedQBPath("", 1); got != "/v1_base" {
+	if got := VersionedQBPath("/downloads/2026/SSIS-123", 2, "Token-9"); got != "/downloads/2026/SSIS-123/v2_zh_sub_token9" {
+		t.Fatalf("suffixed VersionedQBPath = %q", got)
+	}
+	if got := VersionedQBPath("", 1, ""); got != "/v1_base" {
 		t.Fatalf("empty VersionedQBPath = %q", got)
+	}
+	if got := TierFolderSegmentSuffix(3, "AB-12!"); got != "v3_uncensored_ab12" {
+		t.Fatalf("TierFolderSegmentSuffix = %q", got)
 	}
 }
 

@@ -27,11 +27,12 @@ import (
 // three-layer cleanup so a test can assert exactly which path was removed.
 type upgradeCD2Fake struct {
 	cd2pb.UnimplementedCloudDriveFileSrvServer
-	mu         sync.Mutex
-	added      []string
-	deleted    []string
-	onDelete   func()
-	failDelete bool
+	mu              sync.Mutex
+	added           []string
+	deleted         []string
+	onDelete        func()
+	failDelete      bool
+	failAfterDelete bool
 }
 
 func (f *upgradeCD2Fake) AddOfflineFiles(_ context.Context, request *cd2pb.AddOfflineFileRequest) (*cd2pb.FileOperationResult, error) {
@@ -49,6 +50,7 @@ func (f *upgradeCD2Fake) DeleteFile(_ context.Context, request *cd2pb.FileReques
 	f.mu.Lock()
 	hook := f.onDelete
 	fail := f.failDelete
+	failAfter := f.failAfterDelete
 	if !fail {
 		f.deleted = append(f.deleted, request.GetPath())
 	}
@@ -56,7 +58,7 @@ func (f *upgradeCD2Fake) DeleteFile(_ context.Context, request *cd2pb.FileReques
 	if hook != nil {
 		hook()
 	}
-	if fail {
+	if fail || failAfter {
 		return nil, context.DeadlineExceeded
 	}
 	return &cd2pb.FileOperationResult{Success: true}, nil
@@ -72,6 +74,14 @@ func (f *upgradeCD2Fake) setDeleteFailure(fail bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failDelete = fail
+}
+
+// setDeleteTookEffectWithTimeout makes the next delete record the path (as if
+// CloudDrive2 applied it) and still return a deadline error.
+func (f *upgradeCD2Fake) setDeleteTookEffectWithTimeout(effect bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failAfterDelete = effect
 }
 
 func (f *upgradeCD2Fake) addedPaths() []string {
@@ -147,6 +157,73 @@ type upgradeTestEnv struct {
 	cd2     *upgradeCD2Fake
 	emby    *upgradeEmbyFake
 	embyURL string
+}
+
+// upgradeQBFake answers the qB endpoints used by the cleanup delete and by an
+// upgrade delivery. failAfterDelete records the delete hash but answers 500, so
+// the caller sees an ambiguous result after the request took effect.
+type upgradeQBFake struct {
+	mu              sync.Mutex
+	deletes         []string
+	adds            []string
+	failAfterDelete bool
+}
+
+func (f *upgradeQBFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/api/v2/auth/login":
+		_, _ = w.Write([]byte("Ok."))
+	case "/api/v2/torrents/info":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	case "/api/v2/torrents/add":
+		_ = r.ParseForm()
+		f.mu.Lock()
+		f.adds = append(f.adds, r.PostForm.Get("savepath"))
+		f.mu.Unlock()
+		_, _ = w.Write([]byte("Ok."))
+	case "/api/v2/torrents/delete":
+		_ = r.ParseForm()
+		f.mu.Lock()
+		f.deletes = append(f.deletes, strings.ToLower(strings.TrimSpace(r.PostForm.Get("hashes"))))
+		fail := f.failAfterDelete
+		f.mu.Unlock()
+		if fail {
+			http.Error(w, "timeout after applying the delete", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (f *upgradeQBFake) deleteHashes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.deletes...)
+}
+
+func (f *upgradeQBFake) addedPaths() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.adds...)
+}
+
+func (e *upgradeTestEnv) configureQB(t *testing.T, failAfterDelete bool) *upgradeQBFake {
+	t.Helper()
+	fake := &upgradeQBFake{failAfterDelete: failAfterDelete}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	if _, err := e.app.Integrations.Update(context.Background(), integrations.Update{
+		QBittorrentURL:     server.URL,
+		QBittorrentUser:    "qb-test-user",
+		QBittorrentPass:    "qb-test-secret",
+		QBittorrentSaveDir: "/downloads",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return fake
 }
 
 func newUpgradeTestEnv(t *testing.T) *upgradeTestEnv {
@@ -282,6 +359,13 @@ func seedUpgradeEmbyItem(t *testing.T, application *App, movie *domain.Movie, em
 		value.(*upgradeEmbyFake).setLiveItem(embyID, paths...)
 	}
 	return item
+}
+
+// upgradeEmbyPath maps a recorded CloudDrive2 delivery folder to the local Emby
+// mount used by fixtures. The code-anchored suffix is what the cleanup matches,
+// so any consistent prefix mapping is sufficient.
+func upgradeEmbyPath(deliveryPath string) string {
+	return "/mnt/nas/" + strings.TrimPrefix(strings.TrimSpace(deliveryPath), "/AV") + "/a.strm"
 }
 
 func createUpgradeSubscription(t *testing.T, application *App, code string, mutate func(*subscription.Subscription)) *subscription.Subscription {
@@ -440,14 +524,16 @@ func advanceUpgradeToPendingConfirm(t *testing.T, env *upgradeTestEnv, code stri
 		t.Fatalf("waiting_emby cleanups = %d, want 1", len(pending))
 	}
 	cleanup := pending[0]
-	if !strings.HasSuffix(cleanup.OldCD2Path, "/v1_base") || !strings.HasSuffix(cleanup.NewCD2Path, "/v2_zh_sub") {
-		t.Fatalf("upgrade paths old=%q new=%q", cleanup.OldCD2Path, cleanup.NewCD2Path)
+	if !strings.HasSuffix(cleanup.OldCD2Path, "/v1_base") ||
+		cleanup.NewPathToken == "" ||
+		!strings.HasSuffix(cleanup.NewCD2Path, "/v2_zh_sub_"+cleanup.NewPathToken) {
+		t.Fatalf("upgrade paths old=%q new=%q token=%q", cleanup.OldCD2Path, cleanup.NewCD2Path, cleanup.NewPathToken)
 	}
 	if strings.Contains(strings.Join(env.cd2.deletedPaths(), ","), "v1_base") {
 		t.Fatal("starting an upgrade must never delete the old version")
 	}
 
-	v2 := seedUpgradeEmbyItem(t, env.app, movie, "emby-v2-"+code, 2, "/mnt/nas/"+code+"/v2_zh_sub/a.strm")
+	v2 := seedUpgradeEmbyItem(t, env.app, movie, "emby-v2-"+code, 2, upgradeEmbyPath(cleanup.NewCD2Path))
 	env.app.VerifyPendingUpgradesOnEmbyArrival(ctx, v2)
 	cleanupPtr, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
 	if err != nil {
@@ -552,13 +638,14 @@ func TestUpgradeProtectionMergedEmbyVersion(t *testing.T) {
 	ctx := context.Background()
 	movie := seedUpgradeMovie(t, env.app, "SSIS-040")
 	seedUpgradeEmbyItem(t, env.app, movie, "emby-merged-040", 2,
-		"/mnt/nas/SSIS-040/v1_base/a.strm", "/mnt/nas/SSIS-040/v2_zh_sub/a.strm")
+		"/mnt/nas/SSIS-040/v1_base/a.strm", "/mnt/nas/SSIS-040/v2_zh_sub_tok040/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs: []string{"emby-merged-040"}, NewEmbyIDs: []string{"emby-merged-040"},
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-040/v1_base/a.strm"},
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-040/v2_zh_sub/a.strm"},
-		NewCD2Path:   "/AV/2026/SSIS-040/v2_zh_sub",
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-040/v2_zh_sub_tok040/a.strm"},
+		NewCD2Path:   "/AV/2026/SSIS-040/v2_zh_sub_tok040",
+		NewPathToken: "tok040",
 		Mode:         "confirm", Status: domain.UpgradePendingConfirm,
 	})
 	result, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
@@ -614,13 +701,14 @@ func TestUpgradeProtectionRefusesUnsafeCD2Path(t *testing.T) {
 		t.Fatal(err)
 	}
 	movie := seedUpgradeMovie(t, env.app, "SSIS-050")
-	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-050", 2, "/mnt/nas/SSIS-050/v2_zh_sub/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-050", 2, "/mnt/nas/SSIS-050/v2_zh_sub_tok050/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs: []string{"emby-old-050"}, NewEmbyIDs: []string{"emby-new-050"},
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-050/v1_base/a.strm"},
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-050/v2_zh_sub/a.strm"},
-		NewCD2Path:   "/AV/2026/SSIS-050/v2_zh_sub",
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-050/v2_zh_sub_tok050/a.strm"},
+		NewCD2Path:   "/AV/2026/SSIS-050/v2_zh_sub_tok050",
+		NewPathToken: "tok050",
 		// A shared parent directory from a legacy delivery: never deletable.
 		OldCD2Path: "/AV/2026/SSIS-050", Mode: "confirm", Status: domain.UpgradePendingConfirm,
 	})
@@ -795,14 +883,15 @@ func TestUpgradeCleanupRetryPreservesAllDeletedLayers(t *testing.T) {
 	ctx := context.Background()
 	movie := seedUpgradeMovie(t, env.app, "SSIS-081")
 	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-081", 2,
-		"/mnt/nas/SSIS-081/v2_zh_sub/a.strm")
+		"/mnt/nas/SSIS-081/v2_zh_sub_tok081/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs: []string{"emby-old-081"}, NewEmbyIDs: []string{"emby-new-081"},
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-081/v1_base/a.strm"},
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-081/v2_zh_sub/a.strm"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-081/v2_zh_sub_tok081/a.strm"},
 		OldCD2Path:   "/AV/2026/SSIS-081/v1_base",
-		NewCD2Path:   "/AV/2026/SSIS-081/v2_zh_sub",
+		NewCD2Path:   "/AV/2026/SSIS-081/v2_zh_sub_tok081",
+		NewPathToken: "tok081",
 		OldQBHash:    "0123456789abcdef",
 		Mode:         "confirm", Status: domain.UpgradePartialFailed,
 		CleanupReport: map[string]any{
@@ -845,8 +934,8 @@ func TestUpgradeCustomSavePathUnderRootCleans(t *testing.T) {
 	if cleanup.OldCD2Path != customBase+"/v1_base" {
 		t.Fatalf("custom old CD2 path = %q", cleanup.OldCD2Path)
 	}
-	if cleanup.NewCD2Path != customBase+"/v2_zh_sub" {
-		t.Fatalf("custom new CD2 path = %q", cleanup.NewCD2Path)
+	if cleanup.NewCD2Path != customBase+"/v2_zh_sub_"+cleanup.NewPathToken {
+		t.Fatalf("custom new CD2 path = %q token=%q", cleanup.NewCD2Path, cleanup.NewPathToken)
 	}
 
 	result, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
@@ -1007,7 +1096,7 @@ func TestUpgradeVerificationRequiresDeliveryPathEvidence(t *testing.T) {
 	resource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
 	job, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
 		MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetCloudDrive2,
-		SavePath: "/AV/2026/SSIS-086/v2_zh_sub", DeliveryKey: delivery.DeliveryKey(delivery.TargetCloudDrive2, *resource),
+		SavePath: "/AV/2026/SSIS-086/v2_zh_sub_tok086", DeliveryKey: delivery.DeliveryKey(delivery.TargetCloudDrive2, *resource),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1018,6 +1107,7 @@ func TestUpgradeVerificationRequiresDeliveryPathEvidence(t *testing.T) {
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs: []string{"emby-old-086"}, NewDeliveryJobID: job.ID,
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-086/v1_base/a.strm"},
+		NewPathToken: "tok086",
 		Mode:         "confirm", Status: domain.UpgradeWaitingEmby,
 	})
 
@@ -1045,9 +1135,10 @@ func TestUpgradeVerificationRequiresDeliveryPathEvidence(t *testing.T) {
 			stillPending.Status, stillPending.VerifiedAt, stillPending.NewEmbyIDs)
 	}
 
-	// Only an item delivered into this upgrade's target folder counts.
+	// Only an item delivered into this upgrade's identity-bearing target folder
+	// counts.
 	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-086", 2,
-		"/mnt/nas/SSIS-086/v2_zh_sub/a.strm")
+		"/mnt/nas/SSIS-086/v2_zh_sub_tok086/a.strm")
 	env.app.verifyUpgradeCleanup(ctx, *stillPending)
 	verified, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
 	if err != nil {
@@ -1062,7 +1153,7 @@ func TestUpgradeVerificationRequiresDeliveryPathEvidence(t *testing.T) {
 	if len(verified.NewEmbyIDs) != 1 || verified.NewEmbyIDs[0] != "emby-new-086" {
 		t.Fatalf("verified Emby ids = %v, want only the delivered item", verified.NewEmbyIDs)
 	}
-	if len(verified.NewEmbyPaths) != 1 || verified.NewEmbyPaths[0] != "/mnt/nas/SSIS-086/v2_zh_sub/a.strm" {
+	if len(verified.NewEmbyPaths) != 1 || verified.NewEmbyPaths[0] != "/mnt/nas/SSIS-086/v2_zh_sub_tok086/a.strm" {
 		t.Fatalf("verified Emby paths = %v", verified.NewEmbyPaths)
 	}
 }
@@ -1075,7 +1166,7 @@ func TestUpgradeVerificationIgnoresOtherVersionsWithoutDeliveryEvidence(t *testi
 	resource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
 	job, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
 		MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetCloudDrive2,
-		SavePath: "/AV/2026/SSIS-090/v2_zh_sub", DeliveryKey: delivery.DeliveryKey(delivery.TargetCloudDrive2, *resource),
+		SavePath: "/AV/2026/SSIS-090/v2_zh_sub_tok090", DeliveryKey: delivery.DeliveryKey(delivery.TargetCloudDrive2, *resource),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1091,6 +1182,7 @@ func TestUpgradeVerificationIgnoresOtherVersionsWithoutDeliveryEvidence(t *testi
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs: []string{"emby-old-090"}, NewDeliveryJobID: job.ID,
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-090/v1_base/a.strm"},
+		NewPathToken: "tok090",
 		Mode:         "confirm", Status: domain.UpgradeWaitingEmby,
 	})
 
@@ -1113,12 +1205,13 @@ func TestUpgradeVerificationAcceptsMergedSameIdMediaSource(t *testing.T) {
 	// Emby merged both versions under the old item id: the same item exposes the
 	// old and the new media source.
 	seedUpgradeEmbyItem(t, env.app, movie, "emby-merged-097", 2,
-		"/mnt/nas/SSIS-097/v1_base/a.strm", "/mnt/nas/SSIS-097/v2_zh_sub/a.strm")
+		"/mnt/nas/SSIS-097/v1_base/a.strm", "/mnt/nas/SSIS-097/v2_zh_sub_tok097/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs:   []string{"emby-merged-097"},
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-097/v1_base/a.strm"},
-		NewCD2Path:   "/AV/2026/SSIS-097/v2_zh_sub",
+		NewCD2Path:   "/AV/2026/SSIS-097/v2_zh_sub_tok097",
+		NewPathToken: "tok097",
 		Mode:         "confirm", Status: domain.UpgradeWaitingEmby,
 	})
 
@@ -1133,7 +1226,7 @@ func TestUpgradeVerificationAcceptsMergedSameIdMediaSource(t *testing.T) {
 	if len(verified.NewEmbyIDs) != 1 || verified.NewEmbyIDs[0] != "emby-merged-097" {
 		t.Fatalf("merged ids = %v", verified.NewEmbyIDs)
 	}
-	if len(verified.NewEmbyPaths) != 1 || verified.NewEmbyPaths[0] != "/mnt/nas/SSIS-097/v2_zh_sub/a.strm" {
+	if len(verified.NewEmbyPaths) != 1 || verified.NewEmbyPaths[0] != "/mnt/nas/SSIS-097/v2_zh_sub_tok097/a.strm" {
 		t.Fatalf("merged paths = %v", verified.NewEmbyPaths)
 	}
 }
@@ -1146,15 +1239,16 @@ func TestUpgradeExecuteSkipsOldCD2FolderHoldingMergedFiles(t *testing.T) {
 	// removing the old folder would also remove the merged new media source.
 	seedUpgradeEmbyItem(t, env.app, movie, "emby-merged-098", 2,
 		"/mnt/nas/SSIS-098/v1_base/a.strm",
-		"/mnt/nas/SSIS-098/v1_base/v2_zh_sub/a.strm")
+		"/mnt/nas/SSIS-098/v1_base/v2_zh_sub_tok098/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs:   []string{"emby-merged-098"},
 		NewEmbyIDs:   []string{"emby-merged-098"},
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-098/v1_base/a.strm"},
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-098/v1_base/v2_zh_sub/a.strm"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-098/v1_base/v2_zh_sub_tok098/a.strm"},
 		OldCD2Path:   "/AV/2026/SSIS-098/v1_base",
-		NewCD2Path:   "/AV/2026/SSIS-098/v1_base/v2_zh_sub",
+		NewCD2Path:   "/AV/2026/SSIS-098/v1_base/v2_zh_sub_tok098",
+		NewPathToken: "tok098",
 		Mode:         "confirm", Status: domain.UpgradePendingConfirm,
 	})
 
@@ -1222,7 +1316,7 @@ func TestUpgradeExecuteProtectsLateMergedOldItem(t *testing.T) {
 	}
 	old.MediaSources = []domain.EmbyMediaSource{
 		{Path: "/mnt/nas/SSIS-092/v1_base/a.strm"},
-		{Path: "/mnt/nas/SSIS-092/v2_zh_sub/a.strm"},
+		{Path: upgradeEmbyPath(cleanup.NewCD2Path)},
 	}
 	old.VersionTier = 2
 	if err := env.app.Store.UpsertEmbyItem(ctx, old); err != nil {
@@ -1232,7 +1326,7 @@ func TestUpgradeExecuteProtectsLateMergedOldItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.emby.setLiveItem("emby-v1-SSIS-092",
-		"/mnt/nas/SSIS-092/v1_base/a.strm", "/mnt/nas/SSIS-092/v2_zh_sub/a.strm")
+		"/mnt/nas/SSIS-092/v1_base/a.strm", upgradeEmbyPath(cleanup.NewCD2Path))
 	env.emby.removeLiveItem("emby-v2-SSIS-092")
 
 	result, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
@@ -1258,14 +1352,15 @@ func TestRecoverUpgradeCleanupsResetsInterruptedCleaning(t *testing.T) {
 	ctx := context.Background()
 	movie := seedUpgradeMovie(t, env.app, "SSIS-093")
 	seedUpgradeEmbyItem(t, env.app, movie, "emby-old-093", 1, "/mnt/nas/SSIS-093/v1_base/a.strm")
-	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-093", 2, "/mnt/nas/SSIS-093/v2_zh_sub/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-093", 2, "/mnt/nas/SSIS-093/v2_zh_sub_tok093/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs: []string{"emby-old-093"}, NewEmbyIDs: []string{"emby-new-093"},
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-093/v1_base/a.strm"},
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-093/v2_zh_sub/a.strm"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-093/v2_zh_sub_tok093/a.strm"},
 		OldCD2Path:   "/AV/2026/SSIS-093/v1_base",
-		NewCD2Path:   "/AV/2026/SSIS-093/v2_zh_sub",
+		NewCD2Path:   "/AV/2026/SSIS-093/v2_zh_sub_tok093",
+		NewPathToken: "tok093",
 		Mode:         "confirm", Status: domain.UpgradeCleaning,
 		CleanupReport: map[string]any{"cd2": "deleted"},
 	})
@@ -1464,15 +1559,16 @@ func TestUpgradeExecuteRefusesStaleDbWhenLiveEmbyLostNewVersion(t *testing.T) {
 	ctx := context.Background()
 	movie := seedUpgradeMovie(t, env.app, "SSIS-100")
 	seedUpgradeEmbyItem(t, env.app, movie, "emby-old-100", 1, "/mnt/nas/SSIS-100/v1_base/a.strm")
-	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-100", 2, "/mnt/nas/SSIS-100/v2_zh_sub/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-100", 2, "/mnt/nas/SSIS-100/v2_zh_sub_tok100/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs:   []string{"emby-old-100"},
 		NewEmbyIDs:   []string{"emby-new-100"},
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-100/v1_base/a.strm"},
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-100/v2_zh_sub/a.strm"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-100/v2_zh_sub_tok100/a.strm"},
 		OldCD2Path:   "/AV/2026/SSIS-100/v1_base",
-		NewCD2Path:   "/AV/2026/SSIS-100/v2_zh_sub",
+		NewCD2Path:   "/AV/2026/SSIS-100/v2_zh_sub_tok100",
+		NewPathToken: "tok100",
 		Mode:         "confirm", Status: domain.UpgradePendingConfirm,
 	})
 	// Only the live inventory loses the item; the PostgreSQL row stays active.
@@ -1742,15 +1838,16 @@ func TestRecoverUpgradeCleanupsDefersUnconfirmedDeletion(t *testing.T) {
 	ctx := context.Background()
 	movie := seedUpgradeMovie(t, env.app, "SSIS-113")
 	seedUpgradeEmbyItem(t, env.app, movie, "emby-old-113", 1, "/mnt/nas/SSIS-113/v1_base/a.strm")
-	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-113", 2, "/mnt/nas/SSIS-113/v2_zh_sub/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-113", 2, "/mnt/nas/SSIS-113/v2_zh_sub_tok113/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs:   []string{"emby-old-113"},
 		NewEmbyIDs:   []string{"emby-new-113"},
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-113/v1_base/a.strm"},
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-113/v2_zh_sub/a.strm"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-113/v2_zh_sub_tok113/a.strm"},
 		OldCD2Path:   "/AV/2026/SSIS-113/v1_base",
-		NewCD2Path:   "/AV/2026/SSIS-113/v2_zh_sub",
+		NewCD2Path:   "/AV/2026/SSIS-113/v2_zh_sub_tok113",
+		NewPathToken: "tok113",
 		Mode:         "confirm", Status: domain.UpgradeCleaning,
 		CleanupReport: map[string]any{"cd2": "deleted", "emby": "deleting"},
 	})
@@ -1803,20 +1900,21 @@ func TestUpgradeExecuteProtectsItemMergedAfterSnapshot(t *testing.T) {
 	ctx := context.Background()
 	movie := seedUpgradeMovie(t, env.app, "SSIS-112")
 	seedUpgradeEmbyItem(t, env.app, movie, "emby-old-112", 1, "/mnt/nas/SSIS-112/v1_base/a.strm")
-	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-112", 2, "/mnt/nas/SSIS-112/v2_zh_sub/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-112", 2, "/mnt/nas/SSIS-112/v2_zh_sub_tok112/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs:   []string{"emby-old-112"},
 		NewEmbyIDs:   []string{"emby-new-112"},
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-112/v1_base/a.strm"},
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-112/v2_zh_sub/a.strm"},
-		NewCD2Path:   "/AV/2026/SSIS-112/v2_zh_sub",
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-112/v2_zh_sub_tok112/a.strm"},
+		NewCD2Path:   "/AV/2026/SSIS-112/v2_zh_sub_tok112",
+		NewPathToken: "tok112",
 		Mode:         "confirm", Status: domain.UpgradePartialFailed,
 		CleanupReport: map[string]any{"emby": "unconfirmed"},
 	})
 	// Live Emby merged the new source into the old item and released the new id.
 	env.emby.setLiveItem("emby-old-112",
-		"/mnt/nas/SSIS-112/v1_base/a.strm", "/mnt/nas/SSIS-112/v2_zh_sub/a.strm")
+		"/mnt/nas/SSIS-112/v1_base/a.strm", "/mnt/nas/SSIS-112/v2_zh_sub_tok112/a.strm")
 	env.emby.removeLiveItem("emby-new-112")
 
 	result, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
@@ -1845,14 +1943,15 @@ func TestUpgradeExecuteDoesNotDeleteUnknownEmbyTarget(t *testing.T) {
 	ctx := context.Background()
 	movie := seedUpgradeMovie(t, env.app, "SSIS-108")
 	seedUpgradeEmbyItem(t, env.app, movie, "emby-old-108", 1, "/mnt/nas/SSIS-108/v1_base/a.strm")
-	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-108", 2, "/mnt/nas/SSIS-108/v2_zh_sub/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-108", 2, "/mnt/nas/SSIS-108/v2_zh_sub_tok108/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs:   []string{"emby-old-108"},
 		NewEmbyIDs:   []string{"emby-new-108"},
 		OldEmbyPaths: []string{"/mnt/nas/SSIS-108/v1_base/a.strm"},
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-108/v2_zh_sub/a.strm"},
-		NewCD2Path:   "/AV/2026/SSIS-108/v2_zh_sub",
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-108/v2_zh_sub_tok108/a.strm"},
+		NewCD2Path:   "/AV/2026/SSIS-108/v2_zh_sub_tok108",
+		NewPathToken: "tok108",
 		Mode:         "confirm", Status: domain.UpgradePendingConfirm,
 	})
 	// The id still exists live, but its files no longer match the old snapshot.
@@ -1868,7 +1967,7 @@ func TestUpgradeExecuteDoesNotDeleteUnknownEmbyTarget(t *testing.T) {
 	if calls := env.emby.deleteCalls(); len(calls) != 0 {
 		t.Fatalf("unverifiable old item was deleted: %v", calls)
 	}
-	if got := result.CleanupReport["emby"]; got != "unconfirmed" {
+	if got := result.CleanupReport["emby"]; got != "deferred_no_evidence" {
 		t.Fatalf("emby report = %v", got)
 	}
 }
@@ -1883,7 +1982,7 @@ func TestUpgradeExecuteSkipsQBSameHash(t *testing.T) {
 	resource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
 	job, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
 		MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetQBittorrent,
-		SavePath: "/downloads/2026/SSIS-109/v2_zh_sub", ExternalID: "abcdef109",
+		SavePath: "/downloads/2026/SSIS-109/v2_zh_sub_tok109", ExternalID: "abcdef109",
 		DeliveryKey: "upgrade-qb-same-hash-109",
 	})
 	if err != nil {
@@ -1893,11 +1992,12 @@ func TestUpgradeExecuteSkipsQBSameHash(t *testing.T) {
 	if err := env.app.Store.TransitionDeliveryJob(ctx, job.ID, domain.DeliveryPending, "abcdef109"); err != nil {
 		t.Fatal(err)
 	}
-	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-109", 2, "/mnt/nas/SSIS-109/v2_zh_sub/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-109", 2, "/mnt/nas/SSIS-109/v2_zh_sub_tok109/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		NewEmbyIDs: []string{"emby-new-109"}, NewDeliveryJobID: job.ID,
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-109/v2_zh_sub/a.strm"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-109/v2_zh_sub_tok109/a.strm"},
+		NewPathToken: "tok109",
 		OldQBHash:    "ABCDEF109",
 		Mode:         "confirm", Status: domain.UpgradePendingConfirm,
 	})
@@ -1922,7 +2022,7 @@ func TestUpgradeExecuteSkipsQBSharedPath(t *testing.T) {
 	resource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
 	oldJob, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
 		MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetQBittorrent,
-		SavePath: "/downloads/2026/SSIS-110/v2_zh_sub/old", ExternalID: "oldhash110",
+		SavePath: "/downloads/2026/SSIS-110/v2_zh_sub_tok110/old", ExternalID: "oldhash110",
 		DeliveryKey: "upgrade-qb-old-110",
 	})
 	if err != nil {
@@ -1930,18 +2030,19 @@ func TestUpgradeExecuteSkipsQBSharedPath(t *testing.T) {
 	}
 	newJob, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
 		MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetQBittorrent,
-		SavePath: "/downloads/2026/SSIS-110/v2_zh_sub", ExternalID: "newhash110",
+		SavePath: "/downloads/2026/SSIS-110/v2_zh_sub_tok110", ExternalID: "newhash110",
 		DeliveryKey: "upgrade-qb-new-110",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-110", 2, "/mnt/nas/SSIS-110/v2_zh_sub/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-110", 2, "/mnt/nas/SSIS-110/v2_zh_sub_tok110/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldDeliveryJobID: oldJob.ID, NewDeliveryJobID: newJob.ID,
 		NewEmbyIDs:   []string{"emby-new-110"},
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-110/v2_zh_sub/a.strm"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-110/v2_zh_sub_tok110/a.strm"},
+		NewPathToken: "tok110",
 		OldQBHash:    "oldhash110",
 		Mode:         "confirm", Status: domain.UpgradePendingConfirm,
 	})
@@ -1972,12 +2073,13 @@ func TestUpgradeExecuteDefersQBWithUnknownPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-111", 2, "/mnt/nas/SSIS-111/v2_zh_sub/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-111", 2, "/mnt/nas/SSIS-111/v2_zh_sub_tok111/a.strm")
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		NewEmbyIDs: []string{"emby-new-111"}, NewDeliveryJobID: job.ID,
-		NewEmbyPaths: []string{"/mnt/nas/SSIS-111/v2_zh_sub/a.strm"},
-		NewCD2Path:   "/AV/2026/SSIS-111/v2_zh_sub",
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-111/v2_zh_sub_tok111/a.strm"},
+		NewCD2Path:   "/AV/2026/SSIS-111/v2_zh_sub_tok111",
+		NewPathToken: "tok111",
 		OldQBHash:    "oldhash111",
 		Mode:         "confirm", Status: domain.UpgradePendingConfirm,
 	})
@@ -1988,8 +2090,449 @@ func TestUpgradeExecuteDefersQBWithUnknownPath(t *testing.T) {
 	if result.Status != domain.UpgradePartialFailed {
 		t.Fatalf("cleanup status = %q report=%v", result.Status, result.CleanupReport)
 	}
-	if got := result.CleanupReport["qb"]; got != "unconfirmed" {
+	if got := result.CleanupReport["qb"]; got != "deferred_no_evidence" {
 		t.Fatalf("qb report = %v", got)
+	}
+}
+
+// TestUpgradeExecuteDoesNotResendAmbiguousCD2Delete covers a CloudDrive2 delete
+// whose request took effect but whose response timed out. Neither a direct
+// retry from the persisted marker nor a retry after recovery may send it again.
+func TestUpgradeExecuteDoesNotResendAmbiguousCD2Delete(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	movie := seedUpgradeMovie(t, env.app, "SSIS-120")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-120", 2, "/mnt/nas/SSIS-120/v2_zh_sub_tok120/a.strm")
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		NewEmbyIDs:   []string{"emby-new-120"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-120/v2_zh_sub_tok120/a.strm"},
+		OldCD2Path:   "/AV/2026/SSIS-120/v1_base",
+		NewCD2Path:   "/AV/2026/SSIS-120/v2_zh_sub_tok120",
+		NewPathToken: "tok120",
+		Mode:         "confirm", Status: domain.UpgradePendingConfirm,
+	})
+	env.cd2.setDeleteTookEffectWithTimeout(true)
+
+	first, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Status != domain.UpgradePartialFailed {
+		t.Fatalf("first status = %q report=%v", first.Status, first.CleanupReport)
+	}
+	if got := first.CleanupReport["cd2"]; got != "unconfirmed" {
+		t.Fatalf("ambiguous CD2 delete reported as %v", got)
+	}
+	if deleted := env.cd2.deletedPaths(); len(deleted) != 1 {
+		t.Fatalf("CD2 deletes = %v, want the one effective request", deleted)
+	}
+
+	// A direct retry from the persisted "attempted but unknown" marker must not
+	// resend the delete.
+	second, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Status != domain.UpgradePartialFailed {
+		t.Fatalf("direct retry status = %q report=%v", second.Status, second.CleanupReport)
+	}
+	if deleted := env.cd2.deletedPaths(); len(deleted) != 1 {
+		t.Fatalf("direct retry re-sent the CD2 delete: %v", deleted)
+	}
+
+	// Simulate an interruption after the attempt and run recovery, then retry.
+	second.Status = domain.UpgradeCleaning
+	if err := env.app.Store.UpdateUpgradeCleanup(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.RecoverUpgradeCleanups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := recovered.CleanupReport["result"]; got != "recovered_unconfirmed" {
+		t.Fatalf("recovery result = %v report=%v", got, recovered.CleanupReport)
+	}
+	third, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Status != domain.UpgradePartialFailed {
+		t.Fatalf("post-recovery retry status = %q report=%v", third.Status, third.CleanupReport)
+	}
+	if deleted := env.cd2.deletedPaths(); len(deleted) != 1 {
+		t.Fatalf("post-recovery retry re-sent the CD2 delete: %v", deleted)
+	}
+
+	// A bare "deleting" marker left by a crash is equally non-resendable, even
+	// when Execute is called directly without running recovery first.
+	third.Status = domain.UpgradeCleaning
+	third.CleanupReport["cd2"] = "deleting"
+	if err := env.app.Store.UpdateUpgradeCleanup(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	fourth, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fourth.CleanupReport["cd2"]; got != "unconfirmed" {
+		t.Fatalf("deleting marker became %v", got)
+	}
+	if deleted := env.cd2.deletedPaths(); len(deleted) != 1 {
+		t.Fatalf("deleting marker was resent: %v", deleted)
+	}
+}
+
+// TestUpgradeExecuteDoesNotResendAmbiguousQBDelete mirrors the CloudDrive2
+// timeout case for the qB torrent layer.
+func TestUpgradeExecuteDoesNotResendAmbiguousQBDelete(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	qb := env.configureQB(t, true)
+	code := "SSIS-121"
+	movie := seedUpgradeMovie(t, env.app, code)
+	resource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
+	oldJob, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
+		MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetQBittorrent,
+		SavePath: "/downloads/2026/SSIS-121/v1_base", ExternalID: "oldhash121",
+		DeliveryKey: "upgrade-qb-old-121",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Store.TransitionDeliveryJob(ctx, oldJob.ID, domain.DeliveryPending, "oldhash121"); err != nil {
+		t.Fatal(err)
+	}
+	newJob, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
+		MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetQBittorrent,
+		SavePath: "/downloads/2026/SSIS-121/v2_zh_sub_tok121", ExternalID: "newhash121",
+		DeliveryKey: "upgrade-qb-new-121",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Store.TransitionDeliveryJob(ctx, newJob.ID, domain.DeliveryPending, "newhash121"); err != nil {
+		t.Fatal(err)
+	}
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-121", 2, "/mnt/nas/SSIS-121/v2_zh_sub_tok121/a.strm")
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldDeliveryJobID: oldJob.ID, NewDeliveryJobID: newJob.ID,
+		NewEmbyIDs:   []string{"emby-new-121"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-121/v2_zh_sub_tok121/a.strm"},
+		NewCD2Path:   "/AV/2026/SSIS-121/v2_zh_sub_tok121",
+		NewPathToken: "tok121",
+		OldQBHash:    "oldhash121",
+		Mode:         "confirm", Status: domain.UpgradePendingConfirm,
+	})
+
+	first, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Status != domain.UpgradePartialFailed {
+		t.Fatalf("first status = %q report=%v", first.Status, first.CleanupReport)
+	}
+	if got := first.CleanupReport["qb"]; got != "unconfirmed" {
+		t.Fatalf("ambiguous qB delete reported as %v", got)
+	}
+	if hashes := qb.deleteHashes(); len(hashes) != 1 || hashes[0] != "oldhash121" {
+		t.Fatalf("qB deletes = %v", hashes)
+	}
+
+	if _, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID); err != nil {
+		t.Fatal(err)
+	}
+	if hashes := qb.deleteHashes(); len(hashes) != 1 {
+		t.Fatalf("direct retry re-sent the qB delete: %v", hashes)
+	}
+
+	stored, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.Status = domain.UpgradeCleaning
+	if err := env.app.Store.UpdateUpgradeCleanup(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.RecoverUpgradeCleanups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID); err != nil {
+		t.Fatal(err)
+	}
+	if hashes := qb.deleteHashes(); len(hashes) != 1 {
+		t.Fatalf("post-recovery retry re-sent the qB delete: %v", hashes)
+	}
+}
+
+// TestUpgradeExecuteStopsBetweenOldEmbyDeletes removes the live new version
+// after the first old Emby item is deleted. The second delete must be halted.
+func TestUpgradeExecuteStopsBetweenOldEmbyDeletes(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	movie := seedUpgradeMovie(t, env.app, "SSIS-122")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-old-a-122", 1, "/mnt/nas/SSIS-122/v1_base/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-old-b-122", 1, "/mnt/nas/SSIS-122/v1_base/b.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-122", 2, "/mnt/nas/SSIS-122/v2_zh_sub_tok122/a.strm")
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldEmbyIDs:   []string{"emby-old-a-122", "emby-old-b-122"},
+		NewEmbyIDs:   []string{"emby-new-122"},
+		OldEmbyPaths: []string{"/mnt/nas/SSIS-122/v1_base/a.strm", "/mnt/nas/SSIS-122/v1_base/b.strm"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-122/v2_zh_sub_tok122/a.strm"},
+		NewCD2Path:   "/AV/2026/SSIS-122/v2_zh_sub_tok122",
+		NewPathToken: "tok122",
+		Mode:         "confirm", Status: domain.UpgradePendingConfirm,
+	})
+	env.emby.setOnDelete(func() { env.emby.removeLiveItem("emby-new-122") })
+
+	result, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.UpgradePartialFailed {
+		t.Fatalf("status = %q report=%v", result.Status, result.CleanupReport)
+	}
+	if got := result.CleanupReport["halted_layer"]; got != "Emby" {
+		t.Fatalf("halted layer = %v", got)
+	}
+	if calls := env.emby.deleteCalls(); len(calls) != 1 || calls[0] != "emby-old-a-122" {
+		t.Fatalf("Emby deletes = %v, want only the first old item", calls)
+	}
+}
+
+// TestUpgradeVerificationIgnoresSameTierResidue proves a leftover item at the
+// bare v2_zh_sub folder is not accepted when the delivery landed in a folder
+// carrying this upgrade's token.
+func TestUpgradeVerificationIgnoresSameTierResidue(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	code := "SSIS-123"
+	movie := seedUpgradeMovie(t, env.app, code)
+	resource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
+	job, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
+		MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetCloudDrive2,
+		SavePath: "/AV/2026/SSIS-123/v2_zh_sub_tok123", DeliveryKey: delivery.DeliveryKey(delivery.TargetCloudDrive2, *resource),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Store.TransitionDeliveryJob(ctx, job.ID, domain.DeliverySubmitted, "infohash-123"); err != nil {
+		t.Fatal(err)
+	}
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-residue-123", 2, "/mnt/nas/SSIS-123/v2_zh_sub/a.strm")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-delivered-123", 2, "/mnt/nas/SSIS-123/v2_zh_sub_tok123/a.strm")
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldEmbyIDs: []string{"emby-old-123"}, NewDeliveryJobID: job.ID,
+		OldEmbyPaths: []string{"/mnt/nas/SSIS-123/v1_base/a.strm"},
+		NewPathToken: "tok123",
+		Mode:         "confirm", Status: domain.UpgradeWaitingEmby,
+	})
+
+	env.app.verifyUpgradeCleanup(ctx, *cleanup)
+	verified, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.Status != domain.UpgradePendingConfirm || verified.VerifiedAt == nil {
+		t.Fatalf("delivered suffixed path did not verify: %#v", verified)
+	}
+	if len(verified.NewEmbyIDs) != 1 || verified.NewEmbyIDs[0] != "emby-delivered-123" {
+		t.Fatalf("verified ids = %v, want only the delivered item", verified.NewEmbyIDs)
+	}
+	if len(verified.NewEmbyPaths) != 1 || verified.NewEmbyPaths[0] != "/mnt/nas/SSIS-123/v2_zh_sub_tok123/a.strm" {
+		t.Fatalf("verified paths = %v", verified.NewEmbyPaths)
+	}
+}
+
+// TestUpgradeVerificationIgnoresGenericPathInDeliverySet puts one
+// identity-bearing path and one generic path in the same cleanup. An item under
+// the generic path's prefix must not be accepted.
+func TestUpgradeVerificationIgnoresGenericPathInDeliverySet(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	code := "SSIS-124"
+	movie := seedUpgradeMovie(t, env.app, code)
+	resource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
+	job, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
+		MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetCloudDrive2,
+		SavePath: "/mnt/nas/SSIS-124/legacy", DeliveryKey: delivery.DeliveryKey(delivery.TargetCloudDrive2, *resource),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Store.TransitionDeliveryJob(ctx, job.ID, domain.DeliverySubmitted, "infohash-124"); err != nil {
+		t.Fatal(err)
+	}
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-generic-124", 2, "/mnt/nas/SSIS-124/legacy/v2_zh_sub/a.strm")
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldEmbyIDs: []string{"emby-old-124"}, NewDeliveryJobID: job.ID,
+		OldEmbyPaths: []string{"/mnt/nas/SSIS-124/v1_base/a.strm"},
+		NewCD2Path:   "/AV/2026/SSIS-124/v2_zh_sub_tok124",
+		NewPathToken: "tok124",
+		Mode:         "confirm", Status: domain.UpgradeWaitingEmby,
+	})
+
+	env.app.verifyUpgradeCleanup(ctx, *cleanup)
+	reloaded, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Status != domain.UpgradeWaitingEmby || reloaded.VerifiedAt != nil {
+		t.Fatalf("generic path in the delivery set verified an item: #%v", reloaded)
+	}
+}
+
+// TestUpgradeVerificationAcceptsLegacySuffixedDeliveryPath keeps pre-token rows
+// operable when their recorded delivery folder already carries a suffix.
+func TestUpgradeVerificationAcceptsLegacySuffixedDeliveryPath(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	code := "SSIS-125"
+	movie := seedUpgradeMovie(t, env.app, code)
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-125", 2, "/mnt/nas/SSIS-125/v2_zh_sub_legacy1/a.strm")
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldEmbyIDs:   []string{"emby-old-125"},
+		OldEmbyPaths: []string{"/mnt/nas/SSIS-125/v1_base/a.strm"},
+		NewCD2Path:   "/AV/2026/SSIS-125/v2_zh_sub_legacy1",
+		Mode:         "confirm", Status: domain.UpgradeWaitingEmby,
+	})
+
+	env.app.verifyUpgradeCleanup(ctx, *cleanup)
+	verified, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.Status != domain.UpgradePendingConfirm || verified.VerifiedAt == nil {
+		t.Fatalf("legacy suffixed path did not verify: status=%q verified=%v",
+			verified.Status, verified.VerifiedAt)
+	}
+}
+
+// TestUpgradeStartQBRecordsDeliveryPathToken proves the real qB upgrade
+// delivery writes the token into its save path and persists it on the cleanup.
+func TestUpgradeStartQBRecordsDeliveryPathToken(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	qb := env.configureQB(t, false)
+	code := "SSIS-126"
+	movie := seedUpgradeMovie(t, env.app, code)
+	oldResource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
+	newResource := seedUpgradeResource(t, env.app, movie, code+" 中文字幕 1080p", "103")
+	sub := createUpgradeSubscription(t, env.app, code, func(sub *subscription.Subscription) {
+		sub.DeliveryTarget = subscription.DeliveryQB
+		sub.SavePath = "/downloads/2026/" + code
+	})
+	oldJob, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
+		MovieID: movie.ID, ResourceID: oldResource.ID, TargetID: delivery.TargetQBittorrent,
+		SavePath: "/downloads/2026/SSIS-126/v1_base", ExternalID: "oldhash126",
+		DeliveryKey: "upgrade-qb-old-126",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Store.TransitionDeliveryJob(ctx, oldJob.ID, domain.DeliveryPending, "oldhash126"); err != nil {
+		t.Fatal(err)
+	}
+	existing := &subscription.Item{
+		SubscriptionID: sub.ID, ItemKey: "movie:" + movie.ID, MovieID: movie.ID,
+		Code: movie.NormalizedCode, State: subscription.ItemCompleted,
+		CurrentTier: 1, ResourceID: oldResource.ID, DeliveryJobID: oldJob.ID,
+	}
+	if err := env.app.Store.UpsertSubscriptionItem(ctx, existing); err != nil {
+		t.Fatal(err)
+	}
+	cleanup, err := env.app.startMovieUpgrade(ctx, *sub, existing, *movie, *newResource,
+		quality.Profile{Tier: quality.TierZhSub, HasZhSub: true},
+		[]domain.EmbyItem{{EmbyID: "emby-old-126", VersionTier: 1, Path: "/mnt/nas/SSIS-126/v1_base/a.strm"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleanup.NewPathToken == "" {
+		t.Fatalf("cleanup did not persist a qB path token: %#v", cleanup)
+	}
+	newJob, err := env.app.Store.DeliveryJobByID(ctx, cleanup.NewDeliveryJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(newJob.SavePath, "/v2_zh_sub_"+cleanup.NewPathToken) {
+		t.Fatalf("qB save path = %q token=%q", newJob.SavePath, cleanup.NewPathToken)
+	}
+	if added := qb.addedPaths(); len(added) != 1 || added[0] != newJob.SavePath {
+		t.Fatalf("qB adds = %v, want %q", added, newJob.SavePath)
+	}
+}
+
+// TestUpgradeStartWithReusedDeliveryJobWaitsWithoutIdentity reuses a qB
+// delivery job whose save path cannot carry this upgrade's token. The cleanup
+// must record no identity and verification must wait instead of accepting that
+// path as the new version.
+func TestUpgradeStartWithReusedDeliveryJobWaitsWithoutIdentity(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	env.configureQB(t, false)
+	code := "SSIS-127"
+	movie := seedUpgradeMovie(t, env.app, code)
+	oldResource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
+	newResource := seedUpgradeResource(t, env.app, movie, code+" 中文字幕 1080p", "103")
+	sub := createUpgradeSubscription(t, env.app, code, func(sub *subscription.Subscription) {
+		sub.DeliveryTarget = subscription.DeliveryQB
+		sub.SavePath = "/downloads/2026/" + code
+	})
+	// Pre-deliver the new resource: ApplyTo reuses this submitted job and
+	// ignores the unique suffix entirely.
+	reused, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
+		MovieID: movie.ID, ResourceID: newResource.ID, TargetID: delivery.TargetQBittorrent,
+		SavePath: "/downloads/2026/SSIS-127/v2_zh_sub", ExternalID: "reusedhash127",
+		DeliveryKey: delivery.DeliveryKey(delivery.TargetQBittorrent, *newResource),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Store.TransitionDeliveryJob(ctx, reused.ID, domain.DeliverySubmitted, "reusedhash127"); err != nil {
+		t.Fatal(err)
+	}
+	oldJob, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
+		MovieID: movie.ID, ResourceID: oldResource.ID, TargetID: delivery.TargetQBittorrent,
+		SavePath: "/downloads/2026/SSIS-127/v1_base", ExternalID: "oldhash127",
+		DeliveryKey: "upgrade-qb-old-127",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := &subscription.Item{
+		SubscriptionID: sub.ID, ItemKey: "movie:" + movie.ID, MovieID: movie.ID,
+		Code: movie.NormalizedCode, State: subscription.ItemCompleted,
+		CurrentTier: 1, ResourceID: oldResource.ID, DeliveryJobID: oldJob.ID,
+	}
+	if err := env.app.Store.UpsertSubscriptionItem(ctx, existing); err != nil {
+		t.Fatal(err)
+	}
+	cleanup, err := env.app.startMovieUpgrade(ctx, *sub, existing, *movie, *newResource,
+		quality.Profile{Tier: quality.TierZhSub, HasZhSub: true},
+		[]domain.EmbyItem{{EmbyID: "emby-old-127", VersionTier: 1, Path: "/mnt/nas/SSIS-127/v1_base/a.strm"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleanup.NewPathToken != "" {
+		t.Fatalf("reused delivery job produced a path identity: %q", cleanup.NewPathToken)
+	}
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-reused-127", 2, "/mnt/nas/SSIS-127/v2_zh_sub/a.strm")
+	env.app.verifyUpgradeCleanup(ctx, *cleanup)
+	pending, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending.Status != domain.UpgradeWaitingEmby || pending.VerifiedAt != nil {
+		t.Fatalf("reused job path verified without identity: status=%q verified=%v",
+			pending.Status, pending.VerifiedAt)
 	}
 }
 
