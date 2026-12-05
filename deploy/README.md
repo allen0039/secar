@@ -127,8 +127,8 @@ docker compose ps
 
 `postgres` 和 `mgbd` 都应显示 `healthy`。`mgbd` 通过
 `depends_on: postgres: condition: service_healthy` 等待数据库就绪后才启动。
-应用容器健康检查会使用 `MGB_AUTH_USER` / `MGB_AUTH_PASSWORD` 请求
-`/healthz`，因此能同时验证 HTTP 服务、数据库连接和迁移状态。
+应用容器健康检查通过仅限容器回环地址访问的 `/internal/healthz` 验证 HTTP
+服务、数据库连接和迁移状态；在设置页修改登录账号后仍可正常探活。
 
 验证入口：
 
@@ -140,8 +140,8 @@ docker inspect --format '{{.State.Health.Status}}' \
   "$(docker compose ps -q mgbd)"
 ```
 
-第一条请求应返回 `401`（JSON，不再触发浏览器登录弹窗），证明访问控制生效；
-第二条应返回 `status: ok` 及当前 `migration` 版本。脚本和健康检查仍可
+第一条请求应返回 `401`（JSON，不再触发浏览器登录弹窗），第二条应返回
+`status: ok` 及当前 `migration` 版本，第三条应显示容器当前健康状态。脚本仍可
 使用 HTTP Basic Auth，浏览器则使用登录页 Cookie 会话。管理台与代理设置页位于：
 
 ```text

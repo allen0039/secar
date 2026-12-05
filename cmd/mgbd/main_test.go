@@ -126,6 +126,47 @@ func TestAuthMiddlewareWebhookExemptionIsNarrow(t *testing.T) {
 	}
 }
 
+func TestAuthMiddlewareInternalHealthCheckIsLoopbackOnly(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	auth, err := newSessionAuth("user", "pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected := auth.wrap(next, false)
+	cases := []struct {
+		name       string
+		method     string
+		remoteAddr string
+		want       int
+	}{
+		{name: "IPv4 loopback", method: http.MethodGet, remoteAddr: "127.0.0.1:43210", want: http.StatusOK},
+		{name: "IPv6 loopback", method: http.MethodGet, remoteAddr: "[::1]:43210", want: http.StatusOK},
+		{name: "non-loopback", method: http.MethodGet, remoteAddr: "172.17.0.1:43210", want: http.StatusUnauthorized},
+		{name: "loopback write", method: http.MethodPost, remoteAddr: "127.0.0.1:43210", want: http.StatusUnauthorized},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			request := httptest.NewRequest(testCase.method, "/internal/healthz", nil)
+			request.RemoteAddr = testCase.remoteAddr
+			recorder := httptest.NewRecorder()
+			protected.ServeHTTP(recorder, request)
+			if recorder.Code != testCase.want {
+				t.Fatalf("status = %d, want %d", recorder.Code, testCase.want)
+			}
+		})
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	request.RemoteAddr = "127.0.0.1:43210"
+	recorder := httptest.NewRecorder()
+	protected.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("public health endpoint bypassed auth: %d", recorder.Code)
+	}
+}
+
 func TestSessionLoginFlow(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
