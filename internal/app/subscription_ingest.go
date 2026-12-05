@@ -393,8 +393,10 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 	}
 
 	// Legacy Emby de-duplication: a non-upgrading subscription simply skips a
-	// movie the library already holds.
-	if sub.SkipEmbyExisting && len(activeEmby) > 0 && !sub.UpgradeEnabled {
+	// movie the library already holds on its first pass. A settled item stays
+	// settled: re-evaluating an ingest must never demote a completed delivery to
+	// skipped_emby just because the movie is visible in Emby.
+	if sub.SkipEmbyExisting && len(activeEmby) > 0 && !sub.UpgradeEnabled && !settled {
 		item.CurrentTier = maxEmbyTier(activeEmby)
 		item.EmbyItemIDs = embyItemIDs(activeEmby)
 		item.Metadata["emby_count"] = len(activeEmby)
