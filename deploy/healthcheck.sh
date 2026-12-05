@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-url="${MGB_HEALTHCHECK_URL:-http://127.0.0.1:8080/healthz}"
+url="${MGB_HEALTHCHECK_URL:-http://127.0.0.1:8080/internal/healthz}"
 
 if [ -n "${MGB_AUTH_USER:-}" ] && [ -n "${MGB_AUTH_PASSWORD:-}" ]; then
     # Pass credentials through stdin so they never appear in the container's

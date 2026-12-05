@@ -75,6 +75,7 @@ func (s *Server) Router() http.Handler {
 	router.Use(middleware.Recoverer)
 	router.Use(s.accessLog)
 	router.Get("/healthz", s.health)
+	router.Get("/internal/healthz", s.health)
 	router.Route("/api", func(apiRouter chi.Router) {
 		apiRouter.Use(s.csrfProtect)
 		apiRouter.Get("/dashboard", s.dashboard)

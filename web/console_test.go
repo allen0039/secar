@@ -1101,6 +1101,89 @@ func TestConsoleJavDBAuxiliaryControls(t *testing.T) {
 	}
 }
 
+func TestConsoleHealthSeparatesLocalResourceLibraryFromEmby(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(page)
+
+	// The health tab describes SECAR's own resource library, and Emby sync is
+	// an explicitly separate, optional integration.
+	for _, want := range []string{
+		`data-rule-tab="health">资源库健康</button>`,
+		`<h2 class="section-title">SECAR 本地资源库</h2>`,
+		`统计来自 SECAR 本地资源库，由抓取任务写入本地数据库`,
+		`id="emby-integration" class="emby-integration" aria-labelledby="emby-integration-title" hidden>`,
+		`<h2 id="emby-integration-title" class="section-title">Emby 集成</h2>`,
+		`id="emby-sync" class="button subtle" type="button">同步 Emby 媒体库</button>`,
+		`MGB_EMBY_URL`,
+		`MGB_EMBY_API_KEY`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("console health panel is missing %q", want)
+		}
+	}
+
+	// Everything before the Emby section belongs to the local resource library
+	// and must never attribute its data to Emby.
+	healthStart := strings.Index(html, `id="rule-panel-health"`)
+	embyStart := strings.Index(html, `id="emby-integration"`)
+	if healthStart < 0 || embyStart <= healthStart {
+		t.Fatal("health panel does not keep a distinct Emby integration section")
+	}
+	localBlock := html[healthStart:embyStart]
+	for _, unwanted := range []string{"Emby", "媒体库健康", "本地影片</h2>", "立即同步 Emby"} {
+		if strings.Contains(localBlock, unwanted) {
+			t.Fatalf("local resource-library copy still mixes in Emby: %q", unwanted)
+		}
+	}
+	for _, unwanted := range []string{
+		`立即同步 Emby`,
+		`媒体库以实际抓取到的本地数据为准`,
+		`Emby 连接需通过环境变量配置`,
+	} {
+		if strings.Contains(html, unwanted) {
+			t.Fatal("console health panel still ships misleading Emby-bound copy")
+		}
+	}
+
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(script)
+	for _, want := range []string{
+		`function syncEmbyIntegration(configured)`,
+		`section.hidden = !state.embyConfigured;`,
+		`button.disabled = !state.embyConfigured;`,
+		`syncEmbyIntegration(Boolean(data.emby_configured));`,
+		`syncEmbyIntegration(Boolean(state.dashboard?.emby_configured));`,
+		`el("span", { text: "本地资源库影片" })`,
+		`el("small", { text: "抓取任务写入本地数据库" })`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("console health logic is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		`el("span", { text: "本地影片" })`,
+		`el("small", { text: "已抓取并入库" })`,
+	} {
+		if strings.Contains(js, unwanted) {
+			t.Fatalf("console health card still uses ambiguous local-library copy %q", unwanted)
+		}
+	}
+
+	css, err := Files.ReadFile("console/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), ".emby-integration {") {
+		t.Fatal("Emby integration section has no separating style")
+	}
+}
+
 func TestConsoleAccountSettingsKeepsCredentialsClientSide(t *testing.T) {
 	page, err := Files.ReadFile("console/index.html")
 	if err != nil {

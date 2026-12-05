@@ -66,6 +66,17 @@ func (a *App) EmbyClient() (*emby.Client, error) {
 	return client, nil
 }
 
+// EmbyConfigured reports whether Emby sync can run: the optional integration is
+// enabled and both the base URL and API key are present. The console uses this
+// to keep Emby controls separate from, and hidden unless ready, the local
+// SECAR resource-library statistics, which never depend on Emby.
+func (a *App) EmbyConfigured() bool {
+	if a == nil || !a.Config.Emby.Enabled {
+		return false
+	}
+	return strings.TrimSpace(a.Config.Emby.BaseURL) != "" && strings.TrimSpace(a.Config.Emby.APIKey) != ""
+}
+
 type EmbySyncResult struct {
 	Run            store.EmbySyncRun `json:"run"`
 	Stats          domain.EmbyStats  `json:"stats"`

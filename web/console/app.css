@@ -1548,6 +1548,13 @@ td small { display: block; color: var(--muted); font-size: .67rem; max-width: 34
 .stat-card span { color: var(--muted); font-size: .68rem; font-weight: 600; }
 .stat-card strong { font-size: 1.24rem; font-weight: 760; letter-spacing: -.02em; }
 .stat-card small { color: var(--muted); font-size: .66rem; }
+/* Emby is an optional integration, deliberately separated from the local
+   SECAR resource-library statistics above it. */
+.emby-integration {
+  margin-top: 1.5rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--line);
+}
 
 
 /* Settings — single-column card stream */

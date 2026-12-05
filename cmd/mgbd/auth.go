@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -307,6 +308,10 @@ func (a *sessionAuth) wrap(next http.Handler, webhookExempt func() bool) http.Ha
 			next.ServeHTTP(w, r)
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/internal/healthz" && isLoopbackRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		switch r.URL.Path {
 		case "/login":
 			a.handleLogin(w, r)
@@ -332,6 +337,15 @@ func (a *sessionAuth) wrap(next http.Handler, webhookExempt func() bool) http.Ha
 		}
 		a.reject(w, r)
 	})
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = strings.Trim(r.RemoteAddr, "[]")
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (a *sessionAuth) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -583,6 +597,7 @@ func isHTMLNavigation(r *http.Request) bool {
 		return false
 	}
 	if r.URL.Path == "/healthz" ||
+		r.URL.Path == "/internal/healthz" ||
 		strings.HasPrefix(r.URL.Path, "/api/") ||
 		strings.HasPrefix(r.URL.Path, "/covers/") {
 		return false

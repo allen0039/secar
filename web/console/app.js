@@ -1668,7 +1668,20 @@ function renderDashboard(data) {
   setReadiness(q("#ready-cd2"), Boolean(integrations.cd2_ready), "就绪", "待配置");
   updateOnboarding(integrations);
   syncJavDBVisibility();
+  syncEmbyIntegration(Boolean(data.emby_configured));
   renderHomeContent(data.ranking);
+}
+
+// The local resource library is SECAR's own database: it must never look like
+// an Emby media library. Emby is an optional integration, so its sync controls
+// only appear once the server reports that Emby is enabled and configured.
+function syncEmbyIntegration(configured) {
+  state.embyConfigured = Boolean(configured);
+  const section = q("#emby-integration");
+  if (!section) return;
+  section.hidden = !state.embyConfigured;
+  const button = q("#emby-sync");
+  if (button) button.disabled = !state.embyConfigured;
 }
 
 function javdbEnabled() {
@@ -2960,12 +2973,13 @@ async function loadHealth() {
       return;
     }
   }
+  syncEmbyIntegration(Boolean(state.dashboard?.emby_configured));
   clear(container);
   container.className = "stat-grid";
   container.append(el("article", { className: "stat-card" },
-    el("span", { text: "本地影片" }),
+    el("span", { text: "本地资源库影片" }),
     el("strong", { text: Number(counts.movies || 0).toLocaleString("zh-CN") }),
-    el("small", { text: "已抓取并入库" })));
+    el("small", { text: "抓取任务写入本地数据库" })));
 }
 
 function embyTierLabel(tier) {
