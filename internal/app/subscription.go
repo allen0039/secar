@@ -70,8 +70,8 @@ func (a *App) runSubscription(ctx context.Context, id string, progress func(int,
 		if resourceErr != nil {
 			return finish(resourceErr)
 		}
-		activeEmby, _ := a.activeEmbyItemsForMovie(ctx, movie.ID, emby.scope)
-		evaluation, evalErr := a.evaluateSubscriptionMovie(ctx, *item, movie, resources, activeEmby, emby, baseline, item.Notify)
+		activeEmby, activeEmbyErr := a.activeEmbyItemsForMovie(ctx, movie.ID, emby.scope)
+		evaluation, evalErr := a.evaluateSubscriptionMovie(ctx, *item, movie, resources, activeEmby, activeEmbyErr, emby, baseline, item.Notify)
 		if evalErr != nil {
 			return finish(evalErr)
 		}

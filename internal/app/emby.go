@@ -397,6 +397,11 @@ func (a *App) StartEmbySync() (*tasks.Operation, error) {
 		})
 }
 
+// errEmbyScopeChangedDuringScan aborts a library scan whose captured
+// configuration period stopped being current between pages. The page belongs to
+// the old period, so it must neither persist items nor count as a baseline.
+var errEmbyScopeChangedDuringScan = errors.New("Emby configuration changed during scan")
+
 func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 	// Capture the connection and scope once. Every page, item write and removal
 	// decision below uses this snapshot, so an edit during the run cannot make
@@ -454,6 +459,13 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 	// the library is retained, so memory stays bounded by the Emby page size
 	// instead of the library size.
 	processItem := func(item emby.Item) error {
+		// The page was produced under the captured configuration period. If the
+		// settings changed while the run is in flight — even A→B→A, where the
+		// fingerprint and scope look the same again — this stale page must not
+		// keep writing rows for the current period.
+		if !a.embyScopeStillCurrent(snapshot) {
+			return errEmbyScopeChangedDuringScan
+		}
 		if strings.TrimSpace(item.ID) == "" {
 			// ScanLibraryStream already rejects this, but keep the persistence
 			// path defensive: a row without an id cannot be attributed or
@@ -523,6 +535,10 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 				if ingestErr != nil {
 					return finish(ingestErr)
 				}
+				if errors.Is(scanErr, errEmbyScopeChangedDuringScan) {
+					run.Status = "partial"
+					return finish(errors.New("Emby configuration changed during sync; the run is not a baseline"))
+				}
 				if ctx.Err() != nil {
 					// Cancellation/timeout must stop the run instead of being
 					// reported as a partial library scan.
@@ -544,6 +560,10 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 			if ingestErr != nil {
 				return finish(ingestErr)
 			}
+			if errors.Is(scanErr, errEmbyScopeChangedDuringScan) {
+				run.Status = "partial"
+				return finish(errors.New("Emby configuration changed during sync; the run is not a baseline"))
+			}
 			return finish(scanErr)
 		}
 	}
@@ -553,10 +573,7 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 
 	breaker := false
 	var finalErr error
-	current := a.embyScopeSnapshot()
-	configChanged := !current.configured ||
-		current.fingerprint != snapshot.fingerprint ||
-		!sameStringSet(current.libraryIDs, snapshot.libraryIDs)
+	configChanged := !a.embyScopeStillCurrent(snapshot)
 	switch {
 	case scanErrors > 0:
 		run.Status = "partial"
@@ -620,10 +637,10 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 		} else {
 			// The count queries above can run long enough for a settings save to
 			// land. Confirm one last time immediately before the batch mutation so
-			// rows are never marked removed under a scope that no longer exists.
-			live := a.embyScopeSnapshot()
-			if !live.configured || live.fingerprint != snapshot.fingerprint ||
-				!sameStringSet(live.libraryIDs, snapshot.libraryIDs) {
+			// rows are never marked removed under a configuration period that no
+			// longer exists — including A→B→A, where the fingerprint and scope
+			// match again but the generation does not.
+			if !a.embyScopeStillCurrent(snapshot) {
 				run.Status = "partial"
 				finalErr = errors.New("Emby configuration changed during sync; removal detection skipped and the run is not a baseline")
 				break
@@ -672,12 +689,23 @@ func embyEmptyScanShouldTrip(scanned, activeBefore int) bool {
 
 // embyRemovalDeferralReason decides whether a completed reconciliation may mark
 // untouched items as removed. It returns a short reason when removal must be
-// deferred and "" when the pass is trustworthy. Every uncertain case errs
-// toward keeping history: an empty scan, a first run without a baseline, a
-// changed library scope, or a mass disappearance that looks like a bad scan.
+// deferred and "" when the pass is trustworthy. The checks run in two layers:
+// first whether the scan data itself is plausible (an empty scan or a mass
+// disappearance), then whether this run has a comparable previous baseline to
+// reconcile against. A first scan of a new connection/scope legitimately has no
+// previous baseline and can still become one, but it must not be trusted when
+// the scan itself looks like it lost most of a known library: the earlier
+// baseline checks must never mask that anomaly.
 func embyRemovalDeferralReason(scanned, activeBefore, candidates int, previousScope []string, previousScopeKnown, hasPrevious bool, previousFingerprint, currentFingerprint string, currentScope []string) string {
 	if embyEmptyScanShouldTrip(scanned, activeBefore) {
 		return "empty_scan"
+	}
+	// Defer when more than a quarter of a sizeable library would be removed at
+	// once; a real user deletion of that scale can still be reconciled by hand.
+	// This is about the scan's own evidence, so it is evaluated before the
+	// previous-run comparisons below.
+	if activeBefore >= 20 && candidates*4 > activeBefore {
+		return "anomalous_decrease"
 	}
 	if !hasPrevious {
 		return "no_baseline"
@@ -696,21 +724,20 @@ func embyRemovalDeferralReason(scanned, activeBefore, candidates int, previousSc
 	if !sameStringSet(previousScope, currentScope) {
 		return "library_scope_changed"
 	}
-	// Defer when more than a quarter of a sizeable library would be removed at
-	// once; a real user deletion of that scale can still be reconciled by hand.
-	if activeBefore >= 20 && candidates*4 > activeBefore {
-		return "anomalous_decrease"
-	}
 	return ""
 }
 
 // embyScopeStillCurrent reports whether the live settings still describe the
-// captured connection and library scope. Callback handlers use it again after
-// any outbound lookup and immediately before persisting effects.
+// captured connection, library scope and configuration period. Callback
+// handlers use it again after any outbound lookup and immediately before
+// persisting effects. The generation comparison matters even when the
+// fingerprint and scope look identical: an A→B→A round trip returns to the same
+// server but the scan/evidence captured in the old period must not keep writing.
 func (a *App) embyScopeStillCurrent(snapshot embyScopeSnapshot) bool {
 	live := a.embyScopeSnapshot()
 	return live.configured == snapshot.configured &&
 		live.fingerprint == snapshot.fingerprint &&
+		live.configGeneration == snapshot.configGeneration &&
 		sameStringSet(live.libraryIDs, snapshot.libraryIDs)
 }
 

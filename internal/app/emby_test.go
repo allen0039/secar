@@ -211,6 +211,10 @@ func TestEmbyRemovalDeferralGuard(t *testing.T) {
 	}{
 		{"empty scan", 0, 10, 0, []string{"lib-a"}, []string{"lib-a"}, true, true, false, "empty_scan"},
 		{"first run", 10, 10, 2, nil, nil, false, false, false, "no_baseline"},
+		// A first scan can legitimately have no previous baseline, but a large
+		// disappearance among items already attributed to this connection and
+		// scope is still an anomaly and must not be masked by hasPrevious=false.
+		{"first run with mass loss", 5, 40, 35, nil, []string{"lib-a"}, false, false, false, "anomalous_decrease"},
 		{"legacy run without scope", 10, 10, 2, nil, []string{"lib-a"}, true, false, false, "unknown_baseline_scope"},
 		{"scope narrowed", 10, 10, 2, []string{"lib-a", "lib-b"}, []string{"lib-a"}, true, true, false, "library_scope_changed"},
 		{"scope widened", 10, 10, 2, nil, []string{"lib-a"}, true, true, false, "library_scope_changed"},
@@ -513,5 +517,66 @@ func TestEmbyWebhookRechecksConfigAfterDetailFetch(t *testing.T) {
 	}
 	if _, err := application.Store.EmbyItemByEmbyID(ctx, "emby-detail-change"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("callback wrote an item after the configuration changed: err=%v", err)
+	}
+}
+
+// A→B→A restores the connection fingerprint but not the configuration period.
+// A callback authenticated before the round trip still belongs to the discarded
+// period and must not write into the new one.
+func TestEmbyWebhookRejectsConfigRoundTripAfterDetailFetch(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	ctx := context.Background()
+	var mu sync.Mutex
+	changed := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Items/emby-detail-roundtrip" {
+			mu.Lock()
+			first := !changed
+			changed = true
+			mu.Unlock()
+			if first {
+				baseURL := application.EffectiveEmbySettings().BaseURL
+				if _, err := application.Integrations.Update(ctx, integrations.Update{
+					EmbyURL: "http://emby-roundtrip.invalid",
+				}); err != nil {
+					t.Errorf("switch away during detail fetch: %v", err)
+				} else if _, err := application.Integrations.Update(ctx, integrations.Update{
+					EmbyURL: baseURL,
+				}); err != nil {
+					t.Errorf("switch back during detail fetch: %v", err)
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"emby-detail-roundtrip","Name":"RDT-001","Type":"Movie","Path":"/media/RDT-001.mkv"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(server.Close)
+	enabled := true
+	if _, err := application.Integrations.Update(ctx, integrations.Update{
+		EmbyEnabled:      &enabled,
+		EmbyURL:          server.URL,
+		EmbyAPIKey:       "{{SECRET_a1b2c3d4}}",
+		EmbyWebhookToken: "{{SECRET_e5f6a7b8}}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	auth := application.EmbyWebhookAuthSnapshot()
+	if !auth.Ready() {
+		t.Fatal("webhook auth is not ready")
+	}
+	_, err := application.IngestEmbyWebhookAuthenticated(ctx, &emby.WebhookEvent{
+		Event: "library.new",
+		Item: emby.Item{
+			ID: "emby-detail-roundtrip", Name: "RDT-001", Type: "Movie",
+			Code: "RDT-001", Path: "/media/RDT-001.mkv",
+		},
+	}, auth)
+	if !errors.Is(err, ErrEmbyWebhookIgnored) {
+		t.Fatalf("config-round-trip callback error = %v, want ignored", err)
+	}
+	if _, err := application.Store.EmbyItemByEmbyID(ctx, "emby-detail-roundtrip"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("callback wrote an item after the configuration round trip: err=%v", err)
 	}
 }

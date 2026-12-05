@@ -223,6 +223,44 @@ func TestEmbyTrustedBaselineRequiresNonAnomalousCompleteScan(t *testing.T) {
 		}
 	})
 
+	t.Run("first scan that loses most of a known library is not a baseline", func(t *testing.T) {
+		fixture := newEmbyScanFixture()
+		for index := 0; index < 5; index++ {
+			fixture.libraries["lib-a"] = append(fixture.libraries["lib-a"], emby.Item{
+				ID: fmt.Sprintf("emby-seen-%d", index), Name: fmt.Sprintf("SEEN-%03d", index),
+				Type: "Movie", Path: fmt.Sprintf("/media/SEEN-%03d.mkv", index),
+			})
+		}
+		application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
+		ctx := context.Background()
+		// Forty items were observed through webhooks for this exact connection and
+		// scope, but this first scan only returns five. Having no previous run must
+		// not let a mass disappearance through as a trusted baseline.
+		for index := 0; index < 40; index++ {
+			if err := application.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
+				EmbyID: fmt.Sprintf("emby-known-%d", index),
+				Name:   fmt.Sprintf("KNOWN-%03d", index), Code: fmt.Sprintf("KNOWN-%03d", index),
+				LibraryID: "lib-a", Status: "active",
+				ConnectionFingerprint: application.EmbyConnectionFingerprint(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		result, err := application.SyncEmby(ctx)
+		if err != nil || result.Run.Status != "completed" {
+			t.Fatalf("first sync = %#v err=%v", result, err)
+		}
+		if !result.BreakerTripped {
+			t.Fatalf("first-scan mass loss did not trip the removal breaker: %#v", result.Run)
+		}
+		if result.Run.TrustedBaseline {
+			t.Fatalf("first-scan mass loss became a trusted baseline: %#v", result.Run)
+		}
+		if ready, reason := application.EmbyScopeBaselineReady(ctx); ready {
+			t.Fatalf("first-scan mass loss unlocked the scope (reason=%q)", reason)
+		}
+	})
+
 	t.Run("genuinely empty library is trusted", func(t *testing.T) {
 		fixture := newEmbyScanFixture()
 		application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
@@ -373,6 +411,50 @@ func TestEmbyConcurrentWebhookArrivalSurvivesStaleScan(t *testing.T) {
 	}
 	if stored.Status != "active" {
 		t.Fatalf("concurrent webhook arrival was marked %q", stored.Status)
+	}
+}
+
+// A scan page belongs to the configuration period it was fetched in. Switching
+// A→B→A while the page is in flight restores the fingerprint and scope but not
+// the period, so the stale page must not keep writing rows or become a baseline.
+func TestEmbyScanAbortsWhenConfigurationChangesMidRun(t *testing.T) {
+	fixture := newEmbyScanFixture()
+	fixture.libraries["lib-a"] = []emby.Item{
+		{ID: "emby-mid-1", Name: "MID-001", Type: "Movie", Path: "/media/MID-001.mkv"},
+	}
+	application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
+	ctx := context.Background()
+	baseURL := application.EffectiveEmbySettings().BaseURL
+	fixture.mu.Lock()
+	fixture.onFirst = func(libraryID string) {
+		if libraryID != "lib-a" {
+			return
+		}
+		if _, err := application.Integrations.Update(ctx, integrations.Update{
+			EmbyURL: "http://emby-midscan.test",
+		}); err != nil {
+			t.Errorf("switch away during scan: %v", err)
+			return
+		}
+		if _, err := application.Integrations.Update(ctx, integrations.Update{
+			EmbyURL: baseURL,
+		}); err != nil {
+			t.Errorf("switch back during scan: %v", err)
+		}
+	}
+	fixture.mu.Unlock()
+	result, err := application.SyncEmby(ctx)
+	if err == nil {
+		t.Fatalf("mid-scan configuration change was ignored: %#v", result)
+	}
+	if result.Run.Status != "partial" {
+		t.Fatalf("mid-scan configuration change status = %q, want partial", result.Run.Status)
+	}
+	if result.Run.TrustedBaseline {
+		t.Fatalf("mid-scan configuration change became a baseline: %#v", result.Run)
+	}
+	if ready, reason := application.EmbyScopeBaselineReady(ctx); ready {
+		t.Fatalf("mid-scan configuration change unlocked the scope (reason=%q)", reason)
 	}
 }
 

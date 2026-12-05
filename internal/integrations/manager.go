@@ -838,11 +838,20 @@ func (m *Manager) SetAVFanCookie(ctx context.Context, cookie string) (View, erro
 func (m *Manager) Reset(ctx context.Context) (View, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_ = m.store.DeleteSetting(ctx, DBKey)
 	next := m.bootstrap
 	// Returning to bootstrap settings is still a configuration change: scans
 	// from the period that was just discarded must not become trusted again.
+	// The bumped generation is persisted together with the bootstrap defaults;
+	// deleting the row alone would leave a restart on the bootstrap generation
+	// and silently re-trust the discarded period's scans.
 	next.EmbyConfigGeneration = m.current.EmbyConfigGeneration + 1
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return View{}, errors.New("encode integration settings")
+	}
+	if err := m.store.SaveSetting(ctx, DBKey, encoded, true); err != nil {
+		return View{}, fmt.Errorf("reset integration settings: %w", err)
+	}
 	m.current = next
 	m.loadWarning = ""
 	return makeView(m.current, ""), nil

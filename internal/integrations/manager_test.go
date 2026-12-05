@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -423,6 +424,58 @@ func TestEmbyConfigGenerationTracksOperationalChanges(t *testing.T) {
 	}
 	if got := generation(); got != afterScope {
 		t.Fatalf("reordered scope changed generation: %d -> %d", afterScope, got)
+	}
+}
+
+// Reset returns to bootstrap content but must persist the bumped generation:
+// otherwise a restart would resume from the bootstrap generation and trust
+// scans from the configuration period that was just discarded.
+func TestManagerResetPersistsBumpedGeneration(t *testing.T) {
+	ctx := context.Background()
+	st := &memorySettingStore{}
+	cfg := config.Defaults()
+	mgr := NewManager(ctx, st, cfg)
+	enabled := true
+	if _, err := mgr.Update(ctx, Update{
+		EmbyEnabled: &enabled, EmbyURL: "http://emby.local:8096",
+		EmbyAPIKey: "{{SECRET_9a8b7c6d}}", EmbyLibraryIDs: []string{"lib-a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := mgr.Settings().EmbyConfigGeneration
+	if _, err := mgr.Reset(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after := mgr.Settings().EmbyConfigGeneration
+	if after <= before {
+		t.Fatalf("reset did not start a new period: %d -> %d", before, after)
+	}
+	restarted := NewManager(ctx, st, cfg)
+	if got := restarted.Settings().EmbyConfigGeneration; got != after {
+		t.Fatalf("restart resumed from generation %d, want %d", got, after)
+	}
+	if restarted.Settings().EmbyEnabled {
+		t.Fatal("reset did not return to bootstrap content")
+	}
+}
+
+type failingSaveStore struct{ memorySettingStore }
+
+func (s *failingSaveStore) SaveSetting(context.Context, string, []byte, bool) error {
+	return errors.New("storage unavailable")
+}
+
+func TestManagerResetReturnsStorageErrors(t *testing.T) {
+	ctx := context.Background()
+	st := &failingSaveStore{}
+	mgr := NewManager(ctx, st, config.Defaults())
+	before := mgr.Settings()
+	if _, err := mgr.Reset(ctx); err == nil {
+		t.Fatal("reset hid a storage failure")
+	}
+	if got := mgr.Settings(); got.EmbyConfigGeneration != before.EmbyConfigGeneration {
+		t.Fatalf("failed reset changed the live generation: %d -> %d",
+			before.EmbyConfigGeneration, got.EmbyConfigGeneration)
 	}
 }
 

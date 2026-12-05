@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -764,6 +765,164 @@ func TestSubscriptionDefersUntilEmbyBaseline(t *testing.T) {
 		item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
 		if item.State != subscription.ItemUpgrading || fake.AddCount() != 1 {
 			t.Fatalf("observed-item post-baseline state=%q adds=%d", item.State, fake.AddCount())
+		}
+	})
+}
+
+// A subscription batch captures one Emby configuration period. A save that
+// lands after the resource query — even A→B→A, which restores the fingerprint
+// and scope — invalidates the captured readiness and item evidence. Every
+// automatic action that depends on Emby must wait instead of delivering under
+// the new period.
+func TestSubscriptionDeliveryDefersWhenEmbyConfigChangesMidBatch(t *testing.T) {
+	switchAwayAndBack := func(t *testing.T, application *App) {
+		t.Helper()
+		ctx := context.Background()
+		baseURL := application.EffectiveEmbySettings().BaseURL
+		if _, err := application.Integrations.Update(ctx, integrations.Update{
+			EmbyURL: "http://emby.midbatch.test",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := application.Integrations.Update(ctx, integrations.Update{
+			EmbyURL: baseURL,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setup := func(t *testing.T, mutate func(*subscription.Subscription)) (*App, *testqb.Server, *domain.Movie, *domain.Resource, *subscription.Subscription, embyEvaluationScope) {
+		t.Helper()
+		application, _, _ := newJavDBTestApp(t)
+		fake := testqb.New()
+		t.Cleanup(fake.Close)
+		configureSubscriptionQB(t, application, fake)
+		configureSubscriptionEmby(t, application)
+		ctx := context.Background()
+		const code = "SSIS-206"
+		movie := seedSubscriptionMovie(t, application, code)
+		resource := seedSubscriptionResource(t, application, movie, code+" 中文字幕 1080p")
+		recordCompletedEmbyBaseline(t, application, nil)
+		sub := createUpgradeSubscription(t, application, code, func(sub *subscription.Subscription) {
+			sub.DeliveryTarget = subscription.DeliveryQB
+			sub.SavePath = "/downloads/2026/" + code
+			if mutate != nil {
+				mutate(sub)
+			}
+		})
+		emby := application.embyEvaluationSnapshot(ctx)
+		if !emby.baselineReady {
+			t.Fatalf("fixture baseline not ready: %s", emby.baselineReason)
+		}
+		return application, fake, movie, resource, sub, emby
+	}
+
+	t.Run("first delivery", func(t *testing.T) {
+		application, fake, movie, resource, sub, emby := setup(t, nil)
+		ctx := context.Background()
+		activeEmby, activeEmbyErr := application.activeEmbyItemsForMovie(ctx, movie.ID, emby.scope)
+		if activeEmbyErr != nil {
+			t.Fatal(activeEmbyErr)
+		}
+		switchAwayAndBack(t, application)
+		if _, err := application.evaluateSubscriptionMovie(ctx, *sub, *movie,
+			[]domain.Resource{*resource}, activeEmby, activeEmbyErr, emby, false, false); err != nil {
+			t.Fatal(err)
+		}
+		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemPendingReview || fake.AddCount() != 0 {
+			t.Fatalf("stale-config first delivery state=%q adds=%d", item.State, fake.AddCount())
+		}
+		if item.Metadata["waiting_reason"] != "emby_config_changed" {
+			t.Fatalf("stale-config first delivery reason = %#v", item.Metadata["waiting_reason"])
+		}
+	})
+
+	t.Run("dedup delivery", func(t *testing.T) {
+		application, fake, movie, resource, sub, emby := setup(t, func(sub *subscription.Subscription) {
+			sub.UpgradeEnabled = false
+		})
+		ctx := context.Background()
+		activeEmby, activeEmbyErr := application.activeEmbyItemsForMovie(ctx, movie.ID, emby.scope)
+		if activeEmbyErr != nil {
+			t.Fatal(activeEmbyErr)
+		}
+		switchAwayAndBack(t, application)
+		if _, err := application.evaluateSubscriptionMovie(ctx, *sub, *movie,
+			[]domain.Resource{*resource}, activeEmby, activeEmbyErr, emby, false, false); err != nil {
+			t.Fatal(err)
+		}
+		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemPendingReview || fake.AddCount() != 0 {
+			t.Fatalf("stale-config dedup state=%q adds=%d", item.State, fake.AddCount())
+		}
+		if item.Metadata["waiting_reason"] != "emby_config_changed" {
+			t.Fatalf("stale-config dedup reason = %#v", item.Metadata["waiting_reason"])
+		}
+	})
+
+	t.Run("read failure is not a miss", func(t *testing.T) {
+		application, fake, movie, resource, sub, emby := setup(t, func(sub *subscription.Subscription) {
+			sub.UpgradeEnabled = false
+		})
+		ctx := context.Background()
+		// The baseline for this period is ready, but the evidence read failed.
+		// The empty slice must not be read as "the library does not have it".
+		if _, err := application.evaluateSubscriptionMovie(ctx, *sub, *movie,
+			[]domain.Resource{*resource}, nil, errors.New("scoped read failed"),
+			emby, false, false); err != nil {
+			t.Fatal(err)
+		}
+		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemPendingReview || fake.AddCount() != 0 {
+			t.Fatalf("failed-read state=%q adds=%d", item.State, fake.AddCount())
+		}
+		if item.Metadata["waiting_reason"] != "emby_read_failed" {
+			t.Fatalf("failed-read reason = %#v", item.Metadata["waiting_reason"])
+		}
+	})
+
+	t.Run("upgrade delivery", func(t *testing.T) {
+		application, fake, movie, resource, sub, emby := setup(t, nil)
+		ctx := context.Background()
+		const code = "SSIS-206"
+		// The current connection already owns a tier-1 version, so the settled
+		// path would normally start an upgrade once auto-push is on.
+		if err := application.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
+			EmbyID: "emby-upgrade-ssis-206", Name: code, Code: code,
+			MovieID: movie.ID, VersionTier: 1, Status: "active",
+			ConnectionFingerprint: application.EmbyConnectionFingerprint(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		activeEmby, activeEmbyErr := application.activeEmbyItemsForMovie(ctx, movie.ID, emby.scope)
+		if activeEmbyErr != nil || len(activeEmby) != 1 {
+			t.Fatalf("upgrade evidence = %#v err=%v", activeEmby, activeEmbyErr)
+		}
+		// Anchor the owned version without starting the upgrade yet.
+		anchor := *sub
+		anchor.AutoPush = false
+		if _, err := application.evaluateSubscriptionMovie(ctx, anchor, *movie,
+			[]domain.Resource{*resource}, activeEmby, activeEmbyErr, emby, false, false); err != nil {
+			t.Fatal(err)
+		}
+		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemUpgrading && item.State != subscription.ItemPendingReview {
+			t.Fatalf("upgrade anchor state = %q", item.State)
+		}
+		switchAwayAndBack(t, application)
+		if _, err := application.evaluateSubscriptionMovie(ctx, *sub, *movie,
+			[]domain.Resource{*resource}, activeEmby, activeEmbyErr, emby, false, false); err != nil {
+			t.Fatal(err)
+		}
+		item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemPendingReview || fake.AddCount() != 0 {
+			t.Fatalf("stale-config upgrade state=%q adds=%d", item.State, fake.AddCount())
+		}
+		if item.Metadata["waiting_reason"] != "emby_config_changed" {
+			t.Fatalf("stale-config upgrade reason = %#v", item.Metadata["waiting_reason"])
+		}
+		if deferred, _ := item.Metadata["upgrade_pending"].(bool); !deferred {
+			t.Fatalf("stale-config upgrade was not resumable: %#v", item.Metadata)
 		}
 	})
 }
