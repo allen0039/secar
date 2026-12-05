@@ -1424,7 +1424,7 @@ function createStandaloneResourceCard(resource) {
 
 async function checkHealth() {
   const pill = q("#health-pill");
-  if (!pill) return;
+  if (!pill) return null;
   const label = q("#health-text");
   pill.className = "health-pill is-loading";
   pill.title = "正在检查服务";
@@ -1432,16 +1432,18 @@ async function checkHealth() {
     const response = await fetch("/healthz", { cache: "no-store" });
     if (response.status === 401) {
       redirectToLogin();
-      return;
+      return null;
     }
     const health = await response.json();
     if (!response.ok || health.status !== "ok") throw new Error("degraded");
     pill.className = "health-pill is-ok";
     if (label) label.textContent = health.version ? `v${health.version}` : "v—";
     pill.title = `服务正常 · 版本 ${health.version || "—"} · 数据库 ${health.database} · 迁移 ${health.migration}`;
+    return health;
   } catch {
     pill.className = "health-pill is-error";
     pill.title = "健康检查未通过";
+    return null;
   }
 }
 
@@ -2732,8 +2734,7 @@ function openTaskLog(task) {
   q("#task-log-note").textContent = "正在读取日志…";
   q("#task-log-scroll").hidden = true;
   q("#task-log-entries").replaceChildren();
-  q("#task-popover").hidden = true;
-  q("#task-pill").setAttribute("aria-expanded", "false");
+  closeQuickAccessDialog();
   openDrawer("task-log");
   refreshTaskLog(session);
 }
@@ -3875,6 +3876,17 @@ async function runAllConnectivityTests() {
 }
 
 async function openConnectivityDialog() {
+  // Opened from the global quick-access entry, the settings view may never have
+  // loaded, so hydrate the proxy draft first to keep scope hints and the draft
+  // payload accurate. An existing draft (possibly unsaved edits) is left alone.
+  if (!state.proxy) {
+    try {
+      fillProxySettings(await api("/api/settings/proxy"));
+    } catch {
+      toast("无法读取网络代理配置，暂时无法测试连通性", true);
+      return;
+    }
+  }
   if (state.proxy?.locked !== true && validateProxyCustomSources()) return;
   const dialog = q("#proxy-connectivity-dialog");
   if (!dialog || dialog.open) return;
@@ -3899,10 +3911,6 @@ function closeConnectivityDialog() {
   abortConnectivityRun();
   const dialog = q("#proxy-connectivity-dialog");
   if (dialog?.open) dialog.close();
-}
-
-async function testProxy(button) {
-  await withBusy(button, () => openConnectivityDialog());
 }
 
 async function resetProxy(button) {
@@ -3946,53 +3954,75 @@ async function refreshTasks() {
   try {
     const data = await api("/api/tasks?limit=30");
     state.tasks = data.tasks || [];
-    renderTaskPill();
+    renderQuickTasks();
   } catch {
     /* transient task polling failures should not interrupt browsing */
   }
 }
 
-function renderTaskPill() {
-  const pill = q("#task-pill");
-  const label = q("#task-pill-text");
-  if (!pill || !label) return;
-  const running = state.tasks.filter((task) => task.state === "running");
-  if (!running.length) {
-    pill.className = "task-pill is-idle";
-    label.textContent = "任务";
-    pill.title = "没有运行中的后台任务";
-    renderPopoverTasks(state.tasks.slice(0, 5));
-    return;
+function openQuickAccessDialog() {
+  const dialog = q("#quick-access-dialog");
+  if (!dialog || dialog.open) return;
+  dialog.showModal();
+  q("#quick-access-button")?.setAttribute("aria-expanded", "true");
+  renderQuickTasks();
+  refreshQuickHealth().catch(reportError);
+}
+
+function closeQuickAccessDialog() {
+  const dialog = q("#quick-access-dialog");
+  if (dialog?.open) dialog.close();
+  q("#quick-access-button")?.setAttribute("aria-expanded", "false");
+}
+
+async function refreshQuickHealth() {
+  const status = q("#quick-health-status");
+  if (!status) return;
+  status.textContent = "正在检查…";
+  const health = await checkHealth();
+  if (health && health.status === "ok") {
+    status.textContent = health.version ? `服务正常 · v${health.version}` : "服务正常";
+  } else {
+    status.textContent = "健康检查未通过 · 点击重试";
   }
-  const progress = Math.round(running.reduce((sum, task) => sum + Number(task.progress || 0), 0) / running.length);
-  const first = running[0];
-  pill.className = "task-pill is-running";
-  label.textContent = running.length === 1 ? `${shortTaskName(taskDisplayLabel(first))} ${progress}%` : `${running.length} 个任务 ${progress}%`;
-  pill.title = running.map((task) => `${taskDisplayLabel(task)} ${task.progress || 0}%`).join("\n");
-  renderPopoverTasks(state.tasks.slice(0, 5));
 }
 
-function shortTaskName(label) {
-  const text = String(label || "后台任务");
-  if (text.includes("定时采集")) return "定时采集";
-  if (text.includes("榜单")) return "同步中";
-  if (text.includes("订阅")) return "检查订阅";
-  if (text.includes("投递") || text.includes("刷新")) return "刷新中";
-  if (text.includes("封面")) return "修复封面";
-  if (text.includes("采集") || text.includes("Search") || text.includes("search")) return "采集中";
-  if (text.includes("导入") || text.includes("Import")) return "导入中";
-  if (text.includes("Emby")) return "Emby";
-  if (text.includes("解压") || text.includes("Archive")) return "解压中";
-  return "任务";
+// The topbar only keeps a small running-count badge; the quick-access dialog
+// carries the richer recent-task list, so task presence stays quiet but keeps
+// every action (view log, cancel) that the old popover offered.
+function renderQuickTasks() {
+  const badge = q("#quick-task-badge");
+  const summary = q("#quick-recent-summary");
+  const tileText = q("#quick-task-summary");
+  const running = state.tasks.filter((task) => task.state === "running");
+  if (badge) {
+    badge.hidden = running.length === 0;
+    badge.textContent = running.length > 9 ? "9+" : String(running.length);
+  }
+  const button = q("#quick-access-button");
+  if (button) button.title = running.length ? `${running.length} 个任务运行中 · 快捷入口` : "快捷入口";
+  if (tileText) {
+    tileText.textContent = running.length ? `运行中 ${running.length} 个 · 可查看或取消` : "查看运行与历史任务";
+  }
+  if (summary) {
+    if (running.length) {
+      const progress = Math.round(running.reduce((sum, task) => sum + Number(task.progress || 0), 0) / running.length);
+      summary.textContent = `运行中 ${running.length} 个 · 平均进度 ${progress}%`;
+    } else {
+      summary.textContent = state.tasks.length ? `最近 ${state.tasks.length} 条记录` : "暂无任务记录";
+    }
+  }
+  renderRecentTasks(state.tasks.slice(0, 5));
 }
 
-function renderPopoverTasks(tasks) {
-  const list = q("#task-popover-list");
+function renderRecentTasks(tasks) {
+  const list = q("#quick-recent-list");
+  if (!list) return;
   const signature = JSON.stringify(tasks.map((task) => [task.id, task.state, task.message, task.progress]));
   if (list.dataset.taskSignature === signature) return;
   list.dataset.taskSignature = signature;
   clear(list);
-  list.className = "compact-list";
+  list.className = "compact-list quick-recent-list";
   if (!tasks.length) list.append(emptyState("暂无任务记录。"));
   for (const task of tasks) {
     const cancel = el("button", { className: "text-button danger-text", type: "button", text: "取消" });
@@ -4024,7 +4054,7 @@ async function pollRunningTasks() {
     const limit = state.view === "tasks" ? 100 : state.view === "collect" ? 40 : 30;
     const data = await api(`/api/tasks?limit=${limit}`);
     state.tasks = data.tasks || [];
-    renderTaskPill();
+    renderQuickTasks();
     const running = state.tasks.filter((task) => task.state === "running");
     const runningKinds = new Set(running.map((task) => task.kind));
     const finishedKinds = [...state.lastRunningKinds].filter((kind) => !runningKinds.has(kind));
@@ -4316,13 +4346,10 @@ async function navigate(view, options = {}) {
   if (options.discoverKind) state.discoverKind = options.discoverKind;
   if (target !== state.view) {
     if (taskLogOpen()) closeTaskLog();
-    q("#task-popover").hidden = true;
-    q("#task-pill").setAttribute("aria-expanded", "false");
+    closeQuickAccessDialog();
   }
   state.view = target;
   for (const tab of qAll(".module-link")) tab.classList.toggle("is-active", tab.dataset.view === target);
-  const settingsButton = q('.topbar-actions [data-view="settings"]');
-  if (settingsButton) settingsButton.classList.toggle("is-active", target === "settings");
   for (const section of qAll(".view")) section.classList.toggle("is-active", section.id === `view-${target}`);
   if (options.updateHash !== false) {
     const hash = target === "home" ? "home" : target;
@@ -4349,13 +4376,8 @@ function bindEvents() {
         state.discoverKind = viewButton.dataset.discoverMode === "local" ? "local" : "search";
         if (viewButton.dataset.discoverMode === "local") q("#search-input").value = "";
       }
-      q("#task-popover").hidden = true;
-      q("#task-pill").setAttribute("aria-expanded", "false");
+      closeQuickAccessDialog();
       navigate(viewButton.dataset.view, options);
-    }
-    if (!event.target.closest("#task-pill, #task-popover, #task-log-drawer")) {
-      q("#task-popover").hidden = true;
-      q("#task-pill").setAttribute("aria-expanded", "false");
     }
     const activeMenu = event.target.closest("details.popover-menu");
     for (const menu of qAll("details.popover-menu[open]")) {
@@ -4375,11 +4397,16 @@ function bindEvents() {
       toast(error.message, true);
     }
   });
-  q("#task-pill").addEventListener("click", () => {
-    const popover = q("#task-popover");
-    popover.hidden = !popover.hidden;
-    q("#task-pill").setAttribute("aria-expanded", String(!popover.hidden));
+  q("#quick-access-button").addEventListener("click", openQuickAccessDialog);
+  q("#quick-access-close").addEventListener("click", closeQuickAccessDialog);
+  const quickDialog = q("#quick-access-dialog");
+  quickDialog.addEventListener("click", (event) => {
+    if (event.target === quickDialog) closeQuickAccessDialog();
   });
+  quickDialog.addEventListener("close", () => {
+    q("#quick-access-button")?.setAttribute("aria-expanded", "false");
+  });
+  q("#quick-health-tile").addEventListener("click", () => refreshQuickHealth().catch(reportError));
   q("#onboarding-dismiss").addEventListener("click", () => {
     localStorage.setItem("secar.onboarding.dismissed", "1");
     q("#onboarding-banner").hidden = true;
@@ -4678,10 +4705,12 @@ function bindEvents() {
     event.preventDefault();
     saveProxy(q("#proxy-save")).catch(reportError);
   });
-  q("#proxy-test").addEventListener("click", () => testProxy(q("#proxy-test")).catch(reportError));
   q("#proxy-reset").addEventListener("click", () => resetProxy(q("#proxy-reset")).catch(reportError));
   for (const entry of qAll("[data-open-connectivity]")) {
-    entry.addEventListener("click", () => openConnectivityDialog().catch(reportError));
+    entry.addEventListener("click", () => {
+      closeQuickAccessDialog();
+      openConnectivityDialog().catch(reportError);
+    });
   }
   const connectivityDialog = q("#proxy-connectivity-dialog");
   q("#connectivity-close").addEventListener("click", closeConnectivityDialog);
@@ -4721,14 +4750,12 @@ function bindEvents() {
     // The connectivity dialog is a native <dialog>: let the browser run its own
     // close (and our close handler) instead of also tearing down other layers.
     if (q("#proxy-connectivity-dialog")?.open) return;
+    if (q("#quick-access-dialog")?.open) return;
     if (taskLogOpen()) closeTaskLog();
     else if (qAll(".side-drawer").some((node) => !node.hidden)) closeAllDrawers();
     else if (!q("#collection-drawer").hidden) closeCollectionDrawer();
     else if (!q("#movie-dialog").hidden) closeMovie();
-    else if (!q("#task-popover").hidden) {
-      q("#task-popover").hidden = true;
-      q("#task-pill").setAttribute("aria-expanded", "false");
-    } else if (q("details.popover-menu[open]")) {
+    else if (q("details.popover-menu[open]")) {
       for (const menu of qAll("details.popover-menu[open]")) menu.open = false;
     }
   });

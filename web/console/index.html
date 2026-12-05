@@ -40,6 +40,7 @@
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5"/><path d="M7 8h10v3a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></symbol>
     <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></symbol>
     <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></symbol>
   </svg>
 
   <header class="topbar">
@@ -71,23 +72,16 @@
       </button>
     </nav>
     <div class="topbar-actions">
-      <button id="task-pill" class="task-pill is-idle" type="button" aria-expanded="false" aria-controls="task-popover">
-        <span class="task-dot"></span>
-        <span id="task-pill-text">任务</span>
+      <button id="quick-access-button" class="quick-access-button" type="button" aria-haspopup="dialog" aria-controls="quick-access-dialog" aria-expanded="false" title="快捷入口" aria-label="打开快捷入口">
+        <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>
+        <span class="quick-access-label">快捷</span>
+        <span id="quick-task-badge" class="quick-task-badge" hidden></span>
       </button>
-      <div class="utility-dock" role="group" aria-label="快捷工具">
+      <div class="utility-dock" role="group" aria-label="显示与状态">
         <button id="theme-toggle" class="icon-button" type="button" title="切换浅色 / 深色" aria-label="切换浅色或深色主题">
           <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
           <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
         </button>
-        <button class="icon-button" type="button" data-view="settings" title="设置" aria-label="打开设置">
-          <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
-        </button>
-        <form class="logout-form" method="post" action="/logout">
-          <button class="icon-button" type="submit" title="退出登录" aria-label="退出登录">
-            <svg class="icon" aria-hidden="true"><use href="#i-power"/></svg>
-          </button>
-        </form>
       </div>
       <button id="health-pill" class="health-pill is-loading" type="button" title="检查服务状态" aria-label="服务状态与版本">
         <span class="health-dot"></span>
@@ -95,14 +89,6 @@
       </button>
     </div>
   </header>
-
-  <div id="task-popover" class="task-popover" hidden>
-    <div class="task-popover-head">
-      <strong>最近任务</strong>
-      <button class="text-button" type="button" data-view="tasks">全部任务</button>
-    </div>
-    <div id="task-popover-list" class="compact-list"></div>
-  </div>
 
   <main class="shell">
     <section id="view-home" class="view is-active" aria-labelledby="home-title">
@@ -787,9 +773,6 @@
             </label>
           </div>
           <div class="setting-actions">
-            <button id="proxy-test" class="button" type="button">
-              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>连通性测试
-            </button>
             <button id="proxy-save" class="button primary" type="submit">
               <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
             </button>
@@ -806,7 +789,6 @@
               <div class="settings-advanced-block">
                 <div class="settings-advanced-head">
                   <h3>分源路由</h3>
-                  <button class="text-button" type="button" data-open-connectivity>测试各分源连通性</button>
                 </div>
                 <p class="settings-advanced-hint">为单个数据源指定出口；仅「单独代理」需要填写地址。</p>
                 <div id="proxy-sources" class="proxy-source-list"></div>
@@ -845,7 +827,7 @@
           <div class="settings-callout is-note">
             <p>• 常规使用只需开启「启用全局代理」并填写代理地址，无需修改高级选项。</p>
             <p>• Docker 容器内访问宿主机代理请填写局域网 IP 或 host.docker.internal，不要使用 localhost。</p>
-            <p>• 代理异常时不会静默回退直连，保存前可先点击「测试连接」验证可用性。</p>
+            <p>• 代理异常时不会静默回退直连；可在顶部「快捷入口 → 网络连通性测试」验证线路可用性。</p>
           </div>
         </form>
 
@@ -1184,6 +1166,58 @@
         <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
       </button>
     </div>
+  </dialog>
+
+  <dialog id="quick-access-dialog" class="quick-dialog" aria-labelledby="quick-access-title">
+    <header class="quick-head">
+      <span class="quick-head-icon" aria-hidden="true">
+        <svg class="icon"><use href="#i-grid"/></svg>
+      </span>
+      <div class="quick-head-text">
+        <h2 id="quick-access-title">快捷入口</h2>
+        <p>常用操作与系统状态，一步直达</p>
+      </div>
+      <button id="quick-access-close" class="icon-button" type="button" aria-label="关闭快捷入口">
+        <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+      </button>
+    </header>
+    <div class="quick-grid" role="group" aria-label="快捷入口">
+      <button class="quick-tile" type="button" data-view="settings">
+        <span class="quick-tile-icon tone-indigo"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></span>
+        <span class="quick-tile-copy"><b>系统设置</b><small>数据源、下载器与外观</small></span>
+        <svg class="icon quick-tile-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </button>
+      <button id="quick-health-tile" class="quick-tile" type="button" data-quick-health>
+        <span class="quick-tile-icon tone-mint"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg></span>
+        <span class="quick-tile-copy"><b>网络状态</b><small id="quick-health-status" aria-live="polite">正在检查…</small></span>
+        <svg class="icon quick-tile-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </button>
+      <button class="quick-tile" type="button" data-view="tasks">
+        <span class="quick-tile-icon tone-amber"><svg class="icon" aria-hidden="true"><use href="#i-tasks"/></svg></span>
+        <span class="quick-tile-copy"><b>全部任务</b><small id="quick-task-summary">查看运行与历史任务</small></span>
+        <svg class="icon quick-tile-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </button>
+      <button class="quick-tile" type="button" data-open-connectivity>
+        <span class="quick-tile-icon tone-violet"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg></span>
+        <span class="quick-tile-copy"><b>网络连通性测试</b><small>逐源检测代理与线路</small></span>
+        <svg class="icon quick-tile-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </button>
+      <form class="quick-tile-form logout-form" method="post" action="/logout">
+        <button class="quick-tile quick-tile-danger" type="submit">
+          <span class="quick-tile-icon tone-rose"><svg class="icon" aria-hidden="true"><use href="#i-power"/></svg></span>
+          <span class="quick-tile-copy"><b>退出登录</b><small>结束当前会话</small></span>
+          <svg class="icon quick-tile-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </button>
+      </form>
+    </div>
+    <section class="quick-recent" aria-labelledby="quick-recent-title">
+      <div class="quick-recent-head">
+        <h3 id="quick-recent-title">最近任务</h3>
+        <span id="quick-recent-summary" class="quick-recent-summary" role="status" aria-live="polite"></span>
+      </div>
+      <div id="quick-recent-list" class="compact-list quick-recent-list"></div>
+    </section>
+    <p class="quick-note">运行中的任务可在此查看详情或取消；完整记录请进入「全部任务」。</p>
   </dialog>
 
   <dialog id="proxy-connectivity-dialog" class="connectivity-dialog" aria-labelledby="connectivity-title">
