@@ -104,9 +104,13 @@ with cover, performers, maker, series, rating, and description.
   The current adapter is the AVFan HTML implementation; an independently hosted
   AVBase API would need its own provider adapter rather than pretending the two
   endpoints are interchangeable.
-- **JavDB supplement**: optional discovery and metadata fill-only. Enable with
-  `MGB_JAVDB_ENABLED=true`; choose `MGB_JAVDB_DISCOVERY` and
-  `MGB_JAVDB_METADATA` independently.
+- **JavDB supplement**: optional discovery, metadata fill-only, on-demand
+  supplemental magnets, cover repair fallback, and manual supplemental
+  rankings (`censored`/`uncensored`/`playback` + `Top250`). Configurable in the
+  management console (`设置 → JavDB 配置`) or via `MGB_JAVDB_ENABLED=true`;
+  protected by single cross-channel concurrency (`1`), `5s + 1.5~3.5s` jitter,
+  `5/min` and `60/hr` soft quotas, zero retries, and automatic 60-minute
+  cooldown on 429/403/challenge.
 - **JavDB App API**: `MGB_JAVDB_APP_ENABLED=true` plus `MGB_JAVDB_API_KEY`
   switches search/magnets to the mobile JSON endpoints, which carry more fields
   than the HTML page. Requests are signed with
@@ -364,8 +368,11 @@ MGB_AVFAN_SYNC_INTERVAL_MINUTES
 MGB_JAVDB_ENABLED
 MGB_JAVDB_DISCOVERY
 MGB_JAVDB_METADATA
+MGB_JAVDB_RANKING
 MGB_JAVDB_BASE_URL
 MGB_JAVDB_COOKIE
+MGB_JAVDB_MIN_INTERVAL_SECONDS
+MGB_JAVDB_HOURLY_LIMIT
 MGB_JAVDB_APP_ENABLED
 MGB_JAVDB_APP_BASE_URL
 MGB_JAVDB_API_KEY
@@ -471,7 +478,9 @@ Key API groups:
   `ranking_score`, `last_ranked_at`) and adds `reason` (one display line) and
   `has_deliverable_resource`. Raw delivery records, links and target details are
   never exposed;
-- `/api/javdb/search` and `/api/movies/{id}/enrich/javdb` for optional JavDB.
+- `/api/javdb/search`, `/api/movies/{id}/enrich/javdb`,
+  `/api/movies/{id}/javdb/magnets`, `/api/movies/{id}/javdb/deliver`, and
+  `/api/javdb/rankings/latest|sync` for optional JavDB.
 
 Telegram bot commands are `/status`, `/search`, `/push`, and `/subscriptions`.
 Only user IDs in `MGB_TELEGRAM_ALLOWED_USER_IDS` are accepted when the allow-list

@@ -194,11 +194,16 @@
         <div id="search-mode" class="segmented compact" role="group" aria-label="搜索范围">
           <button class="segment is-active" type="button" data-search-mode="local">本地片库</button>
           <button class="segment" type="button" data-search-mode="remote">远程 AVFan</button>
+          <button id="search-mode-javdb" class="segment" type="button" data-search-mode="javdb" hidden>远程 JavDB</button>
         </div>
         <label id="enrich-wrap" class="switch-pill" hidden><span>补全详情</span><input id="search-enrich" class="switch-input" type="checkbox" checked></label>
         <button class="button primary" type="submit">搜索</button>
       </form>
       <div class="content-toolbar">
+        <div id="discover-source-switch" class="segmented compact" role="group" aria-label="榜单数据源" hidden>
+          <button class="segment is-active" type="button" data-discover-source="avfan">AVFan</button>
+          <button class="segment" type="button" data-discover-source="javdb">JavDB</button>
+        </div>
         <div id="discover-kinds" class="segmented scrollable" role="group" aria-label="内容类型">
           <button class="segment is-active" type="button" data-kind="hot_24h">24 小时热度</button>
           <button class="segment" type="button" data-kind="hot_7d">7 天</button>
@@ -207,9 +212,33 @@
           <button class="segment" type="button" data-kind="recommend">为你推荐</button>
           <button class="segment" type="button" data-kind="local">本地片库</button>
         </div>
+        <div id="javdb-ranking-controls" class="javdb-ranking-controls" hidden>
+          <div id="javdb-ranking-categories" class="segmented scrollable" role="group" aria-label="JavDB 榜单类别">
+            <button class="segment is-active" type="button" data-javdb-category="censored">有码榜</button>
+            <button class="segment" type="button" data-javdb-category="uncensored">无码榜</button>
+            <button class="segment" type="button" data-javdb-category="playback">热播榜</button>
+            <button class="segment" type="button" data-javdb-category="top250">Top250</button>
+          </div>
+          <select id="javdb-ranking-period" class="javdb-ranking-select" aria-label="榜单周期">
+            <option value="daily">日榜</option>
+            <option value="weekly">周榜</option>
+            <option value="monthly">月榜</option>
+          </select>
+          <select id="javdb-ranking-year" class="javdb-ranking-select" aria-label="Top250 年份" hidden>
+            <option value="all">全部年份</option>
+            <option value="2026">2026</option>
+            <option value="2025">2025</option>
+            <option value="2024">2024</option>
+            <option value="2023">2023</option>
+            <option value="2022">2022</option>
+            <option value="2021">2021</option>
+            <option value="2020">2020</option>
+          </select>
+        </div>
         <div class="toolbar-end">
           <span id="ranking-meta" class="fine-print">尚未读取</span>
           <span id="search-count" class="fine-print"></span>
+          <button id="sync-javdb-ranking" class="button primary small-button" type="button" hidden>更新当前榜单</button>
           <details id="discover-tools" class="popover-menu">
             <summary class="button subtle small-button popover-trigger">
               <svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg>
@@ -474,6 +503,7 @@
                 <option value="sehuatang_sync">采集</option>
                 <option value="subscription_run">订阅</option>
                 <option value="avfan_ranking">榜单</option>
+                <option value="javdb_ranking">JavDB 榜单</option>
                 <option value="avfan_auto_sync">榜单自动更新</option>
                 <option value="avfan_search">榜单搜索</option>
                 <option value="collection_plan">定时采集</option>
@@ -649,6 +679,104 @@
           <p id="sehuatang-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
           <div class="settings-callout is-note">
             <p>Cookie 使用本机密钥加密存储，接口与页面都不会回显；更换站点地址后立即对新建的采集任务生效。</p>
+          </div>
+        </form>
+
+        <form class="settings-card-clean" data-settings-card="javdb" aria-labelledby="settings-javdb-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-javdb-title">JavDB 配置（可选辅助源）</h2>
+              <p>主数据仍由 AVFan 提供；开启后仅做空缺字段补全、补充搜索、磁力兜底与手动榜单</p>
+            </div>
+            <span id="javdb-status" class="setting-status-pill is-unconfigured">未启用</span>
+          </div>
+          <div id="javdb-guard-alert" class="settings-callout is-warn javdb-guard-alert" hidden>
+            <div class="javdb-guard-row">
+              <p id="javdb-guard-message"></p>
+              <button id="javdb-reset-guard" class="button subtle small-button" type="button">重置保护状态</button>
+            </div>
+          </div>
+          <div class="setting-fields">
+            <div class="toggle-tile is-single">
+              <label class="switch-row">
+                <span class="switch-text"><b>启用 JavDB 辅助数据源</b><small>关闭时隐藏全部 JavDB 入口，不影响主功能且零外部请求</small></span>
+                <input id="setting-javdb-enabled" class="switch-input" type="checkbox">
+              </label>
+            </div>
+            <div id="javdb-sub-switches" class="switch-list" hidden>
+              <label class="switch-row">
+                <span class="switch-text"><b>元数据与封面补全</b><small>仅补全 AVFan 空缺资料，并在封面修复失败时限量回退</small></span>
+                <input id="setting-javdb-metadata" class="switch-input" type="checkbox">
+              </label>
+              <label class="switch-row">
+                <span class="switch-text"><b>搜索与磁力补充</b><small>开启远程 JavDB 搜索及影片详情内按需磁力查询</small></span>
+                <input id="setting-javdb-search" class="switch-input" type="checkbox">
+              </label>
+              <label class="switch-row">
+                <span class="switch-text"><b>补充榜单浏览</b><small>在发现页开启 JavDB 有码/无码/热播/Top250 榜单（仅手动更新）</small></span>
+                <input id="setting-javdb-ranking" class="switch-input" type="checkbox">
+              </label>
+            </div>
+            <div class="setting-field-row">
+              <label class="setting-field" for="setting-javdb-user">账号（用户名 / 邮箱）
+                <input id="setting-javdb-user" type="text" autocomplete="off" spellcheck="false" placeholder="可选，用于 App API 登录">
+                <small class="field-hint">不回显或留空保持不变；配合高级选项中的 API Key 使用</small>
+              </label>
+              <label class="setting-field" for="setting-javdb-pass">密码
+                <input id="setting-javdb-pass" type="password" autocomplete="new-password" placeholder="可选，留空表示不修改">
+                <small class="field-hint">使用本机密钥加密存储，页面与接口均不回显</small>
+              </label>
+            </div>
+            <label class="setting-field" for="setting-javdb-cookie">网页登录 Cookie（可选）
+              <textarea id="setting-javdb-cookie" rows="2" spellcheck="false" placeholder="可选，用于网页通道搜索、详情与 Top250"></textarea>
+              <small class="field-hint">App API（API Key）与网页 Cookie 可任选其一；留空保持不变</small>
+            </label>
+            <details id="javdb-advanced" class="settings-advanced">
+              <summary class="settings-advanced-summary">
+                <span class="settings-advanced-text"><b>高级选项</b><small>App API Key、自定义地址与保守风控参数</small></span>
+                <span id="javdb-advanced-badge" class="settings-advanced-badge" hidden></span>
+                <svg class="icon settings-advanced-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+              </summary>
+              <div class="settings-advanced-body">
+                <label class="setting-field" for="setting-javdb-api-key">App API Key
+                  <input id="setting-javdb-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="可选，填入后优先走 App JSON 接口">
+                  <small class="field-hint">SECAR 不内置硬编码密钥；留空则仅使用网页通道</small>
+                </label>
+                <div class="setting-field-row">
+                  <label class="setting-field" for="setting-javdb-url">网页地址
+                    <input id="setting-javdb-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://javdb.com">
+                  </label>
+                  <label class="setting-field" for="setting-javdb-app-url">App API 地址
+                    <input id="setting-javdb-app-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://jdforrepam.com/api">
+                  </label>
+                </div>
+                <div class="setting-field-row">
+                  <label class="setting-field" for="setting-javdb-interval">最小请求间隔（秒）
+                    <input id="setting-javdb-interval" type="number" min="3" max="60" step="1" value="5">
+                    <small class="field-hint">每次请求还会叠加 1.5~3.5 秒随机抖动</small>
+                  </label>
+                  <label class="setting-field" for="setting-javdb-hourly-limit">每小时请求上限
+                    <input id="setting-javdb-hourly-limit" type="number" min="10" max="120" step="5" value="60">
+                    <small class="field-hint">单并发串行 + 每分钟最多 5 次</small>
+                  </label>
+                </div>
+              </div>
+            </details>
+          </div>
+          <div class="setting-actions">
+            <button id="test-javdb" class="button" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>测试连接
+            </button>
+            <button id="save-javdb" class="button primary" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
+            </button>
+            <button id="clear-javdb" class="button subtle danger-text" type="button" hidden>清除配置</button>
+          </div>
+          <p id="javdb-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
+          <div class="settings-callout is-note">
+            <p>• 公开榜单与磁力优先匿名访问，仅搜索、详情补全和 Top250 附带登录态，尽量减少账号暴露。</p>
+            <p>• 内置保守风控：单并发串行、零盲目重试、429/403 自动冷却 60 分钟，建议在网络代理中为 JavDB 指定固定出口节点。</p>
           </div>
         </form>
 
@@ -1044,8 +1172,8 @@
           <select id="subscription-kind">
             <option value="avfan_ranking">AVFan 榜单</option>
             <option value="avfan_search">AVFan 搜索</option>
-            <option value="javdb_search">JavDB 搜索（可选）</option>
-            <option value="javdb_api_search">JavDB App API（可选）</option>
+            <option id="sub-opt-javdb-search" value="javdb_search" hidden>JavDB 搜索（可选）</option>
+            <option id="sub-opt-javdb-api-search" value="javdb_api_search" hidden>JavDB App API（可选）</option>
             <option value="sehuatang_sync">SeHuaTang 论坛</option>
           </select>
         </label>

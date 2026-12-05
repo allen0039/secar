@@ -82,12 +82,15 @@ type Qbittorrent struct {
 }
 
 type JavDB struct {
-	Enabled     bool     `yaml:"enabled"`
-	BaseURL     string   `yaml:"base_url"`
-	Cookie      string   `yaml:"-"`
-	Discovery   bool     `yaml:"discovery"`
-	Metadata    bool     `yaml:"metadata"`
-	MinInterval Duration `yaml:"min_interval"`
+	Enabled        bool     `yaml:"enabled"`
+	BaseURL        string   `yaml:"base_url"`
+	Cookie         string   `yaml:"-"`
+	Discovery      bool     `yaml:"discovery"`
+	Metadata       bool     `yaml:"metadata"`
+	Ranking        bool     `yaml:"ranking"`
+	MinInterval    Duration `yaml:"min_interval"`
+	MinIntervalSec int      `yaml:"min_interval_seconds"`
+	HourlyLimit    int      `yaml:"hourly_limit"`
 	// App API mode talks to the mobile endpoints (jdSignature + JSON) instead
 	// of scraping the website. It needs a signing key.
 	AppEnabled  bool   `yaml:"app_enabled"`
@@ -200,8 +203,8 @@ func Defaults() Config {
 			},
 			"sehuatang": {BaseURL: "https://sehuatang.net", Proxy: "inherit", MinInterval: Duration(2 * time.Second), Timeout: Duration(30 * time.Second), MaxRetries: 2, MaxBodyBytes: 8 << 20},
 			"agaghhh":   {Proxy: "inherit", MinInterval: Duration(2 * time.Second), Timeout: Duration(30 * time.Second), MaxRetries: 2, MaxBodyBytes: 8 << 20},
-			"javdb":     {BaseURL: "https://javdb.com", Proxy: "inherit", MinInterval: Duration(2 * time.Second), Timeout: Duration(30 * time.Second), MaxRetries: 2, MaxBodyBytes: 8 << 20},
-			"javdbapi":  {BaseURL: "https://jdforrepam.com/api", Proxy: "inherit", MinInterval: Duration(1 * time.Second), Timeout: Duration(20 * time.Second), MaxRetries: 2, MaxBodyBytes: 8 << 20},
+			"javdb":     {BaseURL: "https://javdb.com", Proxy: "inherit", MinInterval: Duration(5 * time.Second), Timeout: Duration(30 * time.Second), MaxRetries: 0, MaxBodyBytes: 8 << 20},
+			"javdbapi":  {BaseURL: "https://jdforrepam.com/api", Proxy: "inherit", MinInterval: Duration(5 * time.Second), Timeout: Duration(20 * time.Second), MaxRetries: 0, MaxBodyBytes: 8 << 20},
 			"emby":      {Proxy: "direct", MinInterval: Duration(500 * time.Millisecond), Timeout: Duration(30 * time.Second), MaxRetries: 2, MaxBodyBytes: 32 << 20},
 			"cover":     {Proxy: "inherit", MinInterval: Duration(200 * time.Millisecond), Timeout: Duration(30 * time.Second), MaxRetries: 2, MaxBodyBytes: 16 << 20},
 			"telegram":  {Proxy: "inherit", MinInterval: Duration(200 * time.Millisecond), Timeout: Duration(35 * time.Second), MaxRetries: 1, MaxBodyBytes: 4 << 20},
@@ -212,9 +215,11 @@ func Defaults() Config {
 		},
 		Qbittorrent: Qbittorrent{SaveRoot: "/downloads"},
 		JavDB: JavDB{
-			BaseURL:     "https://javdb.com",
-			MinInterval: Duration(2 * time.Second),
-			AppBaseURL:  "https://jdforrepam.com/api",
+			BaseURL:        "https://javdb.com",
+			MinInterval:    Duration(5 * time.Second),
+			MinIntervalSec: 5,
+			HourlyLimit:    60,
+			AppBaseURL:     "https://jdforrepam.com/api",
 		},
 		Emby: Emby{
 			Timeout:         Duration(30 * time.Second),
@@ -296,6 +301,20 @@ func applyEnvironment(cfg *Config) error {
 	}
 	if value, ok := os.LookupEnv("MGB_JAVDB_DISCOVERY"); ok {
 		cfg.JavDB.Discovery = parseEnvBool(value)
+	}
+	if value, ok := os.LookupEnv("MGB_JAVDB_RANKING"); ok {
+		cfg.JavDB.Ranking = parseEnvBool(value)
+	}
+	if value, ok := os.LookupEnv("MGB_JAVDB_MIN_INTERVAL_SECONDS"); ok {
+		if sec, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && sec > 0 {
+			cfg.JavDB.MinIntervalSec = sec
+			cfg.JavDB.MinInterval = Duration(time.Duration(sec) * time.Second)
+		}
+	}
+	if value, ok := os.LookupEnv("MGB_JAVDB_HOURLY_LIMIT"); ok {
+		if limit, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && limit > 0 {
+			cfg.JavDB.HourlyLimit = limit
+		}
 	}
 	set("MGB_EMBY_URL", &cfg.Emby.BaseURL)
 	set("MGB_EMBY_API_KEY", &cfg.Emby.APIKey)
@@ -488,8 +507,30 @@ func normalize(cfg *Config) {
 	if cfg.JavDB.BaseURL == "" {
 		cfg.JavDB.BaseURL = "https://javdb.com"
 	}
-	if cfg.JavDB.MinInterval <= 0 {
-		cfg.JavDB.MinInterval = Duration(2 * time.Second)
+	if cfg.JavDB.MinIntervalSec <= 0 {
+		if d := cfg.JavDB.MinInterval.Duration(); d >= 3*time.Second {
+			cfg.JavDB.MinIntervalSec = int(d / time.Second)
+		} else {
+			cfg.JavDB.MinIntervalSec = 5
+		}
+	}
+	if cfg.JavDB.MinIntervalSec < 3 {
+		cfg.JavDB.MinIntervalSec = 3
+	}
+	if cfg.JavDB.MinIntervalSec > 60 {
+		cfg.JavDB.MinIntervalSec = 60
+	}
+	if cfg.JavDB.MinInterval <= 0 || cfg.JavDB.MinInterval.Duration() < 3*time.Second {
+		cfg.JavDB.MinInterval = Duration(time.Duration(cfg.JavDB.MinIntervalSec) * time.Second)
+	}
+	if cfg.JavDB.HourlyLimit <= 0 {
+		cfg.JavDB.HourlyLimit = 60
+	}
+	if cfg.JavDB.HourlyLimit < 10 {
+		cfg.JavDB.HourlyLimit = 10
+	}
+	if cfg.JavDB.HourlyLimit > 120 {
+		cfg.JavDB.HourlyLimit = 120
 	}
 	if cfg.JavDB.Enabled && !cfg.JavDB.Metadata && !cfg.JavDB.Discovery {
 		cfg.JavDB.Metadata = true
@@ -557,8 +598,11 @@ func normalize(cfg *Config) {
 		if src.Timeout == 0 {
 			src.Timeout = cfg.Proxy.RequestTimeout
 		}
-		if src.MaxRetries == 0 {
+		if src.MaxRetries == 0 && name != "javdb" && name != "javdbapi" {
 			src.MaxRetries = 2
+		}
+		if name == "javdb" || name == "javdbapi" {
+			src.MaxRetries = 0
 		}
 		if src.MaxBodyBytes == 0 {
 			src.MaxBodyBytes = 8 << 20

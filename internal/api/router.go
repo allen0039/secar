@@ -21,6 +21,8 @@ import (
 
 	"mgb-light/internal/app"
 	"mgb-light/internal/discovery/avfan"
+	"mgb-light/internal/discovery/javdbapi"
+	"mgb-light/internal/discovery/javdbguard"
 	"mgb-light/internal/dryrun"
 	"mgb-light/internal/fetch"
 	"mgb-light/internal/match"
@@ -118,6 +120,8 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Get("/settings/integrations", s.getIntegrations)
 		apiRouter.Put("/settings/integrations", s.putIntegrations)
 		apiRouter.Post("/settings/integrations/avfan/login", s.loginAVFan)
+		apiRouter.Post("/settings/integrations/javdb/clear", s.clearJavDBSettings)
+		apiRouter.Post("/settings/integrations/javdb/reset-guard", s.resetJavDBGuard)
 		apiRouter.Post("/settings/integrations/test", s.testIntegration)
 		apiRouter.Get("/settings/proxy", s.getProxySettings)
 		apiRouter.Put("/settings/proxy", s.putProxySettings)
@@ -130,7 +134,11 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Get("/rankings", s.listRankings)
 		apiRouter.Get("/movies/{id}", s.getMovie)
 		apiRouter.Post("/movies/{id}/enrich/javdb", s.enrichJavDB)
+		apiRouter.Get("/movies/{id}/javdb/magnets", s.movieJavDBMagnets)
+		apiRouter.Post("/movies/{id}/javdb/deliver", s.deliverJavDBMagnet)
 		apiRouter.Get("/javdb/search", s.searchJavDB)
+		apiRouter.Get("/javdb/rankings/latest", s.latestJavDBRanking)
+		apiRouter.Post("/javdb/rankings/sync", s.syncJavDBRanking)
 		apiRouter.Get("/javdb/app/search", s.searchJavDBAPI)
 		apiRouter.Get("/javdb/app/movies/{id}/magnets", s.javdbAPIMagnets)
 		apiRouter.Get("/push-rules", s.listPushRules)
@@ -423,6 +431,30 @@ func (s *Server) internalError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) fetchOrInternalError(w http.ResponseWriter, err error) {
+	var guardErr *javdbguard.GuardError
+	if errors.As(err, &guardErr) {
+		switch guardErr.Kind {
+		case javdbguard.KindBlocked:
+			writeError(w, http.StatusForbidden, "javdb_blocked", guardErr.Error())
+		case javdbguard.KindCooldown:
+			writeError(w, http.StatusTooManyRequests, "javdb_cooldown", guardErr.Error())
+		default:
+			writeError(w, http.StatusTooManyRequests, "javdb_quota", guardErr.Error())
+		}
+		return
+	}
+	if errors.Is(err, javdbapi.ErrBlocked) {
+		writeError(w, http.StatusForbidden, "javdb_blocked", "JavDB 接口返回账号受限，已暂停请求，请检查账号状态")
+		return
+	}
+	if errors.Is(err, javdbapi.ErrLoginRequired) || errors.Is(err, app.ErrJavDBLoginRequired) {
+		writeError(w, http.StatusUnauthorized, "login_required", err.Error())
+		return
+	}
+	if errors.Is(err, javdbapi.ErrAPIKeyRequired) {
+		writeError(w, http.StatusUnprocessableEntity, "javdb_api_key_required", err.Error())
+		return
+	}
 	var fetchErr *fetch.Error
 	if errors.As(err, &fetchErr) {
 		status := http.StatusBadGateway

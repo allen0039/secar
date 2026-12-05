@@ -1206,6 +1206,14 @@ input[type="checkbox"].switch-input:disabled {
 .discover-search input:focus-visible { outline: none; }
 .content-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin: .8rem 0 .85rem; flex-wrap: wrap; }
 .toolbar-end { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; }
+.javdb-ranking-controls { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.javdb-ranking-select { min-height: 2rem; width: auto; min-width: 5.5rem; padding: .24rem .6rem; font-size: .75rem; border-radius: 999px; }
+.javdb-guard-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+.javdb-guard-row p { flex: 1; min-width: 12rem; }
+.javdb-magnet-head { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; margin-bottom: .55rem; }
+.javdb-magnet-head h3 { margin: 0; }
+.javdb-magnet-body { display: grid; gap: .45rem; }
+.javdb-magnet-badges { display: inline-flex; align-items: center; gap: .28rem; flex-wrap: wrap; }
 
 /* Resource Pool Stats & Unified 2-Row Filter Dock */
 .stat-strip {

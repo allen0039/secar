@@ -303,3 +303,17 @@ func HashName(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
+
+// RemoteMagnet represents an on-demand supplemental magnet candidate fetched
+// from a secondary source without persisting it to the local resource pool.
+type RemoteMagnet struct {
+	URI           string `json:"uri"`
+	Hash          string `json:"hash,omitempty"`
+	Name          string `json:"name,omitempty"`
+	SizeText      string `json:"size_text,omitempty"`
+	SizeBytes     int64  `json:"size_bytes,omitempty"`
+	HD            bool   `json:"hd,omitempty"`
+	Subtitle      bool   `json:"subtitle,omitempty"`
+	PublishedAt   string `json:"published_at,omitempty"`
+	AlreadyInPool bool   `json:"already_in_pool,omitempty"`
+}

@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,52 +35,102 @@ type Settings struct {
 	CD2Username        string `json:"cd2_username,omitempty"`
 	CD2Password        string `json:"cd2_password,omitempty"`
 	CD2SaveDir         string `json:"cd2_save_dir"`
-	AutoSync           bool   `json:"auto_sync"`
-	SyncIntervalMin    int    `json:"sync_interval_minutes"`
+	AutoSync               bool   `json:"auto_sync"`
+	SyncIntervalMin        int    `json:"sync_interval_minutes"`
+	JavDBEnabled           bool   `json:"javdb_enabled"`
+	JavDBMetadata          bool   `json:"javdb_metadata"`
+	JavDBSearch            bool   `json:"javdb_search"`
+	JavDBRanking           bool   `json:"javdb_ranking"`
+	JavDBBaseURL           string `json:"javdb_base_url,omitempty"`
+	JavDBCookie            string `json:"javdb_cookie,omitempty"`
+	JavDBAppBaseURL        string `json:"javdb_app_base_url,omitempty"`
+	JavDBAppKey            string `json:"javdb_app_key,omitempty"`
+	JavDBAppUsername       string `json:"javdb_app_username,omitempty"`
+	JavDBAppPassword       string `json:"javdb_app_password,omitempty"`
+	JavDBDeviceID          string `json:"javdb_device_id,omitempty"`
+	JavDBAppToken          string `json:"javdb_app_token,omitempty"`
+	JavDBAppTokenExpiresAt string `json:"javdb_app_token_expires_at,omitempty"`
+	JavDBMinIntervalSec    int    `json:"javdb_min_interval_seconds,omitempty"`
+	JavDBHourlyLimit       int    `json:"javdb_hourly_limit,omitempty"`
 }
 
 type View struct {
-	AVFanBaseURL           string `json:"avfan_base_url"`
-	AVFanCookiePresent     bool   `json:"avfan_cookie_present"`
-	SehuatangBaseURL       string `json:"sehuatang_base_url"`
-	SehuatangCookiePresent bool   `json:"sehuatang_cookie_present"`
-	SehuatangForumID       string `json:"sehuatang_forum_id"`
-	QBittorrentURL         string `json:"qbittorrent_url"`
-	QBittorrentUser        string `json:"qbittorrent_user"`
-	QBittorrentPassPresent bool   `json:"qbittorrent_password_present"`
-	QBittorrentSaveDir     string `json:"qbittorrent_save_dir"`
-	CD2URL                 string `json:"cd2_url"`
-	CD2AuthMode            string `json:"cd2_auth_mode"`
-	CD2TokenPresent        bool   `json:"cd2_token_present"`
-	CD2Username            string `json:"cd2_username"`
-	CD2PasswordPresent     bool   `json:"cd2_password_present"`
-	CD2SaveDir             string `json:"cd2_save_dir"`
-	AutoSync               bool   `json:"auto_sync"`
-	SyncIntervalMin        int    `json:"sync_interval_minutes"`
-	IntegratedSourcesReady bool   `json:"integrated_sources_ready"`
-	QBittorrentReady       bool   `json:"qbittorrent_ready"`
-	CD2Ready               bool   `json:"cd2_ready"`
-	LoadWarning            string `json:"load_warning,omitempty"`
+	AVFanBaseURL            string `json:"avfan_base_url"`
+	AVFanCookiePresent      bool   `json:"avfan_cookie_present"`
+	SehuatangBaseURL        string `json:"sehuatang_base_url"`
+	SehuatangCookiePresent  bool   `json:"sehuatang_cookie_present"`
+	SehuatangForumID        string `json:"sehuatang_forum_id"`
+	QBittorrentURL          string `json:"qbittorrent_url"`
+	QBittorrentUser         string `json:"qbittorrent_user"`
+	QBittorrentPassPresent  bool   `json:"qbittorrent_password_present"`
+	QBittorrentSaveDir      string `json:"qbittorrent_save_dir"`
+	CD2URL                  string `json:"cd2_url"`
+	CD2AuthMode             string `json:"cd2_auth_mode"`
+	CD2TokenPresent         bool   `json:"cd2_token_present"`
+	CD2Username             string `json:"cd2_username"`
+	CD2PasswordPresent      bool   `json:"cd2_password_present"`
+	CD2SaveDir              string `json:"cd2_save_dir"`
+	AutoSync                bool   `json:"auto_sync"`
+	SyncIntervalMin         int    `json:"sync_interval_minutes"`
+	IntegratedSourcesReady  bool   `json:"integrated_sources_ready"`
+	QBittorrentReady        bool   `json:"qbittorrent_ready"`
+	CD2Ready                bool   `json:"cd2_ready"`
+	JavDBEnabled            bool   `json:"javdb_enabled"`
+	JavDBMetadata           bool   `json:"javdb_metadata"`
+	JavDBSearch             bool   `json:"javdb_search"`
+	JavDBRanking            bool   `json:"javdb_ranking"`
+	JavDBBaseURL            string `json:"javdb_base_url"`
+	JavDBAppBaseURL         string `json:"javdb_app_base_url"`
+	JavDBCookiePresent      bool   `json:"javdb_cookie_present"`
+	JavDBAppKeyPresent      bool   `json:"javdb_app_key_present"`
+	JavDBAppUsernamePresent bool   `json:"javdb_app_username_present"`
+	JavDBAppPasswordPresent bool   `json:"javdb_app_password_present"`
+	JavDBAppReady           bool   `json:"javdb_app_ready"`
+	JavDBHasLogin           bool   `json:"javdb_has_login"`
+	JavDBActiveChannel      string `json:"javdb_active_channel"`
+	JavDBConfigured         bool   `json:"javdb_configured"`
+	JavDBMinIntervalSec     int    `json:"javdb_min_interval_seconds"`
+	JavDBHourlyLimit        int    `json:"javdb_hourly_limit"`
+	JavDBGuardState         string `json:"javdb_guard_state,omitempty"`
+	JavDBGuardReason        string `json:"javdb_guard_reason,omitempty"`
+	JavDBCooldownUntil      string `json:"javdb_cooldown_until,omitempty"`
+	JavDBMinuteUsed         int    `json:"javdb_minute_used"`
+	JavDBMinuteLimit        int    `json:"javdb_minute_limit"`
+	JavDBHourUsed           int    `json:"javdb_hour_used"`
+	JavDBHourLimit          int    `json:"javdb_hour_limit"`
+	LoadWarning             string `json:"load_warning,omitempty"`
 }
 
 type Update struct {
-	AVFanBaseURL       string `json:"avfan_base_url"`
-	AVFanCookie        string `json:"avfan_cookie"`
-	SehuatangBaseURL   string `json:"sehuatang_base_url"`
-	SehuatangCookie    string `json:"sehuatang_cookie"`
-	SehuatangForumID   string `json:"sehuatang_forum_id"`
-	QBittorrentURL     string `json:"qbittorrent_url"`
-	QBittorrentUser    string `json:"qbittorrent_user"`
-	QBittorrentPass    string `json:"qbittorrent_password"`
-	QBittorrentSaveDir string `json:"qbittorrent_save_dir"`
-	CD2URL             string `json:"cd2_url"`
-	CD2AuthMode        string `json:"cd2_auth_mode"`
-	CD2Token           string `json:"cd2_token"`
-	CD2Username        string `json:"cd2_username"`
-	CD2Password        string `json:"cd2_password"`
-	CD2SaveDir         string `json:"cd2_save_dir"`
-	AutoSync           bool   `json:"auto_sync"`
-	SyncIntervalMin    int    `json:"sync_interval_minutes"`
+	AVFanBaseURL        string `json:"avfan_base_url"`
+	AVFanCookie         string `json:"avfan_cookie"`
+	SehuatangBaseURL    string `json:"sehuatang_base_url"`
+	SehuatangCookie     string `json:"sehuatang_cookie"`
+	SehuatangForumID    string `json:"sehuatang_forum_id"`
+	QBittorrentURL      string `json:"qbittorrent_url"`
+	QBittorrentUser     string `json:"qbittorrent_user"`
+	QBittorrentPass     string `json:"qbittorrent_password"`
+	QBittorrentSaveDir  string `json:"qbittorrent_save_dir"`
+	CD2URL              string `json:"cd2_url"`
+	CD2AuthMode         string `json:"cd2_auth_mode"`
+	CD2Token            string `json:"cd2_token"`
+	CD2Username         string `json:"cd2_username"`
+	CD2Password         string `json:"cd2_password"`
+	CD2SaveDir          string `json:"cd2_save_dir"`
+	AutoSync            bool   `json:"auto_sync"`
+	SyncIntervalMin     int    `json:"sync_interval_minutes"`
+	JavDBEnabled        *bool  `json:"javdb_enabled,omitempty"`
+	JavDBMetadata       *bool  `json:"javdb_metadata,omitempty"`
+	JavDBSearch         *bool  `json:"javdb_search,omitempty"`
+	JavDBRanking        *bool  `json:"javdb_ranking,omitempty"`
+	JavDBBaseURL        string `json:"javdb_base_url"`
+	JavDBCookie         string `json:"javdb_cookie"`
+	JavDBAppBaseURL     string `json:"javdb_app_base_url"`
+	JavDBAppKey         string `json:"javdb_app_key"`
+	JavDBAppUsername    string `json:"javdb_app_username"`
+	JavDBAppPassword    string `json:"javdb_app_password"`
+	JavDBMinIntervalSec *int   `json:"javdb_min_interval_seconds,omitempty"`
+	JavDBHourlyLimit    *int   `json:"javdb_hourly_limit,omitempty"`
 }
 
 type SettingStore interface {
@@ -109,31 +160,69 @@ func Bootstrap(cfg config.Config) Settings {
 	if strings.TrimSpace(qbRoot) == "" {
 		qbRoot = "/downloads"
 	}
+	javdbBaseURL := firstNonEmpty(cfg.JavDB.BaseURL, cfg.Sources["javdb"].BaseURL)
+	if javdbBaseURL == "" {
+		javdbBaseURL = "https://javdb.com"
+	}
+	javdbAppBaseURL := firstNonEmpty(cfg.JavDB.AppBaseURL, cfg.Sources["javdbapi"].BaseURL)
+	if javdbAppBaseURL == "" {
+		javdbAppBaseURL = "https://jdforrepam.com/api"
+	}
+	javdbEnabled := cfg.JavDB.Enabled || cfg.JavDB.AppEnabled
+	javdbMetadata := cfg.JavDB.Metadata
+	javdbSearch := cfg.JavDB.Discovery
+	if !javdbEnabled && !javdbMetadata && !javdbSearch {
+		javdbMetadata = true
+		javdbSearch = true
+	}
+	javdbInterval := cfg.JavDB.MinIntervalSec
+	if javdbInterval <= 0 {
+		if d := cfg.JavDB.MinInterval.Duration(); d >= 3*time.Second {
+			javdbInterval = int(d / time.Second)
+		} else {
+			javdbInterval = 5
+		}
+	}
+	javdbInterval = clampInt(javdbInterval, 3, 60)
+	javdbHourly := cfg.JavDB.HourlyLimit
+	if javdbHourly <= 0 {
+		javdbHourly = 60
+	}
+	javdbHourly = clampInt(javdbHourly, 10, 120)
 	return Settings{
-		AVFanBaseURL:       strings.TrimRight(avfanURL, "/"),
-		AVFanCookie:        strings.TrimSpace(cfg.AVFanCookie),
-		SehuatangBaseURL:   strings.TrimRight(sehuatangURL, "/"),
-		SehuatangCookie:    cfg.SehuatangCookie,
-		SehuatangForumID:   "103",
-		QBittorrentURL:     strings.TrimRight(cfg.Qbittorrent.URL, "/"),
-		QBittorrentUser:    cfg.Qbittorrent.Username,
-		QBittorrentPass:    cfg.Qbittorrent.Password,
-		QBittorrentSaveDir: strings.TrimRight(qbRoot, "/"),
-		CD2URL:             strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_URL")), "/"),
-		CD2AuthMode:        strings.ToLower(strings.TrimSpace(os.Getenv("MGB_CD2_AUTH_MODE"))),
-		CD2Token:           strings.TrimSpace(os.Getenv("MGB_CD2_TOKEN")),
-		CD2Username:        strings.TrimSpace(os.Getenv("MGB_CD2_USERNAME")),
-		CD2Password:        os.Getenv("MGB_CD2_PASSWORD"),
-		CD2SaveDir:         strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_SAVE_DIR")), "/"),
-		AutoSync:           envBool("MGB_AVFAN_AUTO_SYNC", true),
-		SyncIntervalMin:    envInt("MGB_AVFAN_SYNC_INTERVAL_MINUTES", 30),
+		AVFanBaseURL:        strings.TrimRight(avfanURL, "/"),
+		AVFanCookie:         strings.TrimSpace(cfg.AVFanCookie),
+		SehuatangBaseURL:    strings.TrimRight(sehuatangURL, "/"),
+		SehuatangCookie:     cfg.SehuatangCookie,
+		SehuatangForumID:    "103",
+		QBittorrentURL:      strings.TrimRight(cfg.Qbittorrent.URL, "/"),
+		QBittorrentUser:     cfg.Qbittorrent.Username,
+		QBittorrentPass:     cfg.Qbittorrent.Password,
+		QBittorrentSaveDir:  strings.TrimRight(qbRoot, "/"),
+		CD2URL:              strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_URL")), "/"),
+		CD2AuthMode:         strings.ToLower(strings.TrimSpace(os.Getenv("MGB_CD2_AUTH_MODE"))),
+		CD2Token:            strings.TrimSpace(os.Getenv("MGB_CD2_TOKEN")),
+		CD2Username:         strings.TrimSpace(os.Getenv("MGB_CD2_USERNAME")),
+		CD2Password:         os.Getenv("MGB_CD2_PASSWORD"),
+		CD2SaveDir:          strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_SAVE_DIR")), "/"),
+		AutoSync:            envBool("MGB_AVFAN_AUTO_SYNC", true),
+		SyncIntervalMin:     envInt("MGB_AVFAN_SYNC_INTERVAL_MINUTES", 30),
+		JavDBEnabled:        javdbEnabled,
+		JavDBMetadata:       javdbMetadata,
+		JavDBSearch:         javdbSearch,
+		JavDBRanking:        cfg.JavDB.Ranking,
+		JavDBBaseURL:        strings.TrimRight(javdbBaseURL, "/"),
+		JavDBCookie:         strings.TrimSpace(cfg.JavDB.Cookie),
+		JavDBAppBaseURL:     strings.TrimRight(javdbAppBaseURL, "/"),
+		JavDBAppKey:         strings.TrimSpace(cfg.JavDB.AppKey),
+		JavDBAppUsername:    strings.TrimSpace(cfg.JavDB.AppUsername),
+		JavDBAppPassword:    strings.TrimSpace(cfg.JavDB.AppPassword),
+		JavDBMinIntervalSec: javdbInterval,
+		JavDBHourlyLimit:    javdbHourly,
 	}
 }
 
 func NewManager(ctx context.Context, settingStore SettingStore, cfg config.Config) *Manager {
-	if settings := Bootstrap(cfg); settings.QBittorrentSaveDir == "" {
-		settings.QBittorrentSaveDir = "/downloads"
-	}
 	manager := &Manager{store: settingStore, current: Bootstrap(cfg)}
 	manager.bootstrap = manager.current
 	data, _, err := settingStore.LoadSetting(ctx, DBKey)
@@ -148,12 +237,55 @@ func NewManager(ctx context.Context, settingStore SettingStore, cfg config.Confi
 		manager.loadWarning = "stored integration settings are corrupt; environment defaults are active"
 		return manager
 	}
+	applyJavDBDefaults(&settings, manager.bootstrap)
 	if err := Validate(settings); err != nil {
 		manager.loadWarning = "stored integration settings failed validation; environment defaults are active"
 		return manager
 	}
 	manager.current = settings
 	return manager
+}
+
+func applyJavDBDefaults(settings *Settings, bootstrap Settings) {
+	legacyUnset := strings.TrimSpace(settings.JavDBBaseURL) == "" &&
+		strings.TrimSpace(settings.JavDBAppBaseURL) == "" &&
+		settings.JavDBMinIntervalSec == 0 &&
+		settings.JavDBHourlyLimit == 0 &&
+		!settings.JavDBEnabled &&
+		!settings.JavDBMetadata &&
+		!settings.JavDBSearch &&
+		!settings.JavDBRanking &&
+		strings.TrimSpace(settings.JavDBCookie) == "" &&
+		strings.TrimSpace(settings.JavDBAppKey) == "" &&
+		strings.TrimSpace(settings.JavDBAppUsername) == "" &&
+		strings.TrimSpace(settings.JavDBAppPassword) == ""
+	if legacyUnset {
+		settings.JavDBEnabled = bootstrap.JavDBEnabled
+		settings.JavDBMetadata = bootstrap.JavDBMetadata
+		settings.JavDBSearch = bootstrap.JavDBSearch
+		settings.JavDBRanking = bootstrap.JavDBRanking
+		settings.JavDBBaseURL = bootstrap.JavDBBaseURL
+		settings.JavDBCookie = bootstrap.JavDBCookie
+		settings.JavDBAppBaseURL = bootstrap.JavDBAppBaseURL
+		settings.JavDBAppKey = bootstrap.JavDBAppKey
+		settings.JavDBAppUsername = bootstrap.JavDBAppUsername
+		settings.JavDBAppPassword = bootstrap.JavDBAppPassword
+		settings.JavDBMinIntervalSec = bootstrap.JavDBMinIntervalSec
+		settings.JavDBHourlyLimit = bootstrap.JavDBHourlyLimit
+		return
+	}
+	if strings.TrimSpace(settings.JavDBBaseURL) == "" {
+		settings.JavDBBaseURL = firstNonEmpty(bootstrap.JavDBBaseURL, "https://javdb.com")
+	}
+	if strings.TrimSpace(settings.JavDBAppBaseURL) == "" {
+		settings.JavDBAppBaseURL = firstNonEmpty(bootstrap.JavDBAppBaseURL, "https://jdforrepam.com/api")
+	}
+	if settings.JavDBMinIntervalSec == 0 {
+		settings.JavDBMinIntervalSec = clampInt(bootstrap.JavDBMinIntervalSec, 3, 60)
+	}
+	if settings.JavDBHourlyLimit == 0 {
+		settings.JavDBHourlyLimit = clampInt(bootstrap.JavDBHourlyLimit, 10, 120)
+	}
 }
 
 func (m *Manager) Settings() Settings {
@@ -169,6 +301,33 @@ func (m *Manager) View() View {
 }
 
 func makeView(settings Settings, loadWarning string) View {
+	cookiePresent := strings.TrimSpace(settings.JavDBCookie) != ""
+	keyPresent := strings.TrimSpace(settings.JavDBAppKey) != ""
+	userPresent := strings.TrimSpace(settings.JavDBAppUsername) != ""
+	passPresent := strings.TrimSpace(settings.JavDBAppPassword) != ""
+	appReady := keyPresent
+	hasLogin := cookiePresent || (keyPresent && userPresent && passPresent)
+	activeChannel := ""
+	if settings.JavDBEnabled {
+		if keyPresent {
+			activeChannel = "app"
+		} else {
+			activeChannel = "web"
+		}
+	}
+	configured := settings.JavDBEnabled || cookiePresent || keyPresent || userPresent || passPresent
+	intervalSec := settings.JavDBMinIntervalSec
+	if intervalSec <= 0 {
+		intervalSec = 5
+	}
+	hourlyLimit := settings.JavDBHourlyLimit
+	if hourlyLimit <= 0 {
+		hourlyLimit = 60
+	}
+	minuteLimit := 5
+	if hourlyLimit < minuteLimit {
+		minuteLimit = hourlyLimit
+	}
 	return View{
 		AVFanBaseURL:           settings.AVFanBaseURL,
 		AVFanCookiePresent:     strings.TrimSpace(settings.AVFanCookie) != "",
@@ -192,8 +351,26 @@ func makeView(settings Settings, loadWarning string) View {
 		QBittorrentReady: strings.TrimSpace(settings.QBittorrentURL) != "" &&
 			strings.TrimSpace(settings.QBittorrentUser) != "" &&
 			strings.TrimSpace(settings.QBittorrentPass) != "",
-		CD2Ready:    strings.TrimSpace(settings.CD2URL) != "" && cd2CredentialsPresent(settings),
-		LoadWarning: loadWarning,
+		CD2Ready:                strings.TrimSpace(settings.CD2URL) != "" && cd2CredentialsPresent(settings),
+		JavDBEnabled:            settings.JavDBEnabled,
+		JavDBMetadata:           settings.JavDBMetadata,
+		JavDBSearch:             settings.JavDBSearch,
+		JavDBRanking:            settings.JavDBRanking,
+		JavDBBaseURL:            firstNonEmpty(settings.JavDBBaseURL, "https://javdb.com"),
+		JavDBAppBaseURL:         firstNonEmpty(settings.JavDBAppBaseURL, "https://jdforrepam.com/api"),
+		JavDBCookiePresent:      cookiePresent,
+		JavDBAppKeyPresent:      keyPresent,
+		JavDBAppUsernamePresent: userPresent,
+		JavDBAppPasswordPresent: passPresent,
+		JavDBAppReady:           appReady,
+		JavDBHasLogin:           hasLogin,
+		JavDBActiveChannel:      activeChannel,
+		JavDBConfigured:         configured,
+		JavDBMinIntervalSec:     intervalSec,
+		JavDBHourlyLimit:        hourlyLimit,
+		JavDBMinuteLimit:        minuteLimit,
+		JavDBHourLimit:          hourlyLimit,
+		LoadWarning:             loadWarning,
 	}
 }
 
@@ -220,6 +397,40 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	if update.SyncIntervalMin > 0 {
 		next.SyncIntervalMin = update.SyncIntervalMin
 	}
+	if update.JavDBEnabled != nil {
+		next.JavDBEnabled = *update.JavDBEnabled
+	}
+	if update.JavDBMetadata != nil {
+		next.JavDBMetadata = *update.JavDBMetadata
+	}
+	if update.JavDBSearch != nil {
+		next.JavDBSearch = *update.JavDBSearch
+	}
+	if update.JavDBRanking != nil {
+		next.JavDBRanking = *update.JavDBRanking
+	}
+	next.JavDBBaseURL = strings.TrimRight(firstNonEmpty(update.JavDBBaseURL, next.JavDBBaseURL), "/")
+	next.JavDBCookie = firstNonEmpty(update.JavDBCookie, next.JavDBCookie)
+	next.JavDBAppBaseURL = strings.TrimRight(firstNonEmpty(update.JavDBAppBaseURL, next.JavDBAppBaseURL), "/")
+	next.JavDBAppKey = firstNonEmpty(update.JavDBAppKey, next.JavDBAppKey)
+	next.JavDBAppUsername = firstNonEmpty(update.JavDBAppUsername, next.JavDBAppUsername)
+	next.JavDBAppPassword = firstNonEmpty(update.JavDBAppPassword, next.JavDBAppPassword)
+	if update.JavDBMinIntervalSec != nil && *update.JavDBMinIntervalSec > 0 {
+		next.JavDBMinIntervalSec = *update.JavDBMinIntervalSec
+	}
+	if update.JavDBHourlyLimit != nil && *update.JavDBHourlyLimit > 0 {
+		next.JavDBHourlyLimit = *update.JavDBHourlyLimit
+	}
+	if next.JavDBAppBaseURL != m.current.JavDBAppBaseURL ||
+		next.JavDBAppKey != m.current.JavDBAppKey ||
+		next.JavDBAppUsername != m.current.JavDBAppUsername ||
+		next.JavDBAppPassword != m.current.JavDBAppPassword {
+		next.JavDBAppToken = ""
+		next.JavDBAppTokenExpiresAt = ""
+	}
+	if next.JavDBDeviceID == "" && (next.JavDBAppKey != "" || next.JavDBAppUsername != "") {
+		next.JavDBDeviceID = newUUIDv4()
+	}
 	if err := Validate(next); err != nil {
 		return View{}, err
 	}
@@ -233,6 +444,72 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	m.current = next
 	m.loadWarning = ""
 	return makeView(next, ""), nil
+}
+
+func (m *Manager) ClearJavDB(ctx context.Context) (View, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := m.current
+	next.JavDBEnabled = false
+	next.JavDBMetadata = true
+	next.JavDBSearch = true
+	next.JavDBRanking = false
+	next.JavDBBaseURL = "https://javdb.com"
+	next.JavDBCookie = ""
+	next.JavDBAppBaseURL = "https://jdforrepam.com/api"
+	next.JavDBAppKey = ""
+	next.JavDBAppUsername = ""
+	next.JavDBAppPassword = ""
+	next.JavDBDeviceID = ""
+	next.JavDBAppToken = ""
+	next.JavDBAppTokenExpiresAt = ""
+	next.JavDBMinIntervalSec = 5
+	next.JavDBHourlyLimit = 60
+	if err := Validate(next); err != nil {
+		return View{}, err
+	}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return View{}, errors.New("encode integration settings")
+	}
+	if err := m.store.SaveSetting(ctx, DBKey, encoded, true); err != nil {
+		return View{}, fmt.Errorf("clear JavDB integration settings: %w", err)
+	}
+	m.current = next
+	m.loadWarning = ""
+	return makeView(next, ""), nil
+}
+
+func (m *Manager) SaveJavDBSession(ctx context.Context, deviceID, token string, expiresAt time.Time) error {
+	deviceID = strings.TrimSpace(deviceID)
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := m.current
+	if next.JavDBAppKey == "" {
+		return nil
+	}
+	if deviceID != "" {
+		next.JavDBDeviceID = deviceID
+	}
+	next.JavDBAppToken = token
+	if !expiresAt.IsZero() {
+		next.JavDBAppTokenExpiresAt = expiresAt.UTC().Format(time.RFC3339)
+	} else {
+		next.JavDBAppTokenExpiresAt = ""
+	}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return errors.New("encode JavDB session")
+	}
+	if err := m.store.SaveSetting(ctx, DBKey, encoded, true); err != nil {
+		return fmt.Errorf("save JavDB session: %w", err)
+	}
+	m.current = next
+	return nil
 }
 
 func (m *Manager) SetAVFanCookie(ctx context.Context, cookie string) (View, error) {
@@ -274,6 +551,8 @@ func Validate(settings Settings) error {
 	for label, raw := range map[string]string{
 		"AVFan base URL":       settings.AVFanBaseURL,
 		"SeHuaTang base URL":   settings.SehuatangBaseURL,
+		"JavDB base URL":       settings.JavDBBaseURL,
+		"JavDB App base URL":   settings.JavDBAppBaseURL,
 		"qBittorrent URL":      settings.QBittorrentURL,
 		"CloudDrive2 endpoint": settings.CD2URL,
 	} {
@@ -312,6 +591,24 @@ func Validate(settings Settings) error {
 		if err != nil || forumID < 1 || forumID > 99999 {
 			return errors.New("SeHuaTang forum id must be a positive integer")
 		}
+	}
+	if len(settings.JavDBCookie) > 16<<10 || strings.ContainsAny(settings.JavDBCookie, "\r\n") {
+		return errors.New("JavDB cookie is invalid")
+	}
+	if strings.ContainsAny(settings.JavDBAppUsername, "\r\n") || len(settings.JavDBAppUsername) > 320 {
+		return errors.New("JavDB username is invalid")
+	}
+	if strings.ContainsAny(settings.JavDBAppKey, "\r\n") || len(settings.JavDBAppKey) > 512 {
+		return errors.New("JavDB API key is invalid")
+	}
+	if strings.ContainsAny(settings.JavDBAppPassword, "\r\n") || len(settings.JavDBAppPassword) > 1024 {
+		return errors.New("JavDB password is invalid")
+	}
+	if settings.JavDBMinIntervalSec != 0 && (settings.JavDBMinIntervalSec < 3 || settings.JavDBMinIntervalSec > 60) {
+		return errors.New("JavDB min interval must be between 3 and 60 seconds")
+	}
+	if settings.JavDBHourlyLimit != 0 && (settings.JavDBHourlyLimit < 10 || settings.JavDBHourlyLimit > 120) {
+		return errors.New("JavDB hourly limit must be between 10 and 120 requests")
 	}
 	return nil
 }
@@ -370,4 +667,25 @@ func envInt(name string, fallback int) int {
 		return fallback
 	}
 	return value
+}
+
+func clampInt(value, minValue, maxValue int) int {
+	if value < minValue {
+		return minValue
+	}
+	if value > maxValue {
+		return maxValue
+	}
+	return value
+}
+
+func newUUIDv4() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Sprintf("secar-%d", time.Now().UnixNano())
+	}
+	raw[6] = (raw[6] & 0x0f) | 0x40
+	raw[8] = (raw[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16])
 }

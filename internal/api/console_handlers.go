@@ -15,6 +15,8 @@ import (
 	"mgb-light/internal/delivery/cd2"
 	qbittorrent "mgb-light/internal/delivery/qbittorrent"
 	"mgb-light/internal/discovery/avfan"
+	"mgb-light/internal/discovery/javdbapi"
+	"mgb-light/internal/discovery/javdbguard"
 	"mgb-light/internal/discovery/sehuatang"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/fetch"
@@ -51,7 +53,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	deliveries, _ := s.App.Store.DeliveryJobs(ctx, 12)
 	writeJSON(w, http.StatusOK, dashboardView{
 		CSRFToken: token, Version: s.Version, Migration: migration,
-		Counts: counts, Integrations: s.App.Integrations.View(),
+		Counts: counts, Integrations: s.App.IntegrationsView(),
 		Ranking: ranking, Tasks: s.App.Tasks.Recent(12), Deliveries: deliveries,
 	})
 }
@@ -507,7 +509,7 @@ func (s *Server) retryDelivery(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getIntegrations(w http.ResponseWriter, r *http.Request) {
 	token := s.ensureCSRF(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"settings": s.App.Integrations.View(), "csrf_token": token,
+		"settings": s.App.IntegrationsView(), "csrf_token": token,
 	})
 }
 
@@ -517,13 +519,37 @@ func (s *Server) putIntegrations(w http.ResponseWriter, r *http.Request) {
 		writeRequestError(w, err, "invalid_json", "invalid integration settings")
 		return
 	}
-	view, err := s.App.Integrations.Update(r.Context(), update)
-	if err != nil {
+	prev := s.App.Integrations.Settings()
+	if _, err := s.App.Integrations.Update(r.Context(), update); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_integration_settings", err.Error())
 		return
 	}
+	next := s.App.Integrations.Settings()
+	clearBreaker := (!prev.JavDBEnabled && next.JavDBEnabled) ||
+		prev.JavDBCookie != next.JavDBCookie ||
+		prev.JavDBAppKey != next.JavDBAppKey ||
+		prev.JavDBAppUsername != next.JavDBAppUsername ||
+		prev.JavDBAppPassword != next.JavDBAppPassword ||
+		prev.JavDBBaseURL != next.JavDBBaseURL ||
+		prev.JavDBAppBaseURL != next.JavDBAppBaseURL
+	s.App.ResetJavDBRuntime(clearBreaker)
 	token := s.ensureCSRF(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"settings": view, "csrf_token": token})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": s.App.IntegrationsView(), "csrf_token": token})
+}
+
+func (s *Server) clearJavDBSettings(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.App.ClearJavDBSettings(r.Context()); err != nil {
+		writeError(w, http.StatusBadRequest, "clear_javdb_failed", proxy.RedactText(err.Error()))
+		return
+	}
+	token := s.ensureCSRF(w, r)
+	writeJSON(w, http.StatusOK, map[string]any{"settings": s.App.IntegrationsView(), "csrf_token": token})
+}
+
+func (s *Server) resetJavDBGuard(w http.ResponseWriter, r *http.Request) {
+	s.App.ResetJavDBRuntime(true)
+	token := s.ensureCSRF(w, r)
+	writeJSON(w, http.StatusOK, map[string]any{"settings": s.App.IntegrationsView(), "csrf_token": token})
 }
 
 type avfanLoginRequest struct {
@@ -536,16 +562,15 @@ func (s *Server) loginAVFan(w http.ResponseWriter, r *http.Request) {
 		writeRequestError(w, err, "invalid_json", "invalid AVFan login request")
 		return
 	}
-	view, err := s.App.LoginAVFan(r.Context(), request.Cookie)
-	if errors.Is(err, app.ErrAVFanSessionInvalid) {
-		writeError(w, http.StatusUnauthorized, "login_required", "AVFan login session is invalid or expired")
-		return
-	}
-	if errors.Is(err, app.ErrAVFanCookieIncomplete) {
-		writeError(w, http.StatusBadRequest, "avfan_cookie_incomplete", "AVFan cookie must include remember_token; copy the full Cookie request header instead of only the sess_af value")
-		return
-	}
-	if err != nil {
+	if _, err := s.App.LoginAVFan(r.Context(), request.Cookie); err != nil {
+		if errors.Is(err, app.ErrAVFanSessionInvalid) {
+			writeError(w, http.StatusUnauthorized, "login_required", "AVFan login session is invalid or expired")
+			return
+		}
+		if errors.Is(err, app.ErrAVFanCookieIncomplete) {
+			writeError(w, http.StatusBadRequest, "avfan_cookie_incomplete", "AVFan cookie must include remember_token; copy the full Cookie request header instead of only the sess_af value")
+			return
+		}
 		var fetchErr *fetch.Error
 		if errors.As(err, &fetchErr) {
 			s.fetchOrInternalError(w, err)
@@ -556,7 +581,7 @@ func (s *Server) loginAVFan(w http.ResponseWriter, r *http.Request) {
 	}
 	token := s.ensureCSRF(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"settings": view, "csrf_token": token, "logged_in": true,
+		"settings": s.App.IntegrationsView(), "csrf_token": token, "logged_in": true,
 	})
 }
 
@@ -593,8 +618,31 @@ func (s *Server) testIntegration(w http.ResponseWriter, r *http.Request) {
 			s.writeDeliveryError(w, err)
 			return
 		}
+	case "javdb":
+		result, err := s.App.TestJavDBConnection(r.Context())
+		if err != nil {
+			var guardErr *javdbguard.GuardError
+			var fetchErr *fetch.Error
+			if errors.As(err, &guardErr) || errors.As(err, &fetchErr) ||
+				errors.Is(err, javdbapi.ErrBlocked) || errors.Is(err, javdbapi.ErrLoginRequired) ||
+				errors.Is(err, javdbapi.ErrAPIKeyRequired) {
+				s.fetchOrInternalError(w, err)
+				return
+			}
+			writeError(w, http.StatusBadRequest, "javdb_test_failed", proxy.RedactText(err.Error()))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"latency_ms": result.LatencyMS,
+			"channel":    result.Channel,
+			"has_login":  result.HasLogin,
+			"message":    result.Message,
+			"settings":   s.App.IntegrationsView(),
+		})
+		return
 	default:
-		writeError(w, http.StatusBadRequest, "invalid_target", "integration target must be qbittorrent or cd2")
+		writeError(w, http.StatusBadRequest, "invalid_target", "integration target must be qbittorrent, cd2, or javdb")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency_ms": time.Since(start).Milliseconds()})

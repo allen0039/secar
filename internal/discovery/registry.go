@@ -23,6 +23,16 @@ type Provider struct {
 }
 
 func Registry(cfg config.Config) []Provider {
+	return RegistryFromFlags(
+		cfg.JavDB.Enabled,
+		cfg.JavDB.Metadata,
+		cfg.JavDB.Discovery,
+		cfg.JavDB.Ranking,
+		cfg.JavDB.Enabled && cfg.JavDB.AppEnabled && cfg.JavDB.AppKey != "",
+	)
+}
+
+func RegistryFromFlags(javdbEnabled, javdbMetadata, javdbDiscovery, javdbRanking, javdbAppEnabled bool) []Provider {
 	return []Provider{
 		{
 			ID: "avfan", Name: "AVBase/AVFan", Role: RolePrimary, Enabled: true,
@@ -30,14 +40,15 @@ func Registry(cfg config.Config) []Provider {
 		},
 		{
 			ID: "javdb", Name: "JavDB", Role: RoleSecondary,
-			Enabled: cfg.JavDB.Enabled, Metadata: cfg.JavDB.Metadata,
-			Discovery: cfg.JavDB.Discovery, Ranking: cfg.JavDB.Discovery,
+			Enabled: javdbEnabled, Metadata: javdbEnabled && javdbMetadata,
+			Discovery: javdbEnabled && javdbDiscovery, Ranking: javdbEnabled && javdbRanking,
 		},
 		{
 			ID: "javdbapi", Name: "JavDB App API", Role: RoleSecondary,
-			Enabled:  cfg.JavDB.Enabled && cfg.JavDB.AppEnabled && cfg.JavDB.AppKey != "",
-			Metadata: cfg.JavDB.Metadata, Discovery: cfg.JavDB.Discovery,
-			Ranking: cfg.JavDB.Discovery,
+			Enabled:   javdbEnabled && javdbAppEnabled,
+			Metadata:  javdbEnabled && javdbMetadata,
+			Discovery: javdbEnabled && javdbDiscovery,
+			Ranking:   javdbEnabled && javdbRanking,
 		},
 		{
 			ID: "momo", Name: "MOMO CSV", Role: RoleSecondary, Enabled: true,
