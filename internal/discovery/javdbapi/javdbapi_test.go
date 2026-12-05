@@ -211,3 +211,94 @@ func TestMagnetsBuildsURIs(t *testing.T) {
 		t.Fatalf("magnets=%#v", magnets)
 	}
 }
+
+func TestPreloadedTokenCallbacksMagnetsDetailedAndTop250(t *testing.T) {
+	loginCalls := 0
+	doer := &stubDoer{handler: func(request fetch.Request) *fetch.Response {
+		if strings.Contains(request.URL, "/v1/sessions") {
+			loginCalls++
+			return jsonResponse(`{"success":1,"data":{"token":"fresh-tok","expires_at":"2099-01-01T00:00:00Z"}}`)
+		}
+		if strings.Contains(request.URL, "/magnets") {
+			if request.Headers["Authorization"] != "" {
+				t.Fatalf("magnets endpoint sent auth token unexpectedly: %q", request.Headers["Authorization"])
+			}
+			return jsonResponse(`{"success":1,"data":{"magnets":[
+{"hash":"0123456789abcdef0123456789abcdef01234567","name":"SSIS-001.mp4","size":"4.5GB","hd":true,"cnsub":true,"datetime":"2025-05-01T00:00:00Z"}
+]}}`)
+		}
+		if strings.Contains(request.URL, "/v1/movies/top") {
+			if request.Headers["Authorization"] != "Bearer cached-tok" {
+				t.Fatalf("expected preloaded token, got %q", request.Headers["Authorization"])
+			}
+			if !strings.Contains(request.URL, "type=year") || !strings.Contains(request.URL, "type_value=2025") {
+				t.Fatalf("top250 url = %q", request.URL)
+			}
+			return jsonResponse(searchBody)
+		}
+		return jsonResponse(`{"success":0,"message":"bad credentials"}`)
+	}}
+
+	client := New(doer, Options{
+		Key:            "KEY",
+		Username:       "u",
+		Password:       "p",
+		DeviceID:       "dev-1",
+		Token:          "cached-tok",
+		TokenExpiresAt: time.Now().Add(15 * time.Minute),
+	})
+
+	topMovies, err := client.Top250(context.Background(), "2025", 1, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(topMovies) != 1 || topMovies[0].NormalizedCode != "SSIS-001" {
+		t.Fatalf("topMovies = %#v", topMovies)
+	}
+	if loginCalls != 0 {
+		t.Fatalf("preloaded token triggered %d unexpected logins", loginCalls)
+	}
+
+	detailed, err := client.MagnetsDetailed(context.Background(), "123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detailed) != 1 || !detailed[0].HD || !detailed[0].Subtitle || detailed[0].SizeBytes <= 0 || detailed[0].PublishedAt != "2025-05-01" {
+		t.Fatalf("detailed magnets = %#v", detailed)
+	}
+
+	var gotDevice, gotToken string
+	var blockedReason, authFailReason string
+	failClient := New(&stubDoer{handler: func(request fetch.Request) *fetch.Response {
+		if strings.Contains(request.URL, "/v1/sessions") {
+			if gotToken == "" {
+				return jsonResponse(`{"success":0,"message":"invalid password"}`)
+			}
+			return jsonResponse(`{"success":1,"data":{"token":"tok-new"}}`)
+		}
+		return jsonResponse(`{"success":0,"message":"your account is banned"}`)
+	}}, Options{
+		Key: "KEY", Username: "u", Password: "p", DeviceID: "dev-2",
+		OnToken: func(deviceID, token string, _ time.Time) {
+			gotDevice, gotToken = deviceID, token
+		},
+		OnBlocked:     func(reason string) { blockedReason = reason },
+		OnAuthFailure: func(reason string) { authFailReason = reason },
+	})
+	if err := failClient.Login(context.Background()); err != ErrLoginRequired {
+		t.Fatalf("expected ErrLoginRequired, got %v", err)
+	}
+	if authFailReason != "invalid password" {
+		t.Fatalf("OnAuthFailure = %q", authFailReason)
+	}
+	gotToken = "enable-success"
+	if err := failClient.Login(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if gotDevice != "dev-2" || gotToken != "tok-new" {
+		t.Fatalf("OnToken got (%q, %q)", gotDevice, gotToken)
+	}
+	if _, err := failClient.Search(context.Background(), "ABC-1", 5); err != ErrBlocked || blockedReason == "" {
+		t.Fatalf("expected ErrBlocked and OnBlocked callback, got err=%v reason=%q", err, blockedReason)
+	}
+}

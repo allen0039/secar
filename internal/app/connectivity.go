@@ -96,11 +96,11 @@ func (a *App) ConnectivityTargets() []ConnectivityTarget {
 		},
 		{
 			ID: "javdb", Name: "JavDB 网页", Group: ConnectivityGroupSources, SourceID: "javdb",
-			URL: firstNonEmptyURL(a.Config.JavDB.BaseURL, "https://javdb.com"),
+			URL: firstNonEmptyURL(integrations.JavDBBaseURL, a.Config.JavDB.BaseURL, "https://javdb.com"),
 		},
 		{
 			ID: "javdbapi", Name: "JavDB API", Group: ConnectivityGroupSources, SourceID: "javdbapi",
-			URL: firstNonEmptyURL(a.Config.JavDB.AppBaseURL, "https://jdforrepam.com/api"),
+			URL: firstNonEmptyURL(integrations.JavDBAppBaseURL, a.Config.JavDB.AppBaseURL, "https://jdforrepam.com/api"),
 		},
 		{
 			ID: "telegram", Name: "Telegram API", Group: ConnectivityGroupServices, SourceID: "telegram",

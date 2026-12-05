@@ -1001,3 +1001,84 @@ func TestConnectivityDialogRegressionGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleJavDBAuxiliaryControls(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(page)
+	js := string(script)
+
+	// 1. Settings card order places JavDB between SeHuaTang and qBittorrent.
+	order := []string{
+		`data-settings-card="sehuatang"`,
+		`data-settings-card="javdb"`,
+		`data-settings-card="qbittorrent"`,
+	}
+	prev := -1
+	for _, marker := range order {
+		idx := strings.Index(html, marker)
+		if idx < 0 {
+			t.Fatalf("settings page is missing %q", marker)
+		}
+		if idx <= prev {
+			t.Fatalf("settings card %q is out of order", marker)
+		}
+		prev = idx
+	}
+
+	// 2. Advanced JavDB section stays collapsed by default.
+	if !strings.Contains(html, `<details id="javdb-advanced" class="settings-advanced">`) {
+		t.Fatal("missing collapsed javdb-advanced details block")
+	}
+	if strings.Contains(html, `id="javdb-advanced" class="settings-advanced" open`) {
+		t.Fatal("javdb-advanced must stay collapsed by default")
+	}
+
+	// 3. Optional JavDB UI controls stay hidden by default when JavDB is disabled.
+	for _, want := range []string{
+		`id="javdb-sub-switches" class="switch-list" hidden>`,
+		`id="clear-javdb" class="button subtle danger-text" type="button" hidden>`,
+		`id="search-mode-javdb" class="segment" type="button" data-search-mode="javdb" hidden>`,
+		`id="discover-source-switch" class="segmented compact" role="group" aria-label="榜单数据源" hidden>`,
+		`id="javdb-ranking-controls" class="javdb-ranking-controls" hidden>`,
+		`id="sync-javdb-ranking" class="button primary small-button" type="button" hidden>`,
+		`id="sub-opt-javdb-search" value="javdb_search" hidden>`,
+		`id="sub-opt-javdb-api-search" value="javdb_api_search" hidden>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("console/index.html is missing default-hidden JavDB markup %q", want)
+		}
+	}
+
+	// 4. FlareSolverr is never exposed in the UI or script.
+	if strings.Contains(strings.ToLower(html), "flaresolverr") || strings.Contains(strings.ToLower(js), "flaresolverr") {
+		t.Fatal("console UI must not expose FlareSolverr")
+	}
+
+	// 5. Console script preserves JavDB fields in integrationBaseline and wires all JavDB endpoints cleanly.
+	for _, want := range []string{
+		`javdb_enabled:`,
+		`javdb_ranking:`,
+		`javdb_min_interval_seconds:`,
+		`javdb_hourly_limit:`,
+		`/api/settings/integrations/javdb/clear`,
+		`/api/settings/integrations/javdb/reset-guard`,
+		`/api/javdb/rankings/sync`,
+		`/api/javdb/rankings/latest`,
+		`/javdb/magnets`,
+		`/javdb/deliver`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("console/app.js is missing %q", want)
+		}
+	}
+	if strings.Contains(js, `.catch((error) => toast(`) {
+		t.Fatal("console/app.js surfaces raw errors without reportError")
+	}
+}

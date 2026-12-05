@@ -28,6 +28,7 @@ import (
 
 	"mgb-light/internal/domain"
 	"mgb-light/internal/fetch"
+	"mgb-light/internal/importer/momo"
 	"mgb-light/internal/match"
 )
 
@@ -57,24 +58,32 @@ type Doer interface {
 
 // Options configures one client.
 type Options struct {
-	BaseURL  string
-	Key      string
-	Username string
-	Password string
+	BaseURL        string
+	Key            string
+	Username       string
+	Password       string
+	Token          string
+	TokenExpiresAt time.Time
 	// DeviceID is optional; a stable fallback is used when empty.
 	DeviceID string
 	// Now is injectable so tests can pin the signature timestamp.
-	Now func() time.Time
+	Now           func() time.Time
+	OnToken       func(deviceID, token string, expiresAt time.Time)
+	OnBlocked     func(reason string)
+	OnAuthFailure func(reason string)
 }
 
 type Client struct {
-	doer     Doer
-	baseURL  string
-	key      string
-	username string
-	password string
-	deviceID string
-	now      func() time.Time
+	doer          Doer
+	baseURL       string
+	key           string
+	username      string
+	password      string
+	deviceID      string
+	now           func() time.Time
+	onToken       func(deviceID, token string, expiresAt time.Time)
+	onBlocked     func(reason string)
+	onAuthFailure func(reason string)
 
 	mu      sync.Mutex
 	token   string
@@ -94,14 +103,25 @@ func New(doer Doer, opts Options) *Client {
 	if nowFunc == nil {
 		nowFunc = time.Now
 	}
+	var token string
+	var expires time.Time
+	if trimmed := strings.TrimSpace(opts.Token); trimmed != "" && time.Now().Before(opts.TokenExpiresAt) {
+		token = trimmed
+		expires = opts.TokenExpiresAt
+	}
 	return &Client{
-		doer:     doer,
-		baseURL:  baseURL,
-		key:      strings.TrimSpace(opts.Key),
-		username: strings.TrimSpace(opts.Username),
-		password: opts.Password,
-		deviceID: deviceID,
-		now:      nowFunc,
+		doer:          doer,
+		baseURL:       baseURL,
+		key:           strings.TrimSpace(opts.Key),
+		username:      strings.TrimSpace(opts.Username),
+		password:      opts.Password,
+		deviceID:      deviceID,
+		now:           nowFunc,
+		onToken:       opts.OnToken,
+		onBlocked:     opts.OnBlocked,
+		onAuthFailure: opts.OnAuthFailure,
+		token:         token,
+		expires:       expires,
 	}
 }
 
@@ -292,6 +312,9 @@ func (c *Client) Login(ctx context.Context) error {
 		return err
 	}
 	if response == nil || response.Status != http.StatusOK {
+		if c.onAuthFailure != nil {
+			c.onAuthFailure("unexpected login status")
+		}
 		return ErrLoginRequired
 	}
 	var payload struct {
@@ -305,15 +328,24 @@ func (c *Client) Login(ctx context.Context) error {
 		return fmt.Errorf("decode JavDB App login: %w", err)
 	}
 	if blocked(payload.Message) || blocked(payload.Action) {
+		if c.onBlocked != nil {
+			c.onBlocked(firstNonEmpty(payload.Message, payload.Action))
+		}
 		return ErrBlocked
 	}
 	if !payload.ok() || strings.TrimSpace(payload.Data.Token) == "" {
+		if c.onAuthFailure != nil {
+			c.onAuthFailure(payload.Message)
+		}
 		return ErrLoginRequired
 	}
 	c.token = payload.Data.Token
 	c.expires = time.Now().Add(30 * time.Minute)
 	if stamp, parseErr := time.Parse(time.RFC3339, payload.Data.ExpiresAt); parseErr == nil {
 		c.expires = stamp.Add(-2 * time.Minute)
+	}
+	if c.onToken != nil {
+		c.onToken(c.deviceID, c.token, c.expires)
 	}
 	return nil
 }
@@ -376,6 +408,20 @@ func (c *Client) Detail(ctx context.Context, id string) (*domain.Movie, error) {
 // Magnets fetches /v1/movies/{id}/magnets. The App API allows anonymous access
 // to this endpoint for public titles, so no token is attached.
 func (c *Client) Magnets(ctx context.Context, id string) ([]string, error) {
+	items, err := c.MagnetsDetailed(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		out = append(out, item.URI)
+	}
+	return out, nil
+}
+
+// MagnetsDetailed fetches /v1/movies/{id}/magnets with size and quality tags
+// while staying anonymous.
+func (c *Client) MagnetsDetailed(ctx context.Context, id string) ([]domain.RemoteMagnet, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil, errors.New("JavDB movie id is required")
@@ -383,9 +429,18 @@ func (c *Client) Magnets(ctx context.Context, id string) ([]string, error) {
 	var payload struct {
 		Data struct {
 			Magnets []struct {
-				Hash string `json:"hash"`
-				Link string `json:"link"`
-				URL  string `json:"url"`
+				Hash      string          `json:"hash"`
+				Link      string          `json:"link"`
+				URL       string          `json:"url"`
+				Name      string          `json:"name"`
+				Title     string          `json:"title"`
+				Size      json.RawMessage `json:"size"`
+				SizeText  string          `json:"size_text"`
+				HD        bool            `json:"hd"`
+				CNSub     bool            `json:"cnsub"`
+				Subtitle  bool            `json:"subtitle"`
+				Datetime  string          `json:"datetime"`
+				CreatedAt string          `json:"created_at"`
 			} `json:"magnets"`
 		} `json:"data"`
 	}
@@ -393,23 +448,88 @@ func (c *Client) Magnets(ctx context.Context, id string) ([]string, error) {
 		return nil, err
 	}
 	seen := map[string]bool{}
-	var out []string
+	var out []domain.RemoteMagnet
 	for _, magnet := range payload.Data.Magnets {
 		link := firstNonEmpty(magnet.Link, magnet.URL)
 		if link == "" && magnet.Hash != "" {
-			link = "magnet:?xt=urn:btih:" + magnet.Hash
+			link = "magnet:?xt=urn:btih:" + strings.TrimSpace(magnet.Hash)
 		}
-		if link == "" || seen[link] {
+		if link == "" {
 			continue
 		}
-		seen[link] = true
-		out = append(out, link)
+		hash := strings.ToLower(strings.TrimSpace(magnet.Hash))
+		name := firstNonEmpty(magnet.Name, magnet.Title)
+		if parsed, err := momo.ParseMagnet(link); err == nil {
+			if hash == "" {
+				hash = parsed.Infohash
+			}
+			if name == "" {
+				name = parsed.Display
+			}
+		}
+		key := hash
+		if key == "" {
+			key = link
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		sizeBytes, sizeText := parseAPISize(magnet.Size, magnet.SizeText)
+		out = append(out, domain.RemoteMagnet{
+			URI:         link,
+			Hash:        hash,
+			Name:        name,
+			SizeText:    sizeText,
+			SizeBytes:   sizeBytes,
+			HD:          magnet.HD,
+			Subtitle:    magnet.CNSub || magnet.Subtitle,
+			PublishedAt: normalizeDate(firstNonEmpty(magnet.Datetime, magnet.CreatedAt)),
+		})
 	}
 	return out, nil
 }
 
+func parseAPISize(raw json.RawMessage, text string) (int64, string) {
+	text = strings.TrimSpace(text)
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed != "" && trimmed != "null" {
+		if strings.HasPrefix(trimmed, `"`) {
+			var sizeStr string
+			if err := json.Unmarshal(raw, &sizeStr); err == nil && strings.TrimSpace(sizeStr) != "" {
+				if text == "" {
+					text = strings.TrimSpace(sizeStr)
+				}
+				if bytes, _ := momo.ParseSize(sizeStr); bytes > 0 {
+					return bytes, text
+				}
+			}
+		} else if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil && n > 0 {
+			return n, text
+		}
+	}
+	if text != "" {
+		bytes, _ := momo.ParseSize(text)
+		return bytes, text
+	}
+	return 0, ""
+}
+
 // Ranking fetches /v1/movies/top and returns the normalized movie list.
 func (c *Client) Ranking(ctx context.Context, rankingType string, page, limit int) ([]domain.Movie, error) {
+	return c.rankingWithValue(ctx, rankingType, "", page, limit)
+}
+
+// Top250 fetches the Top 250 ranking for all time or a specific release year.
+func (c *Client) Top250(ctx context.Context, year string, page, limit int) ([]domain.Movie, error) {
+	year = strings.TrimSpace(year)
+	if year == "" || strings.EqualFold(year, "all") {
+		return c.rankingWithValue(ctx, "all", "", page, limit)
+	}
+	return c.rankingWithValue(ctx, "year", year, page, limit)
+}
+
+func (c *Client) rankingWithValue(ctx context.Context, rankingType, typeValue string, page, limit int) ([]domain.Movie, error) {
 	if page <= 0 {
 		page = 1
 	}
@@ -421,7 +541,7 @@ func (c *Client) Ranking(ctx context.Context, rankingType string, page, limit in
 		rankingType = "all"
 	}
 	query := url.Values{
-		"type": []string{rankingType}, "type_value": []string{""},
+		"type": []string{rankingType}, "type_value": []string{strings.TrimSpace(typeValue)},
 		"page": []string{strconv.Itoa(page)}, "limit": []string{strconv.Itoa(limit)},
 		"start_rank": []string{"1"}, "ignore_watched": []string{"false"},
 	}
@@ -503,6 +623,9 @@ func (c *Client) get(ctx context.Context, path string, authenticated bool, purpo
 		}
 		if blocked(probe.Message) || blocked(probe.Action) {
 			c.invalidate()
+			if c.onBlocked != nil {
+				c.onBlocked(firstNonEmpty(probe.Message, probe.Action))
+			}
 			return ErrBlocked
 		}
 		if !probe.ok() {

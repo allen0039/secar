@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -16,10 +17,27 @@ import (
 
 	"mgb-light/internal/domain"
 	"mgb-light/internal/fetch"
+	"mgb-light/internal/importer/momo"
 	"mgb-light/internal/match"
 )
 
-const SourceID = "javdb"
+const (
+	SourceID         = "javdb"
+	DefaultUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+var (
+	isoDateRE     = regexp.MustCompile(`(\d{4})[-/.](\d{2})[-/.](\d{2})`)
+	sizeTokenRE   = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|MB|KB|TIB|GIB|MIB|KIB|B)\b`)
+	floatNumberRE = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)`)
+)
+
+type RankingSpec struct {
+	Category string
+	Period   string
+	Year     string
+	Page     int
+}
 
 type Fetcher interface {
 	Get(context.Context, fetch.Request) (*fetch.Response, error)
@@ -56,7 +74,7 @@ func (c *Client) Search(ctx context.Context, query string) ([]domain.Movie, erro
 	if err != nil {
 		return nil, err
 	}
-	doc, err := c.getDocument(ctx, target, "javdb_search")
+	doc, err := c.getDocument(ctx, target, "javdb_search", true)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +99,73 @@ func (c *Client) Ranking(ctx context.Context, kind string, page int) ([]domain.M
 	if err != nil {
 		return nil, err
 	}
-	doc, err := c.getDocument(ctx, target, "javdb_ranking")
+	doc, err := c.getDocument(ctx, target, "javdb_ranking", false)
+	if err != nil {
+		return nil, err
+	}
+	return parseMovieList(doc, c.baseURL), nil
+}
+
+// RankingBySpec fetches one supplemental JavDB ranking page. Public lists stay
+// anonymous so routine browsing does not expose the user's session cookie; only
+// Top250 attaches the configured cookie.
+func (c *Client) RankingBySpec(ctx context.Context, spec RankingSpec) ([]domain.Movie, error) {
+	page := spec.Page
+	if page <= 0 {
+		page = 1
+	}
+	category := strings.ToLower(strings.TrimSpace(spec.Category))
+	period := strings.ToLower(strings.TrimSpace(spec.Period))
+	if period == "" {
+		period = "daily"
+	}
+	var path string
+	sendCookie := false
+	switch category {
+	case "censored", "uncensored":
+		switch period {
+		case "daily", "weekly", "monthly":
+		default:
+			return nil, errors.New("unsupported JavDB ranking period")
+		}
+		query := url.Values{"p": []string{period}, "t": []string{category}}
+		if page > 1 {
+			query.Set("page", strconv.Itoa(page))
+		}
+		path = "/rankings/movies?" + query.Encode()
+	case "playback":
+		switch period {
+		case "daily", "weekly", "monthly":
+		default:
+			return nil, errors.New("unsupported JavDB ranking period")
+		}
+		query := url.Values{"p": []string{period}}
+		if page > 1 {
+			query.Set("page", strconv.Itoa(page))
+		}
+		path = "/rankings/playback?" + query.Encode()
+	case "top250":
+		sendCookie = true
+		query := url.Values{}
+		year := strings.TrimSpace(spec.Year)
+		if year != "" && !strings.EqualFold(year, "all") {
+			query.Set("t", "y"+year)
+		}
+		if page > 1 {
+			query.Set("page", strconv.Itoa(page))
+		}
+		path = "/rankings/top"
+		if encoded := query.Encode(); encoded != "" {
+			path += "?" + encoded
+		}
+	default:
+		return nil, errors.New("unsupported JavDB ranking category")
+	}
+	target, err := c.resolve(path)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := c.getDocument(ctx, target, "javdb_ranking", sendCookie)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +177,7 @@ func (c *Client) Detail(ctx context.Context, idOrURL string) (*domain.Movie, err
 	if err != nil {
 		return nil, err
 	}
-	doc, err := c.getDocument(ctx, target, "javdb_detail")
+	doc, err := c.getDocument(ctx, target, "javdb_detail", true)
 	if err != nil {
 		return nil, err
 	}
@@ -108,25 +192,60 @@ func (c *Client) Detail(ctx context.Context, idOrURL string) (*domain.Movie, err
 }
 
 func (c *Client) Magnets(ctx context.Context, idOrURL string) ([]string, error) {
+	items, err := c.MagnetsDetailed(ctx, idOrURL)
+	if err != nil {
+		return nil, err
+	}
+	magnets := make([]string, 0, len(items))
+	for _, item := range items {
+		magnets = append(magnets, item.URI)
+	}
+	return magnets, nil
+}
+
+// MagnetsDetailed fetches magnet entries from a movie detail page without
+// sending the user's cookie (public titles expose magnets anonymously).
+func (c *Client) MagnetsDetailed(ctx context.Context, idOrURL string) ([]domain.RemoteMagnet, error) {
 	target, err := c.detailURL(idOrURL)
 	if err != nil {
 		return nil, err
 	}
-	doc, err := c.getDocument(ctx, target, "javdb_magnets")
+	doc, err := c.getDocument(ctx, target, "javdb_magnets", false)
 	if err != nil {
 		return nil, err
 	}
-	var magnets []string
-	seen := map[string]bool{}
-	doc.Find("a[href^='magnet:']").Each(func(_ int, selection *goquery.Selection) {
-		href, _ := selection.Attr("href")
-		href = strings.TrimSpace(href)
-		if href != "" && !seen[href] {
-			seen[href] = true
-			magnets = append(magnets, href)
+	return parseMagnets(doc), nil
+}
+
+// CheckSession verifies that the configured cookie can open an authenticated
+// JavDB profile page without redirecting to login.
+func (c *Client) CheckSession(ctx context.Context) (bool, error) {
+	if strings.TrimSpace(c.cookie) == "" {
+		return false, nil
+	}
+	target, err := c.resolve("/users/profile")
+	if err != nil {
+		return false, err
+	}
+	_, err = c.getDocument(ctx, target, "javdb_session_check", true)
+	if err != nil {
+		var fetchErr *fetch.Error
+		if errors.As(err, &fetchErr) && (fetchErr.Kind == fetch.LoginRequired || fetchErr.Kind == fetch.Unauthorized) {
+			return false, nil
 		}
-	})
-	return magnets, nil
+		return false, err
+	}
+	return true, nil
+}
+
+// PingPublic performs one lightweight anonymous GET to verify network reachability.
+func (c *Client) PingPublic(ctx context.Context) error {
+	target, err := c.resolve("/rankings/movies?p=daily&t=censored")
+	if err != nil {
+		return err
+	}
+	_, err = c.getDocument(ctx, target, "javdb_public_check", false)
+	return err
 }
 
 func (c *Client) detailURL(idOrURL string) (string, error) {
@@ -170,20 +289,22 @@ func sameHost(left, right string) bool {
 	return strings.EqualFold(strings.TrimPrefix(left, "www."), strings.TrimPrefix(right, "www."))
 }
 
-func (c *Client) getDocument(ctx context.Context, target, purpose string) (*goquery.Document, error) {
+func (c *Client) getDocument(ctx context.Context, target, purpose string, sendCookie bool) (*goquery.Document, error) {
 	if c == nil || c.fetcher == nil {
 		return nil, errors.New("JavDB fetcher is unavailable")
 	}
 	headers := map[string]string{
-		"Accept":          "text/html,application/xhtml+xml",
+		"User-Agent":      DefaultUserAgent,
+		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 		"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 		"Referer":         c.baseURL + "/",
 	}
-	if strings.TrimSpace(c.cookie) != "" {
+	if sendCookie && strings.TrimSpace(c.cookie) != "" {
 		headers["Cookie"] = c.cookie
 	}
 	response, err := c.fetcher.Get(ctx, fetch.Request{
 		SourceID: SourceID, URL: target, Headers: headers, Purpose: purpose,
+		NoCache: sendCookie && strings.TrimSpace(c.cookie) != "",
 	})
 	if err != nil {
 		return nil, err
@@ -226,18 +347,34 @@ func parseMovieList(doc *goquery.Document, baseURL string) []domain.Movie {
 			return
 		}
 		seen[key] = true
+		scoreText := strings.TrimSpace(item.Find(".score .value").First().Text())
+		if scoreText == "" {
+			scoreText = strings.TrimSpace(item.Find(".score").First().Text())
+		}
+		rating, ratingCount := parseRating(scoreText)
+		releaseDate := extractDateFromText(meta)
+		authorship := map[string]string{
+			"title":     SourceID,
+			"cover_url": SourceID,
+		}
+		if releaseDate != "" {
+			authorship["release_date"] = SourceID
+		}
+		if rating > 0 {
+			authorship["rating"] = SourceID
+		}
 		movie := domain.Movie{
 			ExternalID:     externalID,
 			SourceID:       SourceID,
 			URL:            absoluteURL(baseURL, href),
 			NormalizedCode: code,
 			Title:          title,
+			ReleaseDate:    releaseDate,
+			Rating:         rating,
+			RatingCount:    ratingCount,
 			CoverURL:       cover,
 			Metadata: map[string]any{
-				"field_authorship": map[string]string{
-					"title":     SourceID,
-					"cover_url": SourceID,
-				},
+				"field_authorship": authorship,
 			},
 		}
 		if movie.Title == "" {
@@ -246,6 +383,79 @@ func parseMovieList(doc *goquery.Document, baseURL string) []domain.Movie {
 		movies = append(movies, movie)
 	})
 	return movies
+}
+
+func parseMagnets(doc *goquery.Document) []domain.RemoteMagnet {
+	var magnets []domain.RemoteMagnet
+	seen := map[string]bool{}
+	add := func(item domain.RemoteMagnet) {
+		item.URI = strings.TrimSpace(item.URI)
+		if item.URI == "" {
+			return
+		}
+		if parsed, err := momo.ParseMagnet(item.URI); err == nil {
+			if item.Hash == "" {
+				item.Hash = parsed.Infohash
+			}
+			if item.Name == "" {
+				item.Name = parsed.Display
+			}
+		}
+		key := strings.ToLower(strings.TrimSpace(item.Hash))
+		if key == "" {
+			key = item.URI
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		magnets = append(magnets, item)
+	}
+
+	doc.Find("#magnets-content .item, .magnet-links .item").Each(func(_ int, item *goquery.Selection) {
+		link := item.Find("a[href^='magnet:']").First()
+		href, _ := link.Attr("href")
+		href = strings.TrimSpace(href)
+		if href == "" {
+			return
+		}
+		name := strings.TrimSpace(item.Find(".name").First().Text())
+		if name == "" {
+			name = strings.TrimSpace(link.Text())
+		}
+		metaText := strings.TrimSpace(item.Find(".meta").First().Text())
+		var sizeBytes int64
+		sizeText := ""
+		if match := sizeTokenRE.FindStringSubmatch(metaText); len(match) >= 2 {
+			sizeText = strings.ReplaceAll(strings.TrimSpace(match[0]), " ", "")
+			sizeBytes, _ = momo.ParseSize(match[0])
+		} else if metaText != "" {
+			sizeBytes, _ = momo.ParseSize(metaText)
+			sizeText = metaText
+		}
+		tagsText := strings.ToUpper(strings.TrimSpace(item.Find(".tags").Text() + " " + name))
+		hd := strings.Contains(tagsText, "高清") || strings.Contains(tagsText, "HD") ||
+			strings.Contains(tagsText, "1080") || strings.Contains(tagsText, "4K") ||
+			strings.Contains(tagsText, "2160")
+		subtitle := strings.Contains(tagsText, "字幕") || strings.Contains(tagsText, "中字") ||
+			strings.Contains(tagsText, "CNSUB")
+		publishedAt := strings.TrimSpace(item.Find(".time").First().Text())
+		add(domain.RemoteMagnet{
+			URI:         href,
+			Name:        name,
+			SizeText:    sizeText,
+			SizeBytes:   sizeBytes,
+			HD:          hd,
+			Subtitle:    subtitle,
+			PublishedAt: publishedAt,
+		})
+	})
+
+	doc.Find("a[href^='magnet:']").Each(func(_ int, selection *goquery.Selection) {
+		href, _ := selection.Attr("href")
+		add(domain.RemoteMagnet{URI: href})
+	})
+	return magnets
 }
 
 func parseDetail(doc *goquery.Document, pageURL string) *domain.Movie {
@@ -499,13 +709,24 @@ func parseMinutes(value string) int {
 	return 0
 }
 
+func extractDateFromText(value string) string {
+	match := isoDateRE.FindStringSubmatch(value)
+	if len(match) != 4 {
+		return ""
+	}
+	return match[1] + "-" + match[2] + "-" + match[3]
+}
+
 func parseRating(value string) (float64, int) {
 	value = strings.TrimSpace(value)
-	parts := strings.SplitN(value, "(", 2)
-	score, _ := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
-	count := 0
-	if len(parts) == 2 {
-		count = parseMinutes(parts[1])
+	if value == "" {
+		return 0, 0
 	}
+	loc := floatNumberRE.FindStringIndex(value)
+	if loc == nil {
+		return 0, 0
+	}
+	score, _ := strconv.ParseFloat(value[loc[0]:loc[1]], 64)
+	count := parseMinutes(value[loc[1]:])
 	return score, count
 }

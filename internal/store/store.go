@@ -392,6 +392,20 @@ func (s *Store) UpsertExternalRef(ctx context.Context, sourceID, entityType, ext
 	return nil
 }
 
+func (s *Store) ExternalRefByMovie(ctx context.Context, sourceID, entityType, movieID string) (string, string, error) {
+	var externalID, rawURL string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT external_id, coalesce(url, '')
+		FROM external_refs
+		WHERE source_id = $1 AND entity_type = $2 AND movie_id = $3
+		LIMIT 1
+	`, sourceID, entityType, movieID).Scan(&externalID, &rawURL)
+	if err != nil {
+		return "", "", mapError(err)
+	}
+	return externalID, rawURL, nil
+}
+
 func (s *Store) MovieByCode(ctx context.Context, code string) (*domain.Movie, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, normalized_code, title, description, release_date, duration_minutes,

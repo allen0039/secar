@@ -16,17 +16,15 @@ import (
 	"mgb-light/internal/config"
 	"mgb-light/internal/delivery/cd2"
 	qbittorrent "mgb-light/internal/delivery/qbittorrent"
-	"mgb-light/internal/discovery"
 	"mgb-light/internal/discovery/avfan"
-	"mgb-light/internal/discovery/javdb"
 	"mgb-light/internal/discovery/javdbapi"
+	"mgb-light/internal/discovery/javdbguard"
 	"mgb-light/internal/discovery/sehuatang"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/fetch"
 	"mgb-light/internal/importer/momo"
 	"mgb-light/internal/integrations"
 	"mgb-light/internal/match"
-	"mgb-light/internal/metadata"
 	"mgb-light/internal/proxy"
 	"mgb-light/internal/secret"
 	"mgb-light/internal/store"
@@ -64,9 +62,12 @@ type App struct {
 	Integrations *integrations.Manager
 	Tasks        *tasks.Manager
 
-	javdbAPIMu     sync.Mutex
-	javdbAPIClient *javdbapi.Client
-	poolWrites     sync.RWMutex
+	javdbGuardMu        sync.Mutex
+	javdbGuard          *javdbguard.Guard
+	javdbAPIMu          sync.Mutex
+	javdbAPIClient      *javdbapi.Client
+	javdbAPIFingerprint string
+	poolWrites          sync.RWMutex
 }
 
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
@@ -94,6 +95,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		return nil, fmt.Errorf("initialize proxy registry: %w", err)
 	}
 	fetcher := fetch.New(manager.Registry(), cfg, logger)
+	integrationsManager := integrations.NewManager(ctx, st, cfg)
 	app := &App{
 		Config:       cfg,
 		Logger:       logger,
@@ -101,7 +103,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		Secret:       box,
 		ProxyManager: manager,
 		Fetcher:      fetcher,
-		Integrations: integrations.NewManager(ctx, st, cfg),
+		Integrations: integrationsManager,
+		javdbGuard:   newJavDBGuard(fetcher, integrationsManager.Settings()),
 		Tasks: tasks.NewManagerWithHistory(ctx, func(log tasks.Log) error {
 			archiveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -586,219 +589,6 @@ func (a *App) LoginAVFan(ctx context.Context, cookie string) (integrations.View,
 
 func (a *App) SearchMovies(ctx context.Context, query string, limit int) ([]domain.Movie, error) {
 	return a.Store.SearchMovies(ctx, query, limit)
-}
-
-func (a *App) Providers() []discovery.Provider {
-	return discovery.Registry(a.Config)
-}
-
-func (a *App) javdbClient() (*javdb.Client, error) {
-	if !a.Config.JavDB.Enabled {
-		return nil, errors.New("JavDB is disabled")
-	}
-	return javdb.New(a.Fetcher, a.Config.JavDB.BaseURL).WithCookie(a.Config.JavDB.Cookie), nil
-}
-
-// JavDBAPIClient returns a process-wide App API client. Reusing one instance
-// preserves its bearer token and expiry, so back-to-back searches do not log
-// in for every request.
-func (a *App) JavDBAPIClient() *javdbapi.Client {
-	a.javdbAPIMu.Lock()
-	defer a.javdbAPIMu.Unlock()
-	if a.javdbAPIClient != nil {
-		return a.javdbAPIClient
-	}
-	a.javdbAPIClient = javdbapi.New(a.Fetcher, javdbapi.Options{
-		BaseURL:  a.Config.JavDB.AppBaseURL,
-		Key:      a.Config.JavDB.AppKey,
-		Username: a.Config.JavDB.AppUsername,
-		Password: a.Config.JavDB.AppPassword,
-	})
-	return a.javdbAPIClient
-}
-
-// JavDBAPIEnabled reports whether the App API path may be used at all.
-func (a *App) JavDBAPIEnabled() bool {
-	return a.Config.JavDB.Enabled && a.Config.JavDB.AppEnabled && a.Config.JavDB.AppKey != ""
-}
-
-// SearchJavDBAPI queries the mobile App API. Results are cached in the local
-// catalog exactly like the HTML provider so later merges are fill-only.
-func (a *App) SearchJavDBAPI(ctx context.Context, query string, limit int) ([]domain.Movie, error) {
-	if !a.JavDBAPIEnabled() {
-		return nil, javdbapi.ErrAPIKeyRequired
-	}
-	if !a.Config.JavDB.Discovery {
-		return nil, errors.New("JavDB discovery is disabled")
-	}
-	client := a.JavDBAPIClient()
-	movies, err := client.Search(ctx, query, limit)
-	if err != nil {
-		return nil, err
-	}
-	for index := range movies {
-		if err := a.Store.UpsertMovie(ctx, &movies[index]); err != nil {
-			return nil, err
-		}
-		if movies[index].ExternalID != "" {
-			_ = a.Store.UpsertExternalRef(ctx, javdbapi.SourceID, "movie",
-				movies[index].ExternalID, movies[index].URL, movies[index].ID)
-		}
-	}
-	return movies, nil
-}
-
-// JavDBAPIMagnets returns magnet links for one App API movie id.
-func (a *App) JavDBAPIMagnets(ctx context.Context, id string) ([]string, error) {
-	if !a.JavDBAPIEnabled() {
-		return nil, javdbapi.ErrAPIKeyRequired
-	}
-	return a.JavDBAPIClient().Magnets(ctx, id)
-}
-
-func (a *App) SearchJavDB(ctx context.Context, query string, limit int) ([]domain.Movie, error) {
-	if !a.Config.JavDB.Discovery {
-		return nil, errors.New("JavDB discovery is disabled")
-	}
-	client, err := a.javdbClient()
-	if err != nil {
-		return nil, err
-	}
-	movies, err := client.Search(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	if limit <= 0 || limit > 50 {
-		limit = 20
-	}
-	if len(movies) > limit {
-		movies = movies[:limit]
-	}
-	for index := range movies {
-		if err := a.Store.UpsertMovie(ctx, &movies[index]); err != nil {
-			return nil, err
-		}
-		if movies[index].ExternalID != "" {
-			_ = a.Store.UpsertExternalRef(ctx, "javdb", "movie", movies[index].ExternalID, movies[index].URL, movies[index].ID)
-		}
-	}
-	return movies, nil
-}
-
-type EnrichmentResult struct {
-	Movie           domain.Movie `json:"movie"`
-	Provider        string       `json:"provider"`
-	FilledFields    []string     `json:"filled_fields"`
-	PrimaryProvider string       `json:"primary_provider"`
-}
-
-// EnrichMovieFromJavDB applies JavDB as a fill-only secondary source. It logs
-// warnings in metadata but never replaces a non-empty primary field.
-func (a *App) EnrichMovieFromJavDB(ctx context.Context, identifier string) (*EnrichmentResult, error) {
-	if !a.Config.JavDB.Enabled || !a.Config.JavDB.Metadata {
-		return nil, errors.New("JavDB metadata enrichment is disabled")
-	}
-	identifier = strings.TrimSpace(identifier)
-	if identifier == "" {
-		return nil, errors.New("movie identifier is required")
-	}
-	local, err := a.Store.MovieByID(ctx, identifier)
-	if errors.Is(err, store.ErrNotFound) {
-		local, err = a.Store.MovieByCode(ctx, match.NormalizeCode(identifier))
-	}
-	if err != nil {
-		return nil, err
-	}
-	candidate, provider, err := a.javdbCandidate(ctx, local, identifier)
-	if err != nil {
-		return nil, err
-	}
-	primaryProvider := strings.TrimSpace(local.SourceID)
-	if primaryProvider == "" {
-		primaryProvider = "avbase"
-	}
-	merged, filled := metadata.Merge(*local, primaryProvider, *candidate, provider)
-	if err := a.Store.UpsertMovie(ctx, &merged); err != nil {
-		return nil, err
-	}
-	if candidate.ExternalID != "" {
-		_ = a.Store.UpsertExternalRef(ctx, provider, "movie", candidate.ExternalID, candidate.URL, merged.ID)
-	}
-	return &EnrichmentResult{
-		Movie: merged, Provider: provider, FilledFields: filled, PrimaryProvider: primaryProvider,
-	}, nil
-}
-
-// javdbCandidate resolves one secondary candidate, preferring the App API when
-// it is enabled because its JSON payload carries more fields than the HTML
-// page. The HTML provider remains the fallback so a missing signing key or an
-// App API outage does not disable enrichment entirely.
-func (a *App) javdbCandidate(ctx context.Context, local *domain.Movie, identifier string) (*domain.Movie, string, error) {
-	type source struct {
-		name string
-		get  func(context.Context, string) ([]domain.Movie, error)
-		one  func(context.Context, string) (*domain.Movie, error)
-	}
-	sources := []source{}
-	if a.JavDBAPIEnabled() {
-		client := a.JavDBAPIClient()
-		sources = append(sources, source{
-			name: javdbapi.SourceID,
-			get: func(callCtx context.Context, query string) ([]domain.Movie, error) {
-				return client.Search(callCtx, query, 10)
-			},
-			one: func(callCtx context.Context, id string) (*domain.Movie, error) {
-				return client.Detail(callCtx, id)
-			},
-		})
-	}
-	htmlClient, err := a.javdbClient()
-	if err == nil {
-		sources = append(sources, source{
-			name: "javdb",
-			get: func(callCtx context.Context, query string) ([]domain.Movie, error) {
-				return htmlClient.Search(callCtx, query)
-			},
-			one: func(callCtx context.Context, id string) (*domain.Movie, error) {
-				return htmlClient.Detail(callCtx, id)
-			},
-		})
-	}
-	if len(sources) == 0 {
-		return nil, "", errors.New("JavDB is disabled")
-	}
-	var lastErr error
-	for _, candidateSource := range sources {
-		var found *domain.Movie
-		if local.NormalizedCode != "" {
-			results, searchErr := candidateSource.get(ctx, local.NormalizedCode)
-			if searchErr == nil {
-				for index := range results {
-					if strings.EqualFold(results[index].NormalizedCode, local.NormalizedCode) {
-						found = &results[index]
-						break
-					}
-				}
-			} else {
-				lastErr = searchErr
-			}
-		}
-		if found == nil {
-			detail, detailErr := candidateSource.one(ctx, identifier)
-			if detailErr != nil {
-				lastErr = detailErr
-				continue
-			}
-			found = detail
-		}
-		if found != nil {
-			return found, candidateSource.name, nil
-		}
-	}
-	if lastErr != nil {
-		return nil, "", lastErr
-	}
-	return nil, "", errors.New("JavDB returned no candidate for " + identifier)
 }
 
 // StartMomoImport runs a CSV import as a background task. The CSV is opened

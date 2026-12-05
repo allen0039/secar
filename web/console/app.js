@@ -6,6 +6,10 @@ const state = {
   rankingKind: "hot_24h",
   searchMode: "local",
   discoverKind: "hot_24h",
+  discoverSource: "avfan",
+  javdbCategory: "censored",
+  javdbPeriod: "daily",
+  javdbYear: "all",
   homeSegment: "hot",
   quickMode: "local",
   deliveryFilter: "all",
@@ -126,6 +130,7 @@ const taskKindLabels = {
   avfan_auto_sync: "自动更新 AVFan 榜单",
   avfan_ranking: "同步 AVFan 榜单",
   avfan_search: "搜索 AVFan",
+  javdb_ranking: "同步 JavDB 榜单",
   subscription_run: "运行订阅",
   collection_plan: "定时执行采集计划",
   delivery_refresh: "定时刷新投递状态",
@@ -1367,6 +1372,100 @@ function renderCollectionDetail(item) {
     section.append(list);
   }
   content.append(section);
+  if (javdbSearchEnabled()) {
+    const javdbSection = el("section", { className: "detail-section" });
+    const head = el("div", { className: "javdb-magnet-head" }, el("h3", { text: "JavDB 补充磁力" }));
+    const lookupBtn = el("button", { className: "button subtle small-button", type: "button", text: "查找 JavDB 补充磁力" });
+    const body = el("div", { className: "javdb-magnet-body" },
+      el("p", { className: "fine-print", text: "按需查询 JavDB 补充磁力，不会自动写入资源池。" }));
+    lookupBtn.addEventListener("click", () => withBusy(lookupBtn, async () => {
+      clear(body);
+      body.append(el("p", { className: "fine-print", text: "正在按需查询 JavDB 补充磁力…" }));
+      const data = await api(`/api/movies/${encodeURIComponent(movie.id)}/javdb/magnets`);
+      renderJavDBMagnetList(body, movie, data);
+    }).catch((error) => {
+      clear(body);
+      body.append(el("p", { className: "notice is-warn", text: error?.message || "JavDB 查询失败" }));
+      reportError(error);
+    }));
+    head.append(lookupBtn);
+    javdbSection.append(head, body);
+    content.append(javdbSection);
+  }
+}
+
+function renderJavDBMagnetList(container, movie, data) {
+  clear(container);
+  const items = Array.isArray(data?.magnets) ? data.magnets : [];
+  if (!items.length) {
+    container.append(el("p", { className: "notice is-warn", text: "JavDB 暂未返回可用磁力。" }));
+    return;
+  }
+  const list = el("div", { className: "resource-list" });
+  for (const item of items) {
+    const meta = el("small");
+    const details = [
+      item.size_text || formatBytes(item.size_bytes),
+      item.published_at || "",
+      data?.cached ? "缓存" : "",
+    ].filter(Boolean).join(" · ");
+    if (details) meta.append(details);
+    if (item.hash) {
+      if (details) meta.append(" · ");
+      meta.append(el("code", { className: "hash", text: `BTIH ${item.hash.slice(0, 12)}…` }));
+    }
+    const badges = el("div", { className: "javdb-magnet-badges" });
+    badges.append(el("span", { className: "tag", text: "JavDB 补充" }));
+    if (item.hd) badges.append(el("span", { className: "status-badge succeeded", text: "HD" }));
+    if (item.subtitle) badges.append(el("span", { className: "status-badge running", text: "中字" }));
+    if (item.already_in_pool) badges.append(el("span", { className: "status-badge", text: "已在资源池" }));
+
+    const copyBtn = el("button", { className: "button subtle small-button", type: "button", text: "复制链接" });
+    copyBtn.addEventListener("click", () => withBusy(copyBtn, async () => {
+      await copyText(item.uri);
+      toast("JavDB 补充磁力已复制");
+    }).catch(reportError));
+
+    const qbBtn = el("button", { className: "button primary small-button", type: "button", text: "送往 qB" });
+    qbBtn.addEventListener("click", () => withBusy(qbBtn, () => deliverJavDBMagnet(movie, item, "qbittorrent")).catch(reportError));
+
+    const cd2Btn = el("button", { className: "button ghost small-button", type: "button", text: "送往 CD2" });
+    cd2Btn.addEventListener("click", () => withBusy(cd2Btn, () => deliverJavDBMagnet(movie, item, "cd2")).catch(reportError));
+
+    list.append(
+      el(
+        "div",
+        { className: "resource-card" },
+        el("span", { className: "asset-mark", text: "MAGNET" }),
+        el("div", { className: "resource-copy" },
+          el("b", { text: item.name || movie.normalized_code || "JavDB 磁力" }),
+          badges,
+          meta),
+        el("div", { className: "resource-actions" }, copyBtn, qbBtn, cd2Btn),
+      ),
+    );
+  }
+  container.append(list);
+}
+
+async function deliverJavDBMagnet(movie, item, target) {
+  const result = await api(`/api/movies/${encodeURIComponent(movie.id)}/javdb/deliver`, {
+    method: "POST",
+    body: {
+      uri: item.uri,
+      name: item.name || "",
+      size_bytes: Number(item.size_bytes) || 0,
+      hd: Boolean(item.hd),
+      subtitle: Boolean(item.subtitle),
+      published_at: item.published_at || "",
+      target,
+    },
+  });
+  const destination = target === "qbittorrent" ? "qBittorrent" : "CloudDrive2";
+  if (result?.duplicate) toast(`${destination} 中已存在该资源，未重复提交`);
+  else if (result?.added) toast(`已从 JavDB 补充提交到 ${destination}${result.result_path ? `：${result.result_path}` : ""}`);
+  else toast(`请求已提交到 ${destination}`);
+  if (state.view === "downloads") await loadDeliveries();
 }
 
 function collectionEmptyResourceText(item) {
@@ -1478,7 +1577,61 @@ function renderDashboard(data) {
   setReadiness(q("#ready-qb"), Boolean(integrations.qbittorrent_ready), "就绪", "待配置");
   setReadiness(q("#ready-cd2"), Boolean(integrations.cd2_ready), "就绪", "待配置");
   updateOnboarding(integrations);
+  syncJavDBVisibility();
   renderHomeContent(data.ranking);
+}
+
+function javdbEnabled() {
+  return Boolean(state.settings?.javdb_enabled);
+}
+
+function javdbMetadataEnabled() {
+  return javdbEnabled() && Boolean(state.settings?.javdb_metadata);
+}
+
+function javdbSearchEnabled() {
+  return javdbEnabled() && Boolean(state.settings?.javdb_search);
+}
+
+function javdbRankingEnabled() {
+  return javdbEnabled() && Boolean(state.settings?.javdb_ranking);
+}
+
+function javdbAppReady() {
+  return javdbEnabled() && Boolean(state.settings?.javdb_app_ready);
+}
+
+function syncJavDBVisibility() {
+  const searchAllowed = javdbSearchEnabled();
+  const rankingAllowed = javdbRankingEnabled();
+  const searchBtn = q("#search-mode-javdb");
+  if (searchBtn) searchBtn.hidden = !searchAllowed;
+  if (!searchAllowed && state.searchMode === "javdb") {
+    state.searchMode = "local";
+    if (state.discoverKind === "search") state.discoverKind = "local";
+  }
+  const sourceSwitch = q("#discover-source-switch");
+  if (sourceSwitch) sourceSwitch.hidden = !rankingAllowed;
+  if (!rankingAllowed && state.discoverSource === "javdb") {
+    state.discoverSource = "avfan";
+    if (state.discoverKind === "javdb_ranking") state.discoverKind = state.rankingKind || "hot_24h";
+  }
+  const subOptWeb = q("#sub-opt-javdb-search");
+  if (subOptWeb) {
+    subOptWeb.hidden = !searchAllowed;
+    subOptWeb.disabled = !searchAllowed;
+  }
+  const subOptApp = q("#sub-opt-javdb-api-search");
+  const appSubAllowed = searchAllowed && javdbAppReady();
+  if (subOptApp) {
+    subOptApp.hidden = !appSubAllowed;
+    subOptApp.disabled = !appSubAllowed;
+  }
+  const subKind = q("#subscription-kind");
+  if (subKind && subKind.selectedOptions?.[0]?.disabled) {
+    subKind.value = "avfan_ranking";
+  }
+  syncSearchModeUI();
 }
 
 function updateOnboarding(integrations) {
@@ -1657,7 +1810,8 @@ function renderMovieDetail(movie, resources, embyInLibrary = false) {
     actions.append(maker);
   }
   if (movie.url && /^https:\/\//i.test(movie.url)) {
-    actions.append(el("a", { className: "button ghost", href: movie.url, target: "_blank", rel: "noreferrer" }, "打开 AVFan", icon("external")));
+    const isJavDB = /javdb/i.test(movie.url);
+    actions.append(el("a", { className: "button ghost", href: movie.url, target: "_blank", rel: "noreferrer" }, isJavDB ? "打开 JavDB" : "打开 AVFan", icon("external")));
   }
   const repair = el("button", { className: "button subtle", type: "button", text: "修复封面" });
   repair.addEventListener("click", () => withBusy(repair, async () => {
@@ -1666,6 +1820,16 @@ function renderMovieDetail(movie, resources, embyInLibrary = false) {
     await openMovie(movie.id);
   }).catch(reportError));
   actions.append(repair);
+  if (javdbMetadataEnabled()) {
+    const enrichBtn = el("button", { className: "button subtle", type: "button", text: "从 JavDB 补全资料" });
+    enrichBtn.addEventListener("click", () => withBusy(enrichBtn, async () => {
+      const res = await api(`/api/movies/${encodeURIComponent(movie.id)}/enrich/javdb`, { method: "POST", body: {} });
+      const filledCount = Array.isArray(res?.filled_fields) ? res.filled_fields.length : 0;
+      toast(filledCount > 0 ? `已从 JavDB 补全 ${filledCount} 项空缺资料` : "主源资料已完整，没有可补全的空缺字段");
+      await openMovie(movie.id);
+    }).catch(reportError));
+    actions.append(enrichBtn);
+  }
   copy.append(actions);
   hero.append(copy);
   content.append(hero);
@@ -1718,6 +1882,100 @@ function renderMovieDetail(movie, resources, embyInLibrary = false) {
     section.append(list);
   }
   content.append(section);
+  if (javdbSearchEnabled()) {
+    const javdbSection = el("section", { className: "detail-section" });
+    const head = el("div", { className: "javdb-magnet-head" }, el("h3", { text: "JavDB 补充磁力" }));
+    const lookupBtn = el("button", { className: "button subtle small-button", type: "button", text: "查找 JavDB 补充磁力" });
+    const body = el("div", { className: "javdb-magnet-body" },
+      el("p", { className: "fine-print", text: "按需查询 JavDB 补充磁力，不会自动写入资源池。" }));
+    lookupBtn.addEventListener("click", () => withBusy(lookupBtn, async () => {
+      clear(body);
+      body.append(el("p", { className: "fine-print", text: "正在按需查询 JavDB 补充磁力…" }));
+      const data = await api(`/api/movies/${encodeURIComponent(movie.id)}/javdb/magnets`);
+      renderJavDBMagnetList(body, movie, data);
+    }).catch((error) => {
+      clear(body);
+      body.append(el("p", { className: "notice is-warn", text: error?.message || "JavDB 查询失败" }));
+      reportError(error);
+    }));
+    head.append(lookupBtn);
+    javdbSection.append(head, body);
+    content.append(javdbSection);
+  }
+}
+
+function renderJavDBMagnetList(container, movie, data) {
+  clear(container);
+  const items = Array.isArray(data?.magnets) ? data.magnets : [];
+  if (!items.length) {
+    container.append(el("p", { className: "notice is-warn", text: "JavDB 暂未返回可用磁力。" }));
+    return;
+  }
+  const list = el("div", { className: "resource-list" });
+  for (const item of items) {
+    const meta = el("small");
+    const details = [
+      item.size_text || formatBytes(item.size_bytes),
+      item.published_at || "",
+      data?.cached ? "缓存" : "",
+    ].filter(Boolean).join(" · ");
+    if (details) meta.append(details);
+    if (item.hash) {
+      if (details) meta.append(" · ");
+      meta.append(el("code", { className: "hash", text: `BTIH ${item.hash.slice(0, 12)}…` }));
+    }
+    const badges = el("div", { className: "javdb-magnet-badges" });
+    badges.append(el("span", { className: "tag", text: "JavDB 补充" }));
+    if (item.hd) badges.append(el("span", { className: "status-badge succeeded", text: "HD" }));
+    if (item.subtitle) badges.append(el("span", { className: "status-badge running", text: "中字" }));
+    if (item.already_in_pool) badges.append(el("span", { className: "status-badge", text: "已在资源池" }));
+
+    const copyBtn = el("button", { className: "button subtle small-button", type: "button", text: "复制链接" });
+    copyBtn.addEventListener("click", () => withBusy(copyBtn, async () => {
+      await copyText(item.uri);
+      toast("JavDB 补充磁力已复制");
+    }).catch(reportError));
+
+    const qbBtn = el("button", { className: "button primary small-button", type: "button", text: "送往 qB" });
+    qbBtn.addEventListener("click", () => withBusy(qbBtn, () => deliverJavDBMagnet(movie, item, "qbittorrent")).catch(reportError));
+
+    const cd2Btn = el("button", { className: "button ghost small-button", type: "button", text: "送往 CD2" });
+    cd2Btn.addEventListener("click", () => withBusy(cd2Btn, () => deliverJavDBMagnet(movie, item, "cd2")).catch(reportError));
+
+    list.append(
+      el(
+        "div",
+        { className: "resource-card" },
+        el("span", { className: "asset-mark", text: "MAGNET" }),
+        el("div", { className: "resource-copy" },
+          el("b", { text: item.name || movie.normalized_code || "JavDB 磁力" }),
+          badges,
+          meta),
+        el("div", { className: "resource-actions" }, copyBtn, qbBtn, cd2Btn),
+      ),
+    );
+  }
+  container.append(list);
+}
+
+async function deliverJavDBMagnet(movie, item, target) {
+  const result = await api(`/api/movies/${encodeURIComponent(movie.id)}/javdb/deliver`, {
+    method: "POST",
+    body: {
+      uri: item.uri,
+      name: item.name || "",
+      size_bytes: Number(item.size_bytes) || 0,
+      hd: Boolean(item.hd),
+      subtitle: Boolean(item.subtitle),
+      published_at: item.published_at || "",
+      target,
+    },
+  });
+  const destination = target === "qbittorrent" ? "qBittorrent" : "CloudDrive2";
+  if (result?.duplicate) toast(`${destination} 中已存在该资源，未重复提交`);
+  else if (result?.added) toast(`已从 JavDB 补充提交到 ${destination}${result.result_path ? `：${result.result_path}` : ""}`);
+  else toast(`请求已提交到 ${destination}`);
+  if (state.view === "downloads") await loadDeliveries();
 }
 
 function filterTag(value) {
@@ -1851,6 +2109,67 @@ async function syncRanking(kind, pages, enrich, button) {
   });
 }
 
+function currentJavDBRankingKind() {
+  if (state.javdbCategory === "top250") {
+    return state.javdbYear && state.javdbYear !== "all" ? `top250_${state.javdbYear}` : "top250_all";
+  }
+  return `${state.javdbCategory || "censored"}_${state.javdbPeriod || "daily"}`;
+}
+
+async function loadJavDBRankings() {
+  const container = q("#ranking-grid");
+  q("#search-count").textContent = "";
+  showLoading(container, "正在读取 JavDB 榜单…");
+  try {
+    const kind = currentJavDBRankingKind();
+    const data = await api(`/api/javdb/rankings/latest?kind=${encodeURIComponent(kind)}&pages=1`);
+    const ranking = data.ranking;
+    if (!ranking) {
+      q("#ranking-meta").textContent = "尚未同步";
+      renderMovies(container, [], "还没有这个 JavDB 榜单的数据，点击“更新当前榜单”手动同步（不会后台自动抓取）。");
+      return;
+    }
+    q("#ranking-meta").textContent = `${ranking.entries?.length || 0} 条 · ${formatTime(ranking.captured_at)}`;
+    const movies = (ranking.entries || [])
+      .filter((entry) => entry?.movie)
+      .map((entry) => ({ ...entry.movie, rank: entry.rank || 0 }));
+    renderMovies(container, movies, "这个 JavDB 榜单暂时没有条目。");
+  } catch (error) {
+    q("#ranking-meta").textContent = "";
+    renderMovies(container, [], error.message);
+  }
+}
+
+async function syncJavDBRanking(button) {
+  await withBusy(button, async () => {
+    const task = await api("/api/javdb/rankings/sync", {
+      method: "POST",
+      body: { kind: currentJavDBRankingKind(), pages: 1 },
+    });
+    toast("JavDB 榜单更新任务已启动");
+    await refreshTasks();
+    highlightTask(task.id);
+  });
+}
+
+function renderMoviesWithJavDBFallback(container, movies, emptyMessage, query) {
+  renderMovies(container, movies, emptyMessage);
+  if ((!Array.isArray(movies) || movies.length === 0) && query && javdbSearchEnabled()) {
+    const emptyNode = container.querySelector(".empty-state");
+    if (emptyNode) {
+      const btn = el("button", { className: "button subtle", type: "button", text: "尝试用 JavDB 搜索" });
+      btn.addEventListener("click", () => {
+        state.searchMode = "javdb";
+        state.discoverKind = "search";
+        q("#search-input").value = query;
+        syncSearchModeUI();
+        runSearch();
+      });
+      emptyNode.append(btn);
+    }
+  }
+}
+
 async function loadSearch() {
   const input = q("#search-input");
   const query = input.value.trim();
@@ -1860,7 +2179,12 @@ async function loadSearch() {
     const data = await api(`/api/search?q=${encodeURIComponent(query)}&limit=60`);
     q("#search-count").textContent = `${data.movies?.length || 0} 个结果`;
     q("#ranking-meta").textContent = query ? `本地搜索：${query}` : "本地片库";
-    renderMovies(container, data.movies || [], query ? "本地片库没有匹配结果。切换到“远程 AVFan”再试。" : "本地片库还是空的，先同步榜单或远程搜索。");
+    renderMoviesWithJavDBFallback(
+      container,
+      data.movies || [],
+      query ? "本地片库没有匹配结果。切换到“远程 AVFan”或 JavDB 补充搜索再试。" : "本地片库还是空的，先同步榜单或远程搜索。",
+      query,
+    );
   } catch (error) {
     showLoading(container, error.message);
   }
@@ -1875,6 +2199,28 @@ async function runSearch() {
   const query = q("#search-input").value.trim();
   if (!query) {
     toast("远程搜索需要输入关键词", true);
+    return;
+  }
+  if (state.searchMode === "javdb") {
+    const container = q("#ranking-grid");
+    const token = ++state.searchToken;
+    state.discoverKind = "search";
+    syncDiscoverKindUI();
+    showLoading(container, "正在从 JavDB 补充搜索…");
+    q("#search-count").textContent = "";
+    q("#ranking-meta").textContent = `JavDB 补充搜索：${query}`;
+    try {
+      const data = await api(`/api/javdb/search?q=${encodeURIComponent(query)}&limit=20`);
+      if (token !== state.searchToken) return;
+      const movies = data.movies || [];
+      q("#search-count").textContent = `${movies.length} 个 JavDB 结果`;
+      q("#ranking-meta").textContent = `JavDB 补充搜索：${query}${data.cached ? " · 缓存命中" : ""}`;
+      renderMovies(container, movies, "JavDB 没有返回匹配结果。");
+    } catch (error) {
+      if (token !== state.searchToken) return;
+      renderMovies(container, [], error.message);
+      toast(error.message, true);
+    }
     return;
   }
   const enrich = q("#search-enrich").checked;
@@ -1898,7 +2244,7 @@ async function runSearch() {
       body: { query, enrich, limit: enrich ? 12 : 30 },
     });
     card.append(el("div", { className: "task-actions" }, taskLogButton(task)));
-    await waitForSearchTask(task.id, token);
+    await waitForSearchTask(task.id, token, query);
   } catch (error) {
     if (token !== state.searchToken) return;
     renderMovies(container, [], error.message);
@@ -1906,7 +2252,7 @@ async function runSearch() {
   }
 }
 
-async function waitForSearchTask(taskId, token) {
+async function waitForSearchTask(taskId, token, query = "") {
   const container = q("#ranking-grid");
   while (token === state.searchToken) {
     const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
@@ -1919,7 +2265,7 @@ async function waitForSearchTask(taskId, token) {
     if (task.state === "succeeded") {
       const movies = task.result?.movies || [];
       q("#search-count").textContent = `${movies.length} 个远程结果`;
-      renderMovies(container, movies, "AVFan 没有返回匹配结果。");
+      renderMoviesWithJavDBFallback(container, movies, "AVFan 没有返回匹配结果。", query);
       if (task.result?.warnings?.length) toast(`搜索完成，但有 ${task.result.warnings.length} 条详情加载失败`, false);
       else toast(`远程搜索完成，共 ${movies.length} 条`);
       return;
@@ -1955,6 +2301,10 @@ async function loadRecommendations() {
 
 async function loadDiscover() {
   syncSearchModeUI();
+  if (state.discoverSource === "javdb" && state.discoverKind === "javdb_ranking" && javdbRankingEnabled()) {
+    await loadJavDBRankings();
+    return;
+  }
   if (state.discoverKind === "recommend") {
     await loadRecommendations();
     return;
@@ -1971,6 +2321,13 @@ async function loadDiscover() {
         q("#ranking-meta").textContent = "远程 AVFan";
         q("#search-count").textContent = "";
         renderMovies(q("#ranking-grid"), [], "输入关键词后按回车开始远程搜索。");
+      }
+    } else if (state.searchMode === "javdb") {
+      if (query) await runSearch();
+      else {
+        q("#ranking-meta").textContent = "远程 JavDB（辅助搜索）";
+        q("#search-count").textContent = "";
+        renderMovies(q("#ranking-grid"), [], "输入关键词后按回车开始 JavDB 补充搜索。");
       }
     } else {
       await loadSearch();
@@ -1994,12 +2351,35 @@ function syncSearchModeUI() {
 }
 
 function syncDiscoverKindUI() {
+  const inJavDBRanking = javdbRankingEnabled() && state.discoverSource === "javdb" && state.discoverKind === "javdb_ranking";
+  for (const button of qAll("#discover-source-switch [data-discover-source]")) {
+    button.classList.toggle("is-active", button.dataset.discoverSource === (inJavDBRanking ? "javdb" : "avfan"));
+  }
+  const avfanKinds = q("#discover-kinds");
+  if (avfanKinds) avfanKinds.hidden = inJavDBRanking;
   for (const button of qAll("#discover-kinds [data-kind]")) {
     button.classList.toggle("is-active", button.dataset.kind === state.discoverKind);
   }
+  const javdbControls = q("#javdb-ranking-controls");
+  if (javdbControls) javdbControls.hidden = !inJavDBRanking;
+  for (const button of qAll("#javdb-ranking-categories [data-javdb-category]")) {
+    button.classList.toggle("is-active", button.dataset.javdbCategory === state.javdbCategory);
+  }
+  const periodSelect = q("#javdb-ranking-period");
+  if (periodSelect) {
+    periodSelect.value = state.javdbPeriod;
+    periodSelect.hidden = state.javdbCategory === "top250";
+  }
+  const yearSelect = q("#javdb-ranking-year");
+  if (yearSelect) {
+    yearSelect.value = state.javdbYear;
+    yearSelect.hidden = state.javdbCategory !== "top250";
+  }
   const rankingTools = q("#discover-tools");
-  const isRanking = ["hot_24h", "hot_7d", "hot_30d", "fanza_ranking"].includes(state.discoverKind);
+  const isRanking = !inJavDBRanking && ["hot_24h", "hot_7d", "hot_30d", "fanza_ranking"].includes(state.discoverKind);
   if (rankingTools) rankingTools.hidden = !isRanking;
+  const syncJavdbBtn = q("#sync-javdb-ranking");
+  if (syncJavdbBtn) syncJavdbBtn.hidden = !inJavDBRanking;
 }
 
 async function loadDeliveries() {
@@ -3192,6 +3572,27 @@ function fillSettings(settings) {
   const sehuatangCookie = q("#setting-sehuatang-cookie");
   sehuatangCookie.value = "";
   setSecretPlaceholder(sehuatangCookie, settings.sehuatang_cookie_present, "粘贴完整 Cookie");
+  q("#setting-javdb-enabled").checked = Boolean(settings.javdb_enabled);
+  q("#setting-javdb-metadata").checked = settings.javdb_metadata !== false;
+  q("#setting-javdb-search").checked = settings.javdb_search !== false;
+  q("#setting-javdb-ranking").checked = Boolean(settings.javdb_ranking);
+  const javdbUser = q("#setting-javdb-user");
+  javdbUser.value = "";
+  setSecretPlaceholder(javdbUser, settings.javdb_app_username_present, "可选，用于 App API 登录");
+  const javdbPass = q("#setting-javdb-pass");
+  javdbPass.value = "";
+  setSecretPlaceholder(javdbPass, settings.javdb_app_password_present, "可选，留空表示不修改");
+  const javdbCookie = q("#setting-javdb-cookie");
+  javdbCookie.value = "";
+  setSecretPlaceholder(javdbCookie, settings.javdb_cookie_present, "可选，用于网页通道搜索、详情与 Top250");
+  const javdbApiKey = q("#setting-javdb-api-key");
+  javdbApiKey.value = "";
+  setSecretPlaceholder(javdbApiKey, settings.javdb_app_key_present, "可选，填入后优先走 App JSON 接口");
+  q("#setting-javdb-url").value = settings.javdb_base_url || "https://javdb.com";
+  q("#setting-javdb-app-url").value = settings.javdb_app_base_url || "https://jdforrepam.com/api";
+  q("#setting-javdb-interval").value = settings.javdb_min_interval_seconds || 5;
+  q("#setting-javdb-hourly-limit").value = settings.javdb_hourly_limit || 60;
+  syncJavDBFormState(settings);
   q("#setting-qb-url").value = settings.qbittorrent_url || "";
   q("#setting-qb-user").value = settings.qbittorrent_user || "";
   const qbPasswordField = q("#setting-qb-pass");
@@ -3229,7 +3630,52 @@ function fillSettings(settings) {
     settings.cd2_ready ? "已配置" : "未配置",
     settings.cd2_ready ? "is-configured" : "is-unconfigured",
   );
+  syncJavDBVisibility();
   if (settings.load_warning) toast(settings.load_warning, true);
+}
+
+function syncJavDBFormState(settings = state.settings || {}) {
+  const enabledInput = q("#setting-javdb-enabled");
+  const subSwitches = q("#javdb-sub-switches");
+  if (subSwitches && enabledInput) subSwitches.hidden = !enabledInput.checked;
+  const clearBtn = q("#clear-javdb");
+  if (clearBtn) clearBtn.hidden = !Boolean(settings.javdb_configured);
+  const guardAlert = q("#javdb-guard-alert");
+  const guardMessage = q("#javdb-guard-message");
+  const guardState = settings.javdb_guard_state || "ok";
+  if (guardAlert && guardMessage) {
+    const showAlert = Boolean(settings.javdb_enabled) && guardState !== "ok";
+    guardAlert.hidden = !showAlert;
+    guardMessage.textContent = settings.javdb_guard_reason || "JavDB 当前处于风控保护状态。";
+  }
+  const statusPill = q("#javdb-status");
+  if (!settings.javdb_enabled) {
+    setCardStatus(statusPill, "未启用", "is-unconfigured");
+  } else if (guardState === "blocked") {
+    setCardStatus(statusPill, "风控熔断", "is-locked");
+  } else if (guardState === "cooldown") {
+    setCardStatus(statusPill, "风控冷却", "is-locked");
+  } else if (guardState === "quota") {
+    setCardStatus(statusPill, "配额暂停", "is-locked");
+  } else if (settings.javdb_active_channel === "app") {
+    setCardStatus(statusPill, settings.javdb_has_login ? "已启用 · App API" : "已启用 · App匿名", "is-configured");
+  } else {
+    setCardStatus(statusPill, settings.javdb_has_login ? "已启用 · 网页登录" : "已启用 · 网页匿名", "is-configured");
+  }
+  const advBadge = q("#javdb-advanced-badge");
+  if (advBadge) {
+    const active = [];
+    if (settings.javdb_app_key_present) active.push("App Key");
+    if ((settings.javdb_base_url && settings.javdb_base_url !== "https://javdb.com") ||
+      (settings.javdb_app_base_url && settings.javdb_app_base_url !== "https://jdforrepam.com/api")) {
+      active.push("自定义地址");
+    }
+    const interval = Number(settings.javdb_min_interval_seconds) || 5;
+    const hourly = Number(settings.javdb_hourly_limit) || 60;
+    if (interval !== 5 || hourly !== 60) active.push(`${interval}s/${hourly}次`);
+    advBadge.hidden = active.length === 0;
+    advBadge.textContent = active.join(" · ");
+  }
 }
 
 function syncCD2AuthFields() {
@@ -3260,6 +3706,14 @@ function integrationBaseline() {
     cd2_save_dir: settings.cd2_save_dir || "",
     auto_sync: Boolean(settings.auto_sync),
     sync_interval_minutes: Number(settings.sync_interval_minutes) || 30,
+    javdb_enabled: Boolean(settings.javdb_enabled),
+    javdb_metadata: settings.javdb_metadata !== false,
+    javdb_search: settings.javdb_search !== false,
+    javdb_ranking: Boolean(settings.javdb_ranking),
+    javdb_base_url: settings.javdb_base_url || "https://javdb.com",
+    javdb_app_base_url: settings.javdb_app_base_url || "https://jdforrepam.com/api",
+    javdb_min_interval_seconds: Number(settings.javdb_min_interval_seconds) || 5,
+    javdb_hourly_limit: Number(settings.javdb_hourly_limit) || 60,
   };
 }
 
@@ -3367,6 +3821,88 @@ async function saveSehuatangCard(button) {
       "is-ok",
     );
     toast("SeHuaTang 配置已保存");
+  });
+}
+
+function javdbDraft() {
+  const intervalRaw = Number(q("#setting-javdb-interval").value);
+  const intervalSec = Number.isFinite(intervalRaw) ? Math.min(60, Math.max(3, Math.round(intervalRaw))) : 5;
+  const hourlyRaw = Number(q("#setting-javdb-hourly-limit").value);
+  const hourlyLimit = Number.isFinite(hourlyRaw) ? Math.min(120, Math.max(10, Math.round(hourlyRaw))) : 60;
+  const patch = {
+    javdb_enabled: q("#setting-javdb-enabled").checked,
+    javdb_metadata: q("#setting-javdb-metadata").checked,
+    javdb_search: q("#setting-javdb-search").checked,
+    javdb_ranking: q("#setting-javdb-ranking").checked,
+    javdb_base_url: q("#setting-javdb-url").value.trim() || "https://javdb.com",
+    javdb_app_base_url: q("#setting-javdb-app-url").value.trim() || "https://jdforrepam.com/api",
+    javdb_min_interval_seconds: intervalSec,
+    javdb_hourly_limit: hourlyLimit,
+  };
+  const user = q("#setting-javdb-user").value.trim();
+  const pass = q("#setting-javdb-pass").value;
+  const cookie = q("#setting-javdb-cookie").value.trim();
+  const apiKey = q("#setting-javdb-api-key").value.trim();
+  if (user) patch.javdb_app_username = user;
+  if (pass) patch.javdb_app_password = pass;
+  if (cookie) patch.javdb_cookie = cookie;
+  if (apiKey) patch.javdb_app_key = apiKey;
+  return patch;
+}
+
+async function saveJavDBCard(button) {
+  const feedback = q("#javdb-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    const saved = await saveIntegrationPatch(javdbDraft());
+    showCardFeedback(
+      feedback,
+      saved.javdb_enabled ? "JavDB 辅助配置已保存并即时生效。" : "JavDB 配置已保存（当前处于关闭状态）。",
+      "is-ok",
+    );
+    toast("JavDB 配置已保存");
+  });
+}
+
+async function testJavDBCard(button) {
+  const feedback = q("#javdb-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    showCardFeedback(feedback, "正在保存当前草稿并测试 JavDB 连接…");
+    await saveIntegrationPatch(javdbDraft());
+    const result = await api("/api/settings/integrations/test", {
+      method: "POST",
+      body: { target: "javdb" },
+    });
+    if (result?.settings) {
+      state.settings = result.settings;
+      fillSettings(result.settings);
+    }
+    const message = `${result?.message || "JavDB 连接正常"} · ${result?.latency_ms ?? 0} ms`;
+    showCardFeedback(feedback, message, "is-ok");
+    toast(message);
+  });
+}
+
+async function clearJavDBCard(button) {
+  const feedback = q("#javdb-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    const data = await api("/api/settings/integrations/javdb/clear", { method: "POST", body: {} });
+    state.settings = data.settings;
+    state.csrf = data.csrf_token || state.csrf;
+    fillSettings(data.settings);
+    showCardFeedback(feedback, "JavDB 账号、Cookie 与缓存会话已清除。", "is-ok");
+    toast("JavDB 配置已清除");
+  });
+}
+
+async function resetJavDBGuardCard(button) {
+  const feedback = q("#javdb-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    const data = await api("/api/settings/integrations/javdb/reset-guard", { method: "POST", body: {} });
+    state.settings = data.settings;
+    state.csrf = data.csrf_token || state.csrf;
+    fillSettings(data.settings);
+    showCardFeedback(feedback, "JavDB 风控冷却与熔断状态已重置。", "is-ok");
+    toast("JavDB 保护状态已重置");
   });
 }
 
@@ -4089,6 +4625,9 @@ async function pollRunningTasks() {
       renderTaskList(q("#collect-tasks"), state.tasks.filter((task) => task.kind === "sehuatang_sync"), true);
     }
     if (state.view === "tasks") renderTaskCenter();
+    if (state.view === "discover" && finishedKinds.some((kind) => kind === "javdb_ranking")) {
+      if (state.discoverSource === "javdb" && state.discoverKind === "javdb_ranking") await loadJavDBRankings();
+    }
     if (state.view === "downloads" && finishedKinds.some((kind) => ["delivery_refresh"].includes(kind))) await loadDeliveries();
     if (state.view === "home" && state.lastRunning > 0 && running.length === 0) await loadDashboard();
     state.lastRunning = running.length;
@@ -4117,6 +4656,7 @@ function openDrawer(name) {
     }).catch(reportError);
   }
   if (name === "import") loadImports().catch(reportError);
+  if (name === "subscription") syncJavDBVisibility();
 }
 
 function closeDrawer(name) {
@@ -4470,11 +5010,13 @@ function bindEvents() {
   for (const button of qAll("#search-mode [data-search-mode]")) {
     button.addEventListener("click", () => {
       state.searchMode = button.dataset.searchMode;
-      state.discoverKind = state.searchMode === "remote" ? "search" : "local";
+      state.discoverKind = state.searchMode === "local" ? "local" : "search";
       syncSearchModeUI();
       if (state.searchMode === "local") {
         q("#search-input").value = "";
         loadSearch();
+      } else if (!q("#search-input").value.trim()) {
+        loadDiscover();
       }
     });
   }
@@ -4482,8 +5024,41 @@ function bindEvents() {
     event.preventDefault();
     runSearch();
   });
+  for (const button of qAll("#discover-source-switch [data-discover-source]")) {
+    button.addEventListener("click", async () => {
+      const source = button.dataset.discoverSource;
+      if (source === "javdb") {
+        state.discoverSource = "javdb";
+        state.discoverKind = "javdb_ranking";
+      } else {
+        state.discoverSource = "avfan";
+        if (state.discoverKind === "javdb_ranking") state.discoverKind = state.rankingKind || "hot_24h";
+      }
+      syncDiscoverKindUI();
+      await loadDiscover();
+    });
+  }
+  for (const button of qAll("#javdb-ranking-categories [data-javdb-category]")) {
+    button.addEventListener("click", async () => {
+      state.javdbCategory = button.dataset.javdbCategory;
+      state.discoverSource = "javdb";
+      state.discoverKind = "javdb_ranking";
+      syncDiscoverKindUI();
+      await loadJavDBRankings();
+    });
+  }
+  q("#javdb-ranking-period").addEventListener("change", async (event) => {
+    state.javdbPeriod = event.target.value;
+    await loadJavDBRankings();
+  });
+  q("#javdb-ranking-year").addEventListener("change", async (event) => {
+    state.javdbYear = event.target.value;
+    await loadJavDBRankings();
+  });
+  q("#sync-javdb-ranking").addEventListener("click", () => syncJavDBRanking(q("#sync-javdb-ranking")).catch(reportError));
   for (const button of qAll("#discover-kinds [data-kind]")) {
     button.addEventListener("click", async () => {
+      state.discoverSource = "avfan";
       state.discoverKind = button.dataset.kind;
       syncDiscoverKindUI();
       if (state.discoverKind === "local") q("#search-input").value = "";
@@ -4693,6 +5268,14 @@ function bindEvents() {
     event.preventDefault();
     saveSehuatangCard(q("#save-sehuatang")).catch(reportError);
   });
+  q('[data-settings-card="javdb"]').addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveJavDBCard(q("#save-javdb")).catch(reportError);
+  });
+  q("#setting-javdb-enabled").addEventListener("change", () => syncJavDBFormState());
+  q("#test-javdb").addEventListener("click", () => testJavDBCard(q("#test-javdb")).catch(reportError));
+  q("#clear-javdb").addEventListener("click", () => clearJavDBCard(q("#clear-javdb")).catch(reportError));
+  q("#javdb-reset-guard").addEventListener("click", () => resetJavDBGuardCard(q("#javdb-reset-guard")).catch(reportError));
   q('[data-settings-card="qbittorrent"]').addEventListener("submit", (event) => {
     event.preventDefault();
     saveDownloaderCard("qbittorrent", q("#save-qbittorrent")).catch(reportError);
@@ -4798,6 +5381,7 @@ async function boot() {
       const data = await api("/api/settings/integrations");
       state.csrf = data.csrf_token || state.csrf;
       state.settings = data.settings;
+      syncJavDBVisibility();
     } catch {}
   }
   await navigate(view, options);
