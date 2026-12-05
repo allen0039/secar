@@ -3969,6 +3969,23 @@ function openQuickAccessDialog() {
   refreshQuickHealth().catch(reportError);
 }
 
+function renderTaskPill() {
+  const pill = q("#task-pill");
+  const label = q("#task-pill-text");
+  if (!pill || !label) return;
+  const running = state.tasks.filter((task) => task.state === "running");
+  if (!running.length) {
+    pill.className = "task-pill is-idle";
+    label.textContent = "任务";
+    pill.title = "没有运行中的后台任务 · 查看全部任务";
+    return;
+  }
+  const progress = Math.round(running.reduce((sum, task) => sum + Number(task.progress || 0), 0) / running.length);
+  pill.className = "task-pill is-running";
+  label.textContent = `${running.length > 1 ? `${running.length} 个任务` : "任务"} ${progress}%`;
+  pill.title = running.map((task) => `${taskDisplayLabel(task)} ${task.progress || 0}%`).join("\n");
+}
+
 function closeQuickAccessDialog() {
   const dialog = q("#quick-access-dialog");
   if (dialog?.open) dialog.close();
@@ -3987,20 +4004,14 @@ async function refreshQuickHealth() {
   }
 }
 
-// The topbar only keeps a small running-count badge; the quick-access dialog
-// carries the richer recent-task list, so task presence stays quiet but keeps
-// every action (view log, cancel) that the old popover offered.
+// The task pill carries the live progress while the more-functions dialog
+// keeps the richer recent-task list and its view/cancel actions.
 function renderQuickTasks() {
-  const badge = q("#quick-task-badge");
   const summary = q("#quick-recent-summary");
   const tileText = q("#quick-task-summary");
   const running = state.tasks.filter((task) => task.state === "running");
-  if (badge) {
-    badge.hidden = running.length === 0;
-    badge.textContent = running.length > 9 ? "9+" : String(running.length);
-  }
   const button = q("#quick-access-button");
-  if (button) button.title = running.length ? `${running.length} 个任务运行中 · 快捷入口` : "快捷入口";
+  if (button) button.title = "更多功能";
   if (tileText) {
     tileText.textContent = running.length ? `运行中 ${running.length} 个 · 可查看或取消` : "查看运行与历史任务";
   }
@@ -4012,6 +4023,7 @@ function renderQuickTasks() {
       summary.textContent = state.tasks.length ? `最近 ${state.tasks.length} 条记录` : "暂无任务记录";
     }
   }
+  renderTaskPill();
   renderRecentTasks(state.tasks.slice(0, 5));
 }
 

@@ -64,18 +64,14 @@
       <button class="module-link" type="button" data-view="downloads">
         <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span class="nav-label" data-short="推送">推送历史</span>
       </button>
-      <button class="module-link" type="button" data-view="tasks">
-        <svg class="icon" aria-hidden="true"><use href="#i-tasks"/></svg><span>任务</span>
-      </button>
-      <button class="module-link" type="button" data-view="rules">
-        <svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span>规则</span>
-      </button>
     </nav>
     <div class="topbar-actions">
-      <button id="quick-access-button" class="quick-access-button" type="button" aria-haspopup="dialog" aria-controls="quick-access-dialog" aria-expanded="false" title="快捷入口" aria-label="打开快捷入口">
+      <button id="task-pill" class="task-pill is-idle" type="button" data-view="tasks" title="查看任务进度" aria-label="查看任务进度">
+        <span class="task-dot" aria-hidden="true"></span>
+        <span id="task-pill-text">任务</span>
+      </button>
+      <button id="quick-access-button" class="quick-access-button" type="button" aria-haspopup="dialog" aria-controls="quick-access-dialog" aria-expanded="false" title="更多功能" aria-label="打开更多功能">
         <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>
-        <span class="quick-access-label">快捷</span>
-        <span id="quick-task-badge" class="quick-task-badge" hidden></span>
       </button>
       <div class="utility-dock" role="group" aria-label="显示与状态">
         <button id="theme-toggle" class="icon-button" type="button" title="切换浅色 / 深色" aria-label="切换浅色或深色主题">
@@ -1174,8 +1170,8 @@
         <svg class="icon"><use href="#i-grid"/></svg>
       </span>
       <div class="quick-head-text">
-        <h2 id="quick-access-title">快捷入口</h2>
-        <p>常用操作与系统状态，一步直达</p>
+        <h2 id="quick-access-title">更多功能</h2>
+        <p>任务、规则与系统辅助功能</p>
       </div>
       <button id="quick-access-close" class="icon-button" type="button" aria-label="关闭快捷入口">
         <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
@@ -1195,6 +1191,11 @@
       <button class="quick-tile" type="button" data-view="tasks">
         <span class="quick-tile-icon tone-amber"><svg class="icon" aria-hidden="true"><use href="#i-tasks"/></svg></span>
         <span class="quick-tile-copy"><b>全部任务</b><small id="quick-task-summary">查看运行与历史任务</small></span>
+        <svg class="icon quick-tile-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </button>
+      <button class="quick-tile" type="button" data-view="rules">
+        <span class="quick-tile-icon tone-violet"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></span>
+        <span class="quick-tile-copy"><b>规则管理</b><small>推送与自动化规则</small></span>
         <svg class="icon quick-tile-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
       </button>
       <button class="quick-tile" type="button" data-open-connectivity>
