@@ -2,6 +2,7 @@ package emby
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +19,104 @@ type fakeFetcher struct {
 func (f *fakeFetcher) Get(_ context.Context, request fetch.Request) (*fetch.Response, error) {
 	f.url = request.URL
 	return &fetch.Response{Status: http.StatusOK, Kind: fetch.OK, Body: f.body}, nil
+}
+
+type sequenceFetcher struct {
+	bodies [][]byte
+	index  int
+	urls   []string
+}
+
+func (f *sequenceFetcher) Get(_ context.Context, request fetch.Request) (*fetch.Response, error) {
+	f.urls = append(f.urls, request.URL)
+	body := []byte(`{"Items":[],"TotalRecordCount":0}`)
+	if f.index < len(f.bodies) {
+		body = f.bodies[f.index]
+	}
+	f.index++
+	return &fetch.Response{Status: http.StatusOK, Kind: fetch.OK, Body: body}, nil
+}
+
+func TestScanLibraryStreamRequiresCompletePagination(t *testing.T) {
+	movie := func(id string) string {
+		return `{"Id":"` + id + `","Name":"` + id + `","Type":"Movie"}`
+	}
+	cases := []struct {
+		name    string
+		pages   []string
+		want    int
+		wantErr string
+	}{
+		{
+			name:  "empty library with a known zero total",
+			pages: []string{`{"Items":[],"TotalRecordCount":0}`},
+			want:  0,
+		},
+		{
+			name: "short intermediate page advances by returned rows",
+			pages: []string{
+				`{"Items":[` + movie("1") + `],"TotalRecordCount":3}`,
+				`{"Items":[` + movie("2") + `,` + movie("3") + `],"TotalRecordCount":3}`,
+			},
+			want: 3,
+		},
+		{
+			name: "empty page before the total is covered",
+			pages: []string{
+				`{"Items":[` + movie("1") + `],"TotalRecordCount":2}`,
+				`{"Items":[],"TotalRecordCount":2}`,
+			},
+			wantErr: "empty page",
+		},
+		{
+			name:    "missing total",
+			pages:   []string{`{"Items":[]}`},
+			wantErr: "TotalRecordCount",
+		},
+		{
+			name: "total changes between pages",
+			pages: []string{
+				`{"Items":[` + movie("1") + `],"TotalRecordCount":3}`,
+				`{"Items":[` + movie("2") + `,` + movie("3") + `],"TotalRecordCount":4}`,
+			},
+			wantErr: "changed",
+		},
+		{
+			name: "page exceeds its reported total",
+			pages: []string{
+				`{"Items":[` + movie("1") + `,` + movie("2") + `],"TotalRecordCount":1}`,
+			},
+			wantErr: "more rows",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			bodies := make([][]byte, 0, len(testCase.pages))
+			for _, page := range testCase.pages {
+				bodies = append(bodies, []byte(page))
+			}
+			fetcher := &sequenceFetcher{bodies: bodies}
+			client := New(fetcher, "http://emby.local", "key", "")
+			got := 0
+			err := client.ScanLibraryStream(context.Background(), "lib-a", 0, nil, func(Item) error {
+				got++
+				return nil
+			})
+			if testCase.wantErr == "" {
+				if err != nil {
+					t.Fatalf("scan error = %v", err)
+				}
+				if got != testCase.want {
+					t.Fatalf("items = %d, want %d", got, testCase.want)
+				}
+				return
+			}
+			var incomplete *IncompleteScanError
+			if !errors.As(err, &incomplete) || !strings.Contains(err.Error(), testCase.wantErr) {
+				t.Fatalf("scan error = %v, want incomplete containing %q", err, testCase.wantErr)
+			}
+		})
+	}
 }
 
 func TestItemsPageScopesToParentLibrary(t *testing.T) {
@@ -47,7 +146,10 @@ func TestDecodeWebhookFoldsNotificationTypeAndNestedPayload(t *testing.T) {
 	if event.Kind() != "removed" || !event.IsDeletion() {
 		t.Fatalf("kind = %q deletion = %v", event.Kind(), event.IsDeletion())
 	}
-	if event.Item.LibraryID != "lib-1" || event.Library.Name != "Movies" {
+	if event.Item.LibraryID != "" {
+		t.Fatalf("callback library must stay a claim, not item evidence: %q", event.Item.LibraryID)
+	}
+	if event.Library.ID != "lib-1" || event.Library.Name != "Movies" {
 		t.Fatalf("library = %#v item library = %q", event.Library, event.Item.LibraryID)
 	}
 	if event.Item.Code != "ABC-123" {

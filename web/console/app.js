@@ -45,6 +45,7 @@ const state = {
   },
   forums: [],
   collectionForums: [],
+  defaultForumId: "103",
   tasks: [],
   lastRunning: 0,
   lastRunningKinds: new Set(),
@@ -3441,18 +3442,26 @@ function subscriptionForumName(value) {
 
 // sehuatang_sync stores the board id in its query field. The drawer shows the
 // board catalogue by name and keeps an unknown legacy id as an explicit option
-// instead of silently replacing or dropping it.
-function renderSubscriptionForumOptions(selected) {
+// instead of silently replacing or dropping it. An existing subscription with
+// an empty query keeps an explicit empty option: the backend maps it to the
+// default board, and a name-only save must not silently switch boards.
+function renderSubscriptionForumOptions(selected, allowEmpty = false) {
   const select = q("#subscription-forum-select");
   if (!select) return;
   const current = String(selected ?? select.value ?? "").trim();
+  const defaultID = String(state.defaultForumId || "103").trim();
   clear(select);
+  if (allowEmpty) {
+    select.append(el("option", { value: "", text: `默认板块（${defaultID}）` }));
+  }
   const forums = (state.collectionForums?.length ? state.collectionForums : state.forums) || [];
   const seen = new Set();
+  let firstForumID = "";
   for (const forum of forums) {
     const id = String(forum.id || "").trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
+    if (!firstForumID) firstForumID = id;
     const label = forum.name ? `${forum.name}（${id}）` : id;
     select.append(el("option", { value: id, text: label }));
   }
@@ -3460,9 +3469,15 @@ function renderSubscriptionForumOptions(selected) {
     select.append(el("option", { value: current, text: `未知板块（${current}）` }));
   }
   if (!select.options.length) {
-    select.append(el("option", { value: current || "103", text: current ? `未知板块（${current}）` : "默认板块（103）" }));
+    select.append(el("option", { value: defaultID, text: `默认板块（${defaultID}）` }));
   }
-  select.value = current || select.options[0].value;
+  if (current) {
+    select.value = current;
+  } else if (allowEmpty) {
+    select.value = "";
+  } else {
+    select.value = seen.has(defaultID) ? defaultID : (firstForumID || select.options[0].value);
+  }
 }
 
 function subscriptionForumValue() {
@@ -3552,7 +3567,11 @@ function syncSubscriptionFormVisibility() {
   const forumSelectWrap = q("#subscription-forum-select-wrap");
   if (forumSelectWrap) forumSelectWrap.hidden = kind !== "sehuatang_sync";
   if (kind === "sehuatang_sync") {
-    renderSubscriptionForumOptions(subscriptionForumValue());
+    const editingSync = state.editingSubscription?.kind === "sehuatang_sync";
+    renderSubscriptionForumOptions(
+      editingSync ? (state.editingSubscription.query || "") : subscriptionForumValue(),
+      editingSync,
+    );
   }
   if (targetLabel) {
     targetLabel.textContent = { movie: "番号", actor: "演员名", maker: "片商名", series: "系列名" }[kind] || "目标值";
@@ -3620,45 +3639,56 @@ function subscriptionFormPayload() {
   const current = subscriptionFormSnapshot();
   const targetValue = current.target_value;
   const conditions = JSON.parse(JSON.stringify(existing?.conditions || {}));
-  // Only the fields the operator actually changed may replace stored values.
-  // An unedited movie keeps its old condition codes, and untouched hidden
-  // advanced options keep the original payload the form spread in below.
+  // Only fields the operator actually changed may replace stored values.
+  // Everything else travels unchanged in the spread below, including hidden
+  // advanced options and legacy digest/cursor data.
+  const setIfEdited = (key, assign) => {
+    if (!existing || subscriptionFieldDirty(key)) assign();
+  };
+  const payload = { ...(existing || {}) };
+  // Scheduling progress belongs to the server. A stale drawer snapshot must
+  // never put an old cursor/state/next-run back after the scheduler advanced.
+  for (const key of ["counts", "state", "cursor", "last_run_at", "next_run_at"]) delete payload[key];
+  if (!existing) payload.enabled = true;
+  setIfEdited("name", () => { payload.name = current.name; });
+  setIfEdited("kind", () => { payload.kind = kind; });
+  if (!existing || subscriptionFieldDirty("kind")) {
+    payload.target_type = ["movie", "actor", "maker", "series", "pool_rule"].includes(kind) ? kind : "source";
+  }
+  setIfEdited("target_value", () => { payload.target_value = targetValue; });
+  setIfEdited("query", () => { payload.query = current.query; });
+  // An untouched query (including the legacy empty value that means the
+  // backend default board) is never rewritten by a name-only save.
   if (kind === "movie" && targetValue && (!existing || subscriptionFieldDirty("target_value"))) {
     conditions.codes = [targetValue];
   }
-  const prefixes = subscriptionCSV("#subscription-prefix");
   if (!existing || subscriptionFieldDirty("prefix")) {
+    const prefixes = subscriptionCSV("#subscription-prefix");
     if (prefixes.length) conditions.code_prefixes = prefixes;
     else delete conditions.code_prefixes;
   }
-  const titleRegex = current.title_regex;
   if (!existing || subscriptionFieldDirty("title_regex")) {
-    if (titleRegex) conditions.title_regex = titleRegex;
+    if (current.title_regex) conditions.title_regex = current.title_regex;
     else delete conditions.title_regex;
   }
-  const payload = {
-    ...(existing || {}),
-    name: current.name,
-    enabled: existing ? Boolean(existing.enabled) : true,
-    kind,
-    target_type: ["movie", "actor", "maker", "series", "pool_rule"].includes(kind) ? kind : "source",
-    target_value: targetValue,
-    query: current.query,
-    conditions,
-    required_tier: Number(current.required_tier) || 0,
-    upgrade_enabled: q("#subscription-upgrade-enabled").checked,
-    upgrade_cutoff_tier: Number(current.upgrade_cutoff) || 4,
-    delay_hours: Number(current.delay_hours) || 0,
-    upgrade_cleanup_mode: current.upgrade_cleanup_mode || "default",
-    interval_minutes: Number(current.interval) || 60,
-    initial_mode: current.initial_mode || existing?.initial_mode || "watch",
-    max_pages: existing?.max_pages || 1,
-    delivery_target: current.delivery_target,
-    save_path: current.save_path,
-    skip_emby_existing: q("#subscription-skip-emby").checked,
-    auto_push: q("#subscription-auto-push").checked,
-    notify_telegram: q("#subscription-notify").checked,
-  };
+  payload.conditions = conditions;
+  setIfEdited("required_tier", () => { payload.required_tier = Number(current.required_tier) || 0; });
+  setIfEdited("upgrade_enabled", () => { payload.upgrade_enabled = q("#subscription-upgrade-enabled").checked; });
+  setIfEdited("upgrade_cutoff", () => { payload.upgrade_cutoff_tier = Number(current.upgrade_cutoff) || 4; });
+  setIfEdited("delay_hours", () => { payload.delay_hours = Number(current.delay_hours) || 0; });
+  setIfEdited("upgrade_cleanup_mode", () => {
+    payload.upgrade_cleanup_mode = current.upgrade_cleanup_mode || "default";
+  });
+  setIfEdited("interval", () => { payload.interval_minutes = Number(current.interval) || 60; });
+  setIfEdited("initial_mode", () => {
+    payload.initial_mode = current.initial_mode || existing?.initial_mode || "watch";
+  });
+  setIfEdited("delivery_target", () => { payload.delivery_target = current.delivery_target; });
+  setIfEdited("save_path", () => { payload.save_path = current.save_path; });
+  setIfEdited("skip_emby", () => { payload.skip_emby_existing = q("#subscription-skip-emby").checked; });
+  setIfEdited("auto_push", () => { payload.auto_push = q("#subscription-auto-push").checked; });
+  setIfEdited("notify", () => { payload.notify_telegram = q("#subscription-notify").checked; });
+  if (!existing) payload.max_pages = 1;
   if (!existing || subscriptionFieldDirty("sources")) payload.sources = subscriptionCSV("#subscription-sources");
   if (!existing || subscriptionFieldDirty("forums")) payload.forums = subscriptionCSV("#subscription-forums");
   if (!existing || subscriptionFieldDirty("include_keywords")) payload.include_keywords = subscriptionCSV("#subscription-include-keywords");
@@ -3669,7 +3699,6 @@ function subscriptionFormPayload() {
   if (!existing || subscriptionFieldDirty("max_size")) {
     payload.max_size_bytes = subscriptionGBToBytes(q("#subscription-max-size").value);
   }
-  delete payload.counts;
   return payload;
 }
 
@@ -3682,8 +3711,10 @@ function fillSubscriptionForm(item) {
   q("#subscription-target-value").value = item?.target_value || "";
   q("#subscription-query").value = item?.query || "";
   // Only a Sehuatang sync subscription stores a board id in query; do not
-  // turn another kind's search text into a fake forum option.
-  renderSubscriptionForumOptions(item?.kind === "sehuatang_sync" ? item?.query : "");
+  // turn another kind's search text into a fake forum option. A stored empty
+  // query keeps an explicit empty option instead of defaulting the selection.
+  const editingSync = Boolean(item && item.kind === "sehuatang_sync");
+  renderSubscriptionForumOptions(editingSync ? (item.query || "") : "", editingSync);
   q("#subscription-prefix").value = (item?.conditions?.code_prefixes || []).join(",");
   q("#subscription-sources").value = (item?.sources || []).join(",");
   q("#subscription-forums").value = (item?.forums || []).join(",");
@@ -3754,8 +3785,13 @@ function editSubscription(item) {
   openDrawer("subscription");
   loadSehuatangForums().then(() => {
     // The catalogue may have arrived after the form was seeded; rebuild the
-    // options around the stored board id so an unknown legacy id survives.
-    renderSubscriptionForumOptions(subscriptionForumValue());
+    // options around the stored board id so an unknown or empty legacy value
+    // survives untouched.
+    const editingSync = state.editingSubscription?.kind === "sehuatang_sync";
+    renderSubscriptionForumOptions(
+      editingSync ? (state.editingSubscription.query || "") : subscriptionForumValue(),
+      editingSync,
+    );
     syncSubscriptionNameHints();
   }).catch(() => {});
 }
@@ -4274,6 +4310,7 @@ async function loadSehuatangForums() {
   const collectionForums = Array.isArray(data.collection_forums) ? data.collection_forums : forums;
   state.forums = forums;
   state.collectionForums = collectionForums;
+  state.defaultForumId = String(data.default_forum_id || "103").trim() || "103";
   const select = q("#sehuatang-forum");
   if (!select) return;
   const previous = localStorage.getItem("sehuatang.forum_id") || data.default_forum_id || "103";

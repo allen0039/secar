@@ -18,11 +18,28 @@ const embyItemColumns = `id, emby_id, name, coalesce(path,''), coalesce(code,'')
 	media_sources_json::text, tags_json::text, genres_json::text, version_tier,
 	version_profile_json::text, is_strm, file_size, coalesce(content_fingerprint,''),
 	coalesce(status,'active'), removed_at, coalesce(removal_cause,''),
-	coalesce(last_sync_run_id,''), last_seen_at, updated_at`
+	coalesce(last_sync_run_id,''), last_seen_at, updated_at,
+	coalesce(connection_fingerprint,'')`
 
 func (s *Store) UpsertEmbyItem(ctx context.Context, item *domain.EmbyItem) error {
+	_, err := s.upsertEmbyItem(ctx, item, nil)
+	return err
+}
+
+// UpsertEmbyItemScanned persists an item observed by a running scan unless a
+// webhook already changed the row after the scan started. The guard prevents a
+// stale page from undoing a concurrent removal (or update), and the returned
+// bool reports whether the scan snapshot was actually applied.
+func (s *Store) UpsertEmbyItemScanned(ctx context.Context, item *domain.EmbyItem, scanStartedAt time.Time) (bool, error) {
+	if scanStartedAt.IsZero() {
+		return s.upsertEmbyItem(ctx, item, nil)
+	}
+	return s.upsertEmbyItem(ctx, item, &scanStartedAt)
+}
+
+func (s *Store) upsertEmbyItem(ctx context.Context, item *domain.EmbyItem, scanStartedAt *time.Time) (bool, error) {
 	if item == nil || strings.TrimSpace(item.EmbyID) == "" {
-		return errors.New("Emby item id is required")
+		return false, errors.New("Emby item id is required")
 	}
 	if item.ID == "" {
 		item.ID = stableID("embyitem", item.EmbyID)
@@ -38,15 +55,19 @@ func (s *Store) UpsertEmbyItem(ctx context.Context, item *domain.EmbyItem) error
 	t := now()
 	item.LastSeenAt = t
 	item.UpdatedAt = t
-	_, err := s.db.ExecContext(ctx, `
+	var scanStart any
+	if scanStartedAt != nil {
+		scanStart = scanStartedAt.UTC()
+	}
+	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO emby_items(id, emby_id, name, path, code, movie_id, library_id,
 			provider_ids_json, production_year, premiere_date, date_created,
 			media_sources_json, tags_json, genres_json, version_tier, version_profile_json,
 			is_strm, file_size, content_fingerprint, status, removed_at, removal_cause,
-			last_sync_run_id, last_seen_at, updated_at)
+			last_sync_run_id, last_seen_at, updated_at, connection_fingerprint)
 		VALUES($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12::jsonb,
 			$13::jsonb, $14::jsonb, $15, $16::jsonb, $17, $18, $19, 'active', NULL, '',
-			$20, $21, $22)
+			$20, $21, $22, $23)
 		ON CONFLICT(emby_id) DO UPDATE SET name=excluded.name, path=excluded.path,
 			code=COALESCE(NULLIF(excluded.code,''), emby_items.code),
 			movie_id=COALESCE(NULLIF(excluded.movie_id,''), emby_items.movie_id),
@@ -69,15 +90,27 @@ func (s *Store) UpsertEmbyItem(ctx context.Context, item *domain.EmbyItem) error
 			file_size=CASE WHEN excluded.file_size > 0
 				THEN excluded.file_size ELSE emby_items.file_size END,
 			content_fingerprint=COALESCE(NULLIF(excluded.content_fingerprint,''), emby_items.content_fingerprint),
+			connection_fingerprint=COALESCE(NULLIF(excluded.connection_fingerprint,''), emby_items.connection_fingerprint),
 			status='active', removed_at=NULL, removal_cause='',
 			last_sync_run_id=COALESCE(NULLIF(excluded.last_sync_run_id,''), emby_items.last_sync_run_id),
 			last_seen_at=excluded.last_seen_at, updated_at=excluded.updated_at
+		WHERE $24::timestamptz IS NULL
+			OR emby_items.last_sync_run_id = $20
+			OR emby_items.updated_at < $24
 	`, item.ID, item.EmbyID, item.Name, nullable(item.Path), nullable(item.Code),
 		nullable(item.MovieID), item.LibraryID, string(providers), nullableInt(item.ProductionYear),
 		nullable(item.PremiereDate), nullable(item.DateCreated), string(mediaSources),
 		string(tags), string(genres), item.VersionTier, string(profile), item.IsStrm,
-		item.FileSize, item.ContentFingerprint, item.LastSyncRunID, t, t)
-	return mapError(err)
+		item.FileSize, item.ContentFingerprint, item.LastSyncRunID, t, t,
+		item.ConnectionFingerprint, scanStart)
+	if err != nil {
+		return false, mapError(err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, mapError(err)
+	}
+	return affected > 0, nil
 }
 
 func (s *Store) EmbyItemByEmbyID(ctx context.Context, embyID string) (*domain.EmbyItem, error) {
@@ -147,7 +180,8 @@ func scanEmbyItem(row rowScanner) (*domain.EmbyItem, error) {
 		&item.MovieID, &item.LibraryID, &providers, &item.ProductionYear, &item.PremiereDate,
 		&item.DateCreated, &mediaSources, &tags, &genres, &item.VersionTier, &profile,
 		&item.IsStrm, &item.FileSize, &item.ContentFingerprint, &item.Status, &removedAt,
-		&item.RemovalCause, &item.LastSyncRunID, &item.LastSeenAt, &item.UpdatedAt); err != nil {
+		&item.RemovalCause, &item.LastSyncRunID, &item.LastSeenAt, &item.UpdatedAt,
+		&item.ConnectionFingerprint); err != nil {
 		return nil, mapError(err)
 	}
 	if removedAt.Valid {
@@ -168,15 +202,23 @@ func scanEmbyItem(row rowScanner) (*domain.EmbyItem, error) {
 // whole library disappeared. Items updated after the scan started are left
 // alone so a concurrent webhook arrival is never undone by a stale snapshot.
 func (s *Store) MarkEmbyItemsRemovedExcept(ctx context.Context, syncRunID string, libraryIDs []string, startedAt time.Time, at time.Time, defaultCause string) ([]domain.EmbyItem, error) {
+	return s.MarkEmbyItemsRemovedExceptForConnection(ctx, syncRunID, libraryIDs, "", startedAt, at, defaultCause)
+}
+
+// MarkEmbyItemsRemovedExceptForConnection additionally requires that the
+// current Emby connection observed each candidate. Items recorded by an older
+// server/account are never deleted just because the new connection did not
+// see them.
+func (s *Store) MarkEmbyItemsRemovedExceptForConnection(ctx context.Context, syncRunID string, libraryIDs []string, connectionFingerprint string, startedAt time.Time, at time.Time, defaultCause string) ([]domain.EmbyItem, error) {
 	if strings.TrimSpace(defaultCause) == "" {
 		defaultCause = "user_deleted"
 	}
-	scope, scopeArgs := embyScopePredicate(libraryIDs, 5)
-	args := append([]any{syncRunID, at.UTC(), defaultCause, startedAt.UTC()}, scopeArgs...)
+	scope, scopeArgs := embyScopePredicate(libraryIDs, 6)
+	args := append([]any{syncRunID, at.UTC(), defaultCause, startedAt.UTC(), strings.TrimSpace(connectionFingerprint)}, scopeArgs...)
 	rows, err := s.db.QueryContext(ctx, `
 		UPDATE emby_items SET status='removed', removed_at=$2, removal_cause=$3, updated_at=$2
 		WHERE status = 'active' AND (last_sync_run_id = '' OR last_sync_run_id <> $1)
-			AND updated_at < $4 AND `+scope+`
+			AND updated_at < $4 AND ($5 = '' OR connection_fingerprint = $5) AND `+scope+`
 		RETURNING `+embyItemColumns, args...)
 	if err != nil {
 		return nil, mapError(err)
@@ -213,12 +255,22 @@ func (s *Store) SetEmbyItemRemovalCause(ctx context.Context, embyID, cause strin
 }
 
 func (s *Store) ActiveEmbyItemCount(ctx context.Context) (int, error) {
+	return s.ActiveEmbyItemCountForConnection(ctx, "", nil)
+}
+
+// ActiveEmbyItemCountForConnection counts the denominator for the anomalous
+// decrease guard. It must use the same connection and library scope as the
+// scan; a global count is diluted by unmonitored libraries and hides a real
+// loss inside the monitored scope.
+func (s *Store) ActiveEmbyItemCountForConnection(ctx context.Context, connectionFingerprint string, libraryIDs []string) (int, error) {
+	scope, scopeArgs := embyScopePredicate(libraryIDs, 2)
+	args := append([]any{strings.TrimSpace(connectionFingerprint)}, scopeArgs...)
 	var count int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM emby_items WHERE status='active'`).Scan(&count); err != nil {
-		return 0, mapError(err)
-	}
-	return count, nil
+	err := s.db.QueryRowContext(ctx, `
+		SELECT count(*) FROM emby_items
+		WHERE status='active' AND ($1 = '' OR connection_fingerprint = $1) AND `+scope,
+		args...).Scan(&count)
+	return count, mapError(err)
 }
 
 func (s *Store) InsertEmbyEvent(ctx context.Context, event *domain.EmbyEvent) error {
@@ -301,10 +353,14 @@ type EmbySyncRun struct {
 	LibraryIDs []string `json:"library_ids,omitempty"`
 	// ScopeKnown separates a run that intentionally scanned all libraries
 	// (LibraryIDs empty) from a legacy row whose scope was never recorded.
-	ScopeKnown bool       `json:"scope_known"`
-	Error      string     `json:"error,omitempty"`
-	StartedAt  time.Time  `json:"started_at"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	ScopeKnown bool `json:"scope_known"`
+	// ConnectionFingerprint identifies the Emby connection (URL, credentials
+	// and user) this run scanned. An empty value is a legacy run and can never
+	// serve as a deletion baseline for a current connection.
+	ConnectionFingerprint string     `json:"-"`
+	Error                 string     `json:"error,omitempty"`
+	StartedAt             time.Time  `json:"started_at"`
+	FinishedAt            *time.Time `json:"finished_at,omitempty"`
 }
 
 func (s *Store) CreateEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
@@ -321,11 +377,12 @@ func (s *Store) CreateEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO emby_sync_runs(id, status, scanned, matched, created_movies,
 			added_items, updated_items, removed_items, error_text, started_at, finished_at,
-			library_ids_json, library_scope_known)
-		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
+			library_ids_json, library_scope_known, connection_fingerprint)
+		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14)
 	`, run.ID, run.Status, run.Scanned, run.Matched, run.CreatedMovies,
 		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error),
-		run.StartedAt.UTC(), run.FinishedAt, string(libraryIDs), run.ScopeKnown)
+		run.StartedAt.UTC(), run.FinishedAt, string(libraryIDs), run.ScopeKnown,
+		strings.TrimSpace(run.ConnectionFingerprint))
 	return mapError(err)
 }
 
@@ -339,32 +396,47 @@ func (s *Store) FinishEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 		UPDATE emby_sync_runs SET status=$2, scanned=$3, matched=$4,
 			created_movies=$5, added_items=$6, updated_items=$7, removed_items=$8,
 			error_text=$9, finished_at=$10, library_ids_json=$11::jsonb,
-			library_scope_known=$12 WHERE id=$1
+			library_scope_known=$12, connection_fingerprint=$13 WHERE id=$1
 	`, run.ID, run.Status, run.Scanned, run.Matched, run.CreatedMovies,
 		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error),
-		finished, string(libraryIDs), run.ScopeKnown)
+		finished, string(libraryIDs), run.ScopeKnown,
+		strings.TrimSpace(run.ConnectionFingerprint))
 	return mapError(err)
 }
 
-// PreviousCompletedEmbySyncLibraries returns the scope of the latest completed
-// run other than excludeRunID. scopeKnown is false for rows written before the
-// scope column existed; those must never become a deletion baseline.
-func (s *Store) PreviousCompletedEmbySyncLibraries(ctx context.Context, excludeRunID string) ([]string, bool, bool, error) {
-	var raw string
-	var scopeKnown bool
+// PreviousCompletedEmbySyncRun returns the latest completed run other than
+// excludeRunID. scopeKnown is false for rows written before the scope column
+// existed; those must never become a deletion baseline.
+func (s *Store) PreviousCompletedEmbySyncRun(ctx context.Context, excludeRunID string) (*EmbySyncRun, bool, error) {
+	var run EmbySyncRun
+	var raw, fingerprint string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT library_ids_json::text, library_scope_known FROM emby_sync_runs
+		SELECT id, library_ids_json::text, library_scope_known,
+			coalesce(connection_fingerprint,''), started_at, finished_at
+		FROM emby_sync_runs
 		WHERE id <> $1 AND status = 'completed'
-		ORDER BY started_at DESC LIMIT 1`, excludeRunID).Scan(&raw, &scopeKnown)
+		ORDER BY started_at DESC LIMIT 1`, excludeRunID,
+	).Scan(&run.ID, &raw, &run.ScopeKnown, &fingerprint, &run.StartedAt, &run.FinishedAt)
 	if err == sql.ErrNoRows {
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, false, mapError(err)
+		return nil, false, mapError(err)
 	}
 	var ids []string
 	_ = json.Unmarshal([]byte(raw), &ids)
-	return ids, scopeKnown, true, nil
+	run.LibraryIDs = ids
+	run.ConnectionFingerprint = fingerprint
+	return &run, true, nil
+}
+
+// PreviousCompletedEmbySyncLibraries keeps the earlier call shape.
+func (s *Store) PreviousCompletedEmbySyncLibraries(ctx context.Context, excludeRunID string) ([]string, bool, bool, error) {
+	run, found, err := s.PreviousCompletedEmbySyncRun(ctx, excludeRunID)
+	if err != nil || run == nil {
+		return nil, false, found, err
+	}
+	return run.LibraryIDs, run.ScopeKnown, found, nil
 }
 
 // embyScopePredicate limits a removal pass to libraries the run actually
@@ -388,13 +460,19 @@ func embyScopePredicate(libraryIDs []string, firstArg int) (string, []any) {
 // Items touched after the run started (for example by a concurrent webhook) are
 // never candidates, even when the scan did not observe them.
 func (s *Store) CountEmbyItemsNotInRun(ctx context.Context, syncRunID string, libraryIDs []string, startedAt time.Time) (int, error) {
-	scope, scopeArgs := embyScopePredicate(libraryIDs, 3)
-	args := append([]any{syncRunID, startedAt.UTC()}, scopeArgs...)
+	return s.CountEmbyItemsNotInRunForConnection(ctx, syncRunID, libraryIDs, "", startedAt)
+}
+
+// CountEmbyItemsNotInRunForConnection counts the candidates a removal pass
+// would mark removed, limited to rows the current Emby connection observed.
+func (s *Store) CountEmbyItemsNotInRunForConnection(ctx context.Context, syncRunID string, libraryIDs []string, connectionFingerprint string, startedAt time.Time) (int, error) {
+	scope, scopeArgs := embyScopePredicate(libraryIDs, 4)
+	args := append([]any{syncRunID, startedAt.UTC(), strings.TrimSpace(connectionFingerprint)}, scopeArgs...)
 	var count int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT count(*) FROM emby_items
 		WHERE status = 'active' AND (last_sync_run_id = '' OR last_sync_run_id <> $1)
-			AND updated_at < $2 AND `+scope, args...).Scan(&count)
+			AND updated_at < $2 AND ($3 = '' OR connection_fingerprint = $3) AND `+scope, args...).Scan(&count)
 	return count, mapError(err)
 }
 
@@ -413,11 +491,13 @@ func (s *Store) LatestEmbySync(ctx context.Context) (*EmbySyncRun, error) {
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, status, scanned, matched, created_movies, added_items,
 			updated_items, removed_items, error_text, started_at, finished_at,
-			library_ids_json::text, library_scope_known
+			library_ids_json::text, library_scope_known,
+			coalesce(connection_fingerprint,'')
 		FROM emby_sync_runs ORDER BY started_at DESC LIMIT 1`,
 	).Scan(&run.ID, &run.Status, &run.Scanned, &run.Matched, &run.CreatedMovies,
 		&run.AddedItems, &run.UpdatedItems, &run.RemovedItems, &errorText,
-		&run.StartedAt, &finished, &libraryIDs, &run.ScopeKnown)
+		&run.StartedAt, &finished, &libraryIDs, &run.ScopeKnown,
+		&run.ConnectionFingerprint)
 	if err != nil {
 		return nil, mapError(err)
 	}

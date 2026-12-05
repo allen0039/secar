@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -23,6 +24,7 @@ type embyScanFixture struct {
 	libraries map[string][]emby.Item
 	fail      map[string]bool
 	onFirst   func(libraryID string)
+	afterPage func(libraryID string)
 	fired     map[string]bool
 }
 
@@ -78,6 +80,7 @@ func (f *embyScanFixture) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hook := f.onFirst
+	afterPage := f.afterPage
 	fire := hook != nil && !f.fired[libraryID]
 	if fire {
 		f.fired[libraryID] = true
@@ -98,6 +101,9 @@ func (f *embyScanFixture) handler(w http.ResponseWriter, r *http.Request) {
 		"Items":            items[start:end],
 		"TotalRecordCount": len(items),
 	})
+	if afterPage != nil {
+		afterPage(libraryID)
+	}
 }
 
 func writeFixtureJSON(w http.ResponseWriter, value any) {
@@ -245,5 +251,175 @@ func TestEmbyConcurrentWebhookArrivalSurvivesStaleScan(t *testing.T) {
 	}
 	if stored.Status != "active" {
 		t.Fatalf("concurrent webhook arrival was marked %q", stored.Status)
+	}
+}
+
+func TestEmbyConnectionSwitchKeepsOldServerItems(t *testing.T) {
+	oldFixture := newEmbyScanFixture()
+	oldFixture.libraries["lib-a"] = []emby.Item{
+		{ID: "emby-old-1", Name: "OLD-001", Type: "Movie", Path: "/media/OLD-001.mkv"},
+		{ID: "emby-old-2", Name: "OLD-002", Type: "Movie", Path: "/media/OLD-002.mkv"},
+	}
+	application := newEmbySyncTestApp(t, oldFixture, []string{"lib-a"})
+	ctx := context.Background()
+	if result, err := application.SyncEmby(ctx); err != nil || result.Run.Status != "completed" {
+		t.Fatalf("baseline sync = %#v err=%v", result, err)
+	}
+
+	// Point the same configured scope at a different Emby server: the library
+	// id and item ids look alike, but the connection fingerprint differs.
+	newFixture := newEmbyScanFixture()
+	newFixture.libraries["lib-a"] = []emby.Item{
+		{ID: "emby-new-1", Name: "NEW-001", Type: "Movie", Path: "/media/NEW-001.mkv"},
+	}
+	server := httptest.NewServer(http.HandlerFunc(newFixture.handler))
+	t.Cleanup(server.Close)
+	if _, err := application.Integrations.Update(ctx, integrations.Update{
+		EmbyURL: server.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 2; round++ {
+		result, err := application.SyncEmby(ctx)
+		if err != nil || result.Run.Status != "completed" {
+			t.Fatalf("switched sync %d = %#v err=%v", round, result, err)
+		}
+	}
+	storedOld, err := application.Store.EmbyItemByEmbyID(ctx, "emby-old-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedOld.Status != "active" {
+		t.Fatalf("item from the previous Emby connection was marked %q", storedOld.Status)
+	}
+	storedNew, err := application.Store.EmbyItemByEmbyID(ctx, "emby-new-1")
+	if err != nil || storedNew.Status != "active" {
+		t.Fatalf("new connection item = %#v err=%v", storedNew, err)
+	}
+}
+
+func TestEmbyAnomalousDecreaseUsesScannedScopeDenominator(t *testing.T) {
+	fixture := newEmbyScanFixture()
+	for index := 0; index < 40; index++ {
+		code := fmt.Sprintf("AAA-%03d", index)
+		fixture.libraries["lib-a"] = append(fixture.libraries["lib-a"], emby.Item{
+			ID: fmt.Sprintf("emby-a-%02d", index), Name: code, Type: "Movie",
+			Path: "/media/" + code + ".mkv",
+		})
+	}
+	application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
+	ctx := context.Background()
+	if result, err := application.SyncEmby(ctx); err != nil || result.Run.Status != "completed" {
+		t.Fatalf("baseline sync = %#v err=%v", result, err)
+	}
+
+	// A large unmonitored library must not dilute the anomaly denominator.
+	fingerprint := embyConnectionFingerprint(application.EffectiveEmbySettings())
+	for index := 0; index < 200; index++ {
+		item := &domain.EmbyItem{
+			EmbyID: fmt.Sprintf("emby-b-%03d", index), Name: fmt.Sprintf("BBB-%03d", index),
+			Path: fmt.Sprintf("/media/BBB-%03d.mkv", index), LibraryID: "lib-b",
+			ConnectionFingerprint: fingerprint,
+		}
+		if err := application.Store.UpsertEmbyItem(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The monitored library suddenly reports only five of its forty items.
+	fixture.mu.Lock()
+	fixture.libraries["lib-a"] = fixture.libraries["lib-a"][:5]
+	fixture.mu.Unlock()
+	result, err := application.SyncEmby(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.BreakerTripped || result.Run.RemovedItems != 0 {
+		t.Fatalf("anomalous decrease was not deferred: %#v", result.Run)
+	}
+	if global, err := application.Store.ActiveEmbyItemCount(ctx); err != nil || global < 200 {
+		t.Fatalf("global active count = %d err=%v; the test would not distinguish the scoped denominator", global, err)
+	}
+	scoped, err := application.Store.ActiveEmbyItemCountForConnection(ctx, fingerprint, []string{"lib-a"})
+	if err != nil || scoped != 40 {
+		t.Fatalf("scoped active count = %d err=%v, want 40", scoped, err)
+	}
+	stored, err := application.Store.EmbyItemByEmbyID(ctx, "emby-a-39")
+	if err != nil || stored.Status != "active" {
+		t.Fatalf("item beyond the short scan = %#v err=%v", stored, err)
+	}
+}
+
+func TestEmbyCancellationAfterFinalPageIsNotABaseline(t *testing.T) {
+	fixture := newEmbyScanFixture()
+	fixture.libraries["lib-a"] = []emby.Item{
+		{ID: "emby-cancel-1", Name: "CAN-001", Type: "Movie", Path: "/media/CAN-001.mkv"},
+	}
+	application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fixture.mu.Lock()
+	fixture.afterPage = func(libraryID string) {
+		if libraryID == "lib-a" {
+			cancel()
+		}
+	}
+	fixture.mu.Unlock()
+	result, err := application.SyncEmby(ctx)
+	if err == nil {
+		t.Fatal("a canceled run was reported as a clean success")
+	}
+	if result == nil || result.Run.Status == "completed" || result.Run.Status == "" {
+		t.Fatalf("canceled run = %#v", result)
+	}
+	_, _, hasPrevious, err := application.Store.PreviousCompletedEmbySyncLibraries(context.Background(), result.Run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasPrevious {
+		t.Fatal("a canceled run became a completed baseline")
+	}
+}
+
+func TestEmbyStalePageNeverResurrectsWebhookRemoval(t *testing.T) {
+	fixture := newEmbyScanFixture()
+	fixture.libraries["lib-a"] = []emby.Item{
+		{ID: "emby-race-1", Name: "RACE-001", Type: "Movie", Path: "/media/RACE-001.mkv"},
+	}
+	application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
+	ctx := context.Background()
+	if result, err := application.SyncEmby(ctx); err != nil || result.Run.Status != "completed" {
+		t.Fatalf("baseline sync = %#v err=%v", result, err)
+	}
+	// The page containing the item was fetched before this removal callback,
+	// but the item is processed after it. The older page must not undo it.
+	fixture.mu.Lock()
+	fixture.fired = map[string]bool{}
+	fixture.onFirst = func(libraryID string) {
+		if libraryID != "lib-a" {
+			return
+		}
+		if _, err := application.IngestEmbyWebhook(ctx, &emby.WebhookEvent{
+			Event: "library.deleted",
+			Item: emby.Item{
+				ID: "emby-race-1", Name: "RACE-001", Type: "Movie", LibraryID: "lib-a",
+			},
+		}); err != nil {
+			t.Errorf("webhook removal during scan: %v", err)
+		}
+	}
+	fixture.mu.Unlock()
+	result, err := application.SyncEmby(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Run.Status != "completed" {
+		t.Fatalf("race sync status = %q", result.Run.Status)
+	}
+	stored, err := application.Store.EmbyItemByEmbyID(ctx, "emby-race-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != "removed" {
+		t.Fatalf("a stale scan page resurrected a webhook removal: %#v", stored)
 	}
 }

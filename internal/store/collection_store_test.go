@@ -94,10 +94,9 @@ func TestCollectionPostsPageLightweightHasMoreAndExactModes(t *testing.T) {
 		t.Fatalf("exact page = %#v", exact)
 	}
 
-	// The default (exact) query keeps the complete stored body; only the
-	// explicit lightweight mode trims it. This is the legacy contract the
-	// console's count=0 requests opt out of.
-	longBody := strings.Repeat("正文摘要素材 ", 120) + "FULL-BODY-END"
+	// List queries only read an excerpt: the default keeps the historical
+	// 1200-rune cap, lightweight trims to 280, and neither is the full body.
+	longBody := strings.Repeat("正文摘要素材 ", 300) + "FULL-BODY-END"
 	longPost := domain.ContentPost{
 		SourceID: "sehuatang", ExternalID: "light-long", ForumID: "777",
 		Title: "long body", URL: "https://fixture.invalid/light-long", BodyText: longBody,
@@ -111,8 +110,11 @@ func TestCollectionPostsPageLightweightHasMoreAndExactModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(full.Posts) != 1 || full.Posts[0].BodyText != longBody {
-		t.Fatalf("default page body = %d chars, want the full body", len([]rune(full.Posts[0].BodyText)))
+	if len(full.Posts) != 1 {
+		t.Fatalf("default page = %#v", full)
+	}
+	if body := full.Posts[0].BodyText; len([]rune(body)) > 1200 || strings.Contains(body, "FULL-BODY-END") {
+		t.Fatalf("default list body = %d runes, want the 1200-rune legacy excerpt", len([]rune(body)))
 	}
 	light, err := st.CollectionPostsPage(ctx, CollectionPostQuery{
 		SourceIDs: []string{"sehuatang"}, ForumID: "777", Page: 1, PageSize: 10, Lightweight: true,

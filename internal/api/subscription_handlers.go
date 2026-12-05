@@ -59,6 +59,19 @@ func (s *Server) saveSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	if id := strings.TrimSpace(chi.URLParam(r, "id")); id != "" {
 		item.ID = id
+		// Editing a subscription must not rewind scheduler progress. The drawer
+		// is often open while a run advances the cursor/state, so the server
+		// keeps its own copy of the fields the form never edits.
+		if existing, err := s.App.Store.SubscriptionByID(r.Context(), id); err == nil {
+			item.State = existing.State
+			item.Cursor = existing.Cursor
+			item.LastRunAt = existing.LastRunAt
+			item.NextRunAt = existing.NextRunAt
+			item.CreatedAt = existing.CreatedAt
+		} else if !errors.Is(err, store.ErrNotFound) {
+			s.internalError(w, err)
+			return
+		}
 	}
 	if item.ID == "" {
 		sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d", item.Name, time.Now().UnixNano())))

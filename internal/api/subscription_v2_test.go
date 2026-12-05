@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"mgb-light/internal/app"
 	"mgb-light/internal/domain"
@@ -105,6 +106,8 @@ func TestSubscriptionNameOnlyUpdateKeepsSavedBehavior(t *testing.T) {
 		DeliveryTarget: subscription.DeliveryQB, SavePath: "/AV/keep",
 		SkipEmbyExisting: true, AutoPush: false, Notify: true,
 		UpgradeEnabled: true, UpgradeCutoffTier: 3, UpgradeCleanupMode: "keep", DelayHours: 48,
+		State: "running", Cursor: map[string]any{"page": 2},
+		NextRunAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 	}
 	if err := env.app.Store.SaveSubscription(ctx, &saved); err != nil {
 		t.Fatal(err)
@@ -112,6 +115,17 @@ func TestSubscriptionNameOnlyUpdateKeepsSavedBehavior(t *testing.T) {
 	status, body, _ := env.request(t, http.MethodGet, "/api/subscriptions/"+saved.ID, nil, "")
 	if status != http.StatusOK {
 		t.Fatalf("get status=%d body=%#v", status, body)
+	}
+	// The drawer snapshot is now stale: a run advanced the scheduler state
+	// after the operator opened it.
+	advanced := saved
+	advanced.State = "idle"
+	advanced.Cursor = map[string]any{"page": 9}
+	advanced.NextRunAt = time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
+	lastRun := time.Date(2026, 1, 3, 4, 5, 6, 0, time.UTC)
+	advanced.LastRunAt = &lastRun
+	if err := env.app.Store.SaveSubscription(ctx, &advanced); err != nil {
+		t.Fatal(err)
 	}
 	body["name"] = "new name"
 	status, updated, _ := env.request(t, http.MethodPut, "/api/subscriptions/"+saved.ID, body, token)
@@ -144,6 +158,16 @@ func TestSubscriptionNameOnlyUpdateKeepsSavedBehavior(t *testing.T) {
 	}
 	if reloaded.Conditions.TitleRegex != "^SSIS-" || len(reloaded.Conditions.CodePrefixes) != 1 {
 		t.Fatalf("conditions = %#v", reloaded.Conditions)
+	}
+	// The stale drawer payload must not rewind the scheduler.
+	if reloaded.State != "idle" || reloaded.Cursor["page"] != float64(9) {
+		t.Fatalf("scheduler state/cursor = %q/%#v, want idle/page 9", reloaded.State, reloaded.Cursor)
+	}
+	if !reloaded.NextRunAt.Equal(advanced.NextRunAt) {
+		t.Fatalf("next_run_at = %s, want %s", reloaded.NextRunAt, advanced.NextRunAt)
+	}
+	if reloaded.LastRunAt == nil || !reloaded.LastRunAt.Equal(lastRun) {
+		t.Fatalf("last_run_at = %#v, want %s", reloaded.LastRunAt, lastRun)
 	}
 }
 

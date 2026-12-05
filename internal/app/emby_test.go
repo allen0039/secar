@@ -213,18 +213,29 @@ func TestEmbyRemovalDeferralGuard(t *testing.T) {
 		{"legacy run without scope", 10, 10, 2, nil, []string{"lib-a"}, true, false, false, "unknown_baseline_scope"},
 		{"scope narrowed", 10, 10, 2, []string{"lib-a", "lib-b"}, []string{"lib-a"}, true, true, false, "library_scope_changed"},
 		{"scope widened", 10, 10, 2, nil, []string{"lib-a"}, true, true, false, "library_scope_changed"},
-		{"config changed mid-run", 10, 10, 2, []string{"lib-a"}, []string{"lib-a"}, true, true, true, "config_changed"},
+		{"connection changed mid-run", 10, 10, 2, []string{"lib-a"}, []string{"lib-a"}, true, true, true, "connection_changed"},
 		{"mass disappearance", 10, 100, 30, []string{"lib-a"}, []string{"lib-a"}, true, true, false, "anomalous_decrease"},
 		{"small library below threshold", 5, 12, 5, nil, nil, true, true, false, ""},
 		{"normal diff", 90, 100, 10, []string{"lib-a"}, []string{"lib-a"}, true, true, false, ""},
 		{"scope order does not matter", 95, 100, 5, []string{"lib-b", "lib-a"}, []string{"lib-a", "lib-b"}, true, true, false, ""},
 	}
 	for _, tc := range cases {
+		previousFingerprint, currentFingerprint := "connection-a", "connection-a"
+		if tc.configChanged {
+			previousFingerprint = "connection-old"
+		}
 		got := embyRemovalDeferralReason(tc.scanned, tc.activeBefore, tc.candidates,
-			tc.previousScope, tc.scopeKnown, tc.hasPrevious, tc.configChanged, tc.currentScope)
+			tc.previousScope, tc.scopeKnown, tc.hasPrevious,
+			previousFingerprint, currentFingerprint, tc.currentScope)
 		if got != tc.want {
 			t.Fatalf("%s: reason = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	// A completed run from an older build recorded no connection fingerprint
+	// and cannot serve as a baseline for the current server.
+	if got := embyRemovalDeferralReason(10, 10, 2, []string{"lib-a"}, true, true,
+		"", "connection-a", []string{"lib-a"}); got != "connection_changed" {
+		t.Fatalf("legacy baseline reason = %q, want connection_changed", got)
 	}
 }
 

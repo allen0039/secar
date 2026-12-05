@@ -375,3 +375,45 @@ func TestExplicitlyEmptyFlareSolverrStaysDisabled(t *testing.T) {
 		t.Fatalf("cleared endpoint was resurrected from bootstrap: %#v", view)
 	}
 }
+
+func TestEmbyWebhookVerificationIsScopedAndMonotonic(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(ctx, &memorySettingStore{}, config.Defaults())
+	enabled := true
+	token := "hook-token"
+	if _, err := mgr.Update(ctx, Update{
+		EmbyEnabled:      &enabled,
+		EmbyURL:          "http://emby.local:8096",
+		EmbyAPIKey:       "secret-key",
+		EmbyWebhookToken: token,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := EmbyWebhookFingerprint("http://emby.local:8096", token)
+	latest := time.Now().UTC().Truncate(time.Microsecond)
+	if err := mgr.MarkEmbyWebhookVerified(ctx, fingerprint, latest); err != nil {
+		t.Fatal(err)
+	}
+	if got, at := mgr.EmbyWebhookVerification(); got != fingerprint || !at.Equal(latest) {
+		t.Fatalf("verification = %q/%s, want %q/%s", got, at, fingerprint, latest)
+	}
+	// A concurrent callback that finishes later but carries an older
+	// acceptance time must not rewind the displayed last event.
+	if err := mgr.MarkEmbyWebhookVerified(ctx, fingerprint, latest.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, at := mgr.EmbyWebhookVerification(); !at.Equal(latest) {
+		t.Fatalf("verification timestamp rewound to %s", at)
+	}
+	// Rotating the token invalidates the proof; a callback authenticated for
+	// the old token cannot mark the new one verified.
+	if _, err := mgr.Update(ctx, Update{EmbyWebhookToken: "{{SECRET_zz9fj4kd}}"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.MarkEmbyWebhookVerified(ctx, fingerprint, latest.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got, at := mgr.EmbyWebhookVerification(); got != "" || !at.IsZero() {
+		t.Fatalf("old-token callback verified the rotated token: %q/%s", got, at)
+	}
+}

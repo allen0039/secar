@@ -30,9 +30,9 @@ type CollectionPostQuery struct {
 	// the next-page signal, while callers that need an exact total (exports,
 	// external API consumers) keep the default exact count.
 	SkipCount bool
-	// Lightweight trims body_text to a short excerpt for list responses. The
-	// historical API default keeps full bodies; the console asks for summaries
-	// and loads the full post from the authenticated detail endpoint on demand.
+	// Lightweight trims body_text to the short list excerpt the console shows.
+	// The default keeps the historical 1200-rune excerpt cap; neither response
+	// serializes the body, and the authenticated detail endpoint reads it.
 	Lightweight bool
 }
 
@@ -214,7 +214,10 @@ func (s *Store) CollectionPostsPage(ctx context.Context, query CollectionPostQue
 		limit = pageSize + 1
 	}
 	args = append(args, limit, (page-1)*pageSize)
-	bodyExpr := "coalesce(p.body_text,'')"
+	// The list only renders an excerpt; selecting the full text (even the old
+	// 1200-rune cap) made every page read more body than it can show. The
+	// authenticated detail query is the only full-body read.
+	bodyExpr := "left(coalesce(p.body_text,''), 1200)"
 	if query.Lightweight {
 		bodyExpr = "left(coalesce(p.body_text,''), 280)"
 	}

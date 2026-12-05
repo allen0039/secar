@@ -23,7 +23,7 @@ import (
 
 const SourceID = "emby"
 
-const itemFields = "Path,ProviderIds,ProductionYear,PremiereDate,DateCreated,MediaSources,Tags,Genres,ParentId"
+const itemFields = "Path,ProviderIds,ProductionYear,PremiereDate,DateCreated,MediaSources,Tags,Genres,ParentId,LibraryId"
 
 type Fetcher interface {
 	Get(context.Context, fetch.Request) (*fetch.Response, error)
@@ -62,7 +62,7 @@ type Item struct {
 	Type           string            `json:"Type"`
 	Path           string            `json:"Path"`
 	ParentID       string            `json:"ParentId"`
-	LibraryID      string            `json:"-"`
+	LibraryID      string            `json:"LibraryId,omitempty"`
 	ProviderIDs    map[string]string `json:"ProviderIds"`
 	ProductionYear int               `json:"ProductionYear"`
 	PremiereDate   string            `json:"PremiereDate"`
@@ -76,6 +76,26 @@ type Item struct {
 type Page struct {
 	Items            []Item `json:"Items"`
 	TotalRecordCount int    `json:"TotalRecordCount"`
+	// TotalKnown distinguishes a server that reported zero matches from one
+	// that omitted TotalRecordCount. A scan without a total cannot prove it saw
+	// the whole library, so it must never authorize removals.
+	TotalKnown bool `json:"-"`
+}
+
+func (p *Page) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Items            []Item `json:"Items"`
+		TotalRecordCount *int   `json:"TotalRecordCount"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	p.Items = raw.Items
+	if raw.TotalRecordCount != nil {
+		p.TotalRecordCount = *raw.TotalRecordCount
+		p.TotalKnown = true
+	}
+	return nil
 }
 
 // Library is one Emby view / media folder the operator can choose to monitor.
@@ -233,16 +253,51 @@ func (c *Client) ScanLibraryWithProgress(ctx context.Context, libraryID string, 
 	return items, nil
 }
 
+// IncompleteScanError reports a library walk that could not prove it saw every
+// item (missing or changing total, an empty page before the total was
+// covered). Reconciliation must treat the library as unscanned rather than
+// assume the remaining items vanished.
+type IncompleteScanError struct {
+	LibraryID string
+	Start     int
+	Read      int
+	Total     int
+	Reason    string
+}
+
+func (e *IncompleteScanError) Error() string {
+	return fmt.Sprintf("incomplete Emby scan for library %q: %s (start=%d read=%d total=%d)",
+		e.LibraryID, e.Reason, e.Start, e.Read, e.Total)
+}
+
 // ScanLibraryStream walks the library page by page and hands each item to emit
 // as soon as it is parsed. Memory stays bounded by the page size; the caller is
 // responsible for de-duplicating across libraries.
+//
+// Pagination advances by the number of rows the server actually returned, not
+// by the requested page size, so a short intermediate page cannot skip items.
+// A missing/changing total, an empty page before the reported total is covered,
+// or a total that moves backwards makes the scan fail: those conditions cannot
+// prove the library was fully observed and must never authorize removals.
 func (c *Client) ScanLibraryStream(ctx context.Context, libraryID string, maxItems int, report func(int, int), emit func(Item) error) error {
 	const pageSize = 500
 	processed := 0
-	for start := 0; ; start += pageSize {
+	start := 0
+	expectedTotal := -1
+	for {
 		page, err := c.ItemsPage(ctx, start, pageSize, libraryID)
 		if err != nil {
 			return err
+		}
+		if !page.TotalKnown {
+			return &IncompleteScanError{LibraryID: libraryID, Start: start, Read: processed,
+				Reason: "server did not report TotalRecordCount"}
+		}
+		if expectedTotal < 0 {
+			expectedTotal = page.TotalRecordCount
+		} else if page.TotalRecordCount != expectedTotal {
+			return &IncompleteScanError{LibraryID: libraryID, Start: start, Read: processed,
+				Total: expectedTotal, Reason: "TotalRecordCount changed during the scan"}
 		}
 		for index := range page.Items {
 			if emit != nil {
@@ -256,11 +311,20 @@ func (c *Client) ScanLibraryStream(ctx context.Context, libraryID string, maxIte
 			}
 		}
 		if report != nil {
-			report(processed, page.TotalRecordCount)
+			report(processed, expectedTotal)
 		}
-		if len(page.Items) == 0 || start+len(page.Items) >= page.TotalRecordCount {
+		next := start + len(page.Items)
+		switch {
+		case next == expectedTotal:
 			return nil
+		case next > expectedTotal:
+			return &IncompleteScanError{LibraryID: libraryID, Start: start, Read: processed,
+				Total: expectedTotal, Reason: "page returned more rows than the reported total"}
+		case len(page.Items) == 0:
+			return &IncompleteScanError{LibraryID: libraryID, Start: start, Read: processed,
+				Total: expectedTotal, Reason: "empty page before the total was covered"}
 		}
+		start = next
 	}
 }
 
@@ -334,6 +398,71 @@ func (c *Client) ItemByID(ctx context.Context, itemID string) (*Item, error) {
 		lastErr = errors.New("Emby item lookup failed")
 	}
 	return nil, lastErr
+}
+
+// AncestorIDs returns the ids of a single item's ancestors, including the
+// library root. It is the bounded HTTP proof used to verify an inbound
+// webhook's library scope: the item payload does not always carry a library id.
+// At most one user-scoped and one admin request are made.
+func (c *Client) AncestorIDs(ctx context.Context, itemID string) ([]string, error) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return nil, errors.New("Emby item id is required")
+	}
+	var targets []string
+	if c.userID != "" {
+		targets = append(targets, c.baseURL+"/Users/"+url.PathEscape(c.userID)+
+			"/Items/"+url.PathEscape(itemID)+"/Ancestors")
+	}
+	targets = append(targets, c.baseURL+"/Items/"+url.PathEscape(itemID)+"/Ancestors")
+	var lastErr error
+	for _, target := range targets {
+		body, err := c.getJSON(ctx, target, "emby_ancestors")
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		ids, parseErr := decodeEmbyIDs(body)
+		if parseErr != nil {
+			lastErr = parseErr
+			continue
+		}
+		return ids, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("Emby ancestor lookup failed")
+	}
+	return nil, lastErr
+}
+
+func decodeEmbyIDs(body []byte) ([]string, error) {
+	var direct []struct {
+		ID string `json:"Id"`
+	}
+	if err := json.Unmarshal(body, &direct); err == nil {
+		ids := make([]string, 0, len(direct))
+		for _, item := range direct {
+			if id := strings.TrimSpace(item.ID); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		return ids, nil
+	}
+	var wrapped struct {
+		Items []struct {
+			ID string `json:"Id"`
+		} `json:"Items"`
+	}
+	if err := json.Unmarshal(body, &wrapped); err != nil {
+		return nil, &fetch.Error{Kind: fetch.ParseError, Message: "invalid Emby ancestors JSON"}
+	}
+	ids := make([]string, 0, len(wrapped.Items))
+	for _, item := range wrapped.Items {
+		if id := strings.TrimSpace(item.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 // TestConnection verifies the configured URL and API key through /System/Info.
@@ -492,9 +621,9 @@ func DecodeWebhook(body []byte) (*WebhookEvent, error) {
 		return nil, errors.New("Emby webhook has no event or item")
 	}
 	event.Item.Code = CodeFromPath(event.Item.Path, event.Item.Name)
-	if event.Item.LibraryID == "" {
-		event.Item.LibraryID = strings.TrimSpace(event.Library.ID)
-	}
+	// Library.Id is the callback's self-reported library; it is intentionally
+	// kept separate from Item.LibraryID, which only reflects an actual library
+	// field in the item payload. The app verifies the claim before any effect.
 	return &event, nil
 }
 

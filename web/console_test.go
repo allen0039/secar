@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -1345,8 +1346,8 @@ func TestConsoleSubscriptionDrawerAndItems(t *testing.T) {
 		`const existing = state.editingSubscription || null;`,
 		`...(existing || {})`,
 		`const conditions = JSON.parse(JSON.stringify(existing?.conditions || {}));`,
-		`initial_mode: current.initial_mode || existing?.initial_mode || "watch"`,
-		`enabled: existing ? Boolean(existing.enabled) : true`,
+		`payload.initial_mode = current.initial_mode || existing?.initial_mode || "watch";`,
+		`if (!existing) payload.enabled = true;`,
 		`if (!input || state.editingSubscriptionId) return;`,
 		`&& !state.editingSubscriptionId`,
 		`runDetails.open = external;`,
@@ -1441,7 +1442,7 @@ func TestConsoleEmbyCardAndLibraryHealth(t *testing.T) {
 		`async function provisionEmbyWebhook(button, rotate = false)`,
 		`async function copyEmbyWebhook()`,
 		`q("#emby-baseline").addEventListener`,
-		`function renderSubscriptionForumOptions(selected)`,
+		`function renderSubscriptionForumOptions(selected, allowEmpty = false)`,
 		`function subscriptionFieldDirty(key)`,
 		`api("/api/settings/integrations/emby/webhook")`,
 		`body: { target: "emby" }`,
@@ -1533,13 +1534,13 @@ func TestConsoleUpgradeQueueAndSubscriptionSettings(t *testing.T) {
 		`"retry-cleanup"`,
 		`item.status === "waiting_emby"`,
 		`api("/api/settings/upgrade-defaults", {`,
-		`upgrade_enabled: q("#subscription-upgrade-enabled").checked,`,
-		`upgrade_cutoff_tier: Number(current.upgrade_cutoff) || 4,`,
-		`delay_hours: Number(current.delay_hours) || 0,`,
-		`upgrade_cleanup_mode: current.upgrade_cleanup_mode || "default",`,
+		`setIfEdited("upgrade_enabled", () => { payload.upgrade_enabled = q("#subscription-upgrade-enabled").checked; });`,
+		`setIfEdited("upgrade_cutoff", () => { payload.upgrade_cutoff_tier = Number(current.upgrade_cutoff) || 4; });`,
+		`setIfEdited("delay_hours", () => { payload.delay_hours = Number(current.delay_hours) || 0; });`,
+		`payload.upgrade_cleanup_mode = current.upgrade_cleanup_mode || "default";`,
 		`const conditions = JSON.parse(JSON.stringify(existing?.conditions || {}));`,
 		`conditions.codes = [targetValue];`,
-		`initial_mode: current.initial_mode || existing?.initial_mode || "watch",`,
+		`payload.initial_mode = current.initial_mode || existing?.initial_mode || "watch";`,
 		// The default switch and status filters reload the queue.
 		`button.dataset.upgradeDefault`,
 		`state.upgradeStatus = button.dataset.upgradeStatus || "";`,
@@ -1560,6 +1561,20 @@ func TestConsoleUpgradeQueueAndSubscriptionSettings(t *testing.T) {
 	}
 }
 
+func TestConsoleSubscriptionPayloadSerialization(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not available; the payload serialization harness needs it")
+	}
+	output, err := exec.Command(node, "console/subscription_payload_test.mjs").CombinedOutput()
+	if err != nil {
+		t.Fatalf("subscription payload serialization failed: %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), "subscription payload serialization ok") {
+		t.Fatalf("payload harness output = %q", output)
+	}
+}
+
 func TestConsoleSubscriptionPayloadKeepsUneditedFields(t *testing.T) {
 	script, err := Files.ReadFile("console/app.js")
 	if err != nil {
@@ -1575,6 +1590,11 @@ func TestConsoleSubscriptionPayloadKeepsUneditedFields(t *testing.T) {
 		`if (!existing || subscriptionFieldDirty("sources")) payload.sources`,
 		`if (!existing || subscriptionFieldDirty("forums")) payload.forums`,
 		`if (kind === "movie" && targetValue && (!existing || subscriptionFieldDirty("target_value")))`,
+		// A name-only save must not send a stale scheduler cursor/state back.
+		`for (const key of ["counts", "state", "cursor", "last_run_at", "next_run_at"]) delete payload[key];`,
+		// An empty legacy board id stays empty unless the operator picks one.
+		`setIfEdited("query", () => { payload.query = current.query; });`,
+		`renderSubscriptionForumOptions(editingSync ? (item.query || "") : "", editingSync);`,
 		// The forum selector stores the board id in query and keeps unknown
 		// legacy ids as an explicit option.
 		`kind === "sehuatang_sync" ? subscriptionForumValue() : q("#subscription-query").value.trim()`,

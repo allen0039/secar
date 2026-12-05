@@ -360,6 +360,9 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 		if parsed.Post.ForumID == "" {
 			parsed.Post.ForumID = forumID
 		}
+		// Any database work (movie lookup/creation and the bundle save) belongs
+		// to the save stage, including a failure before the bundle write.
+		stage = "save"
 		var movie *domain.Movie
 		if parsed.Code != "" {
 			found, lookupErr := a.Store.MovieByCode(ctx, parsed.Code)
@@ -467,13 +470,13 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 		return outcome, fmt.Errorf("sehuatang sync failed at %s after %d posts and %d resources: %s",
 			stage, summary.Posts, summary.Resources, proxy.RedactText(syncErr.Error()))
 	}
-	// Placeholder posts (thread unavailable or permission denied) commit a row
-	// with no resources, so a run whose every thread degraded would otherwise
-	// look like a clean success. A run that parsed posts but extracted nothing
-	// must surface as a failure instead.
-	if summary.Resources == 0 && summary.Posts > 0 {
+	// A placeholder commits a row with no resources. If every committed post is
+	// such a placeholder the run extracted nothing and must not look like a
+	// clean success. A run that genuinely parsed posts but found no importable
+	// links is a legitimate empty result and stays successful.
+	if summary.Resources == 0 && summary.Posts > 0 && summary.FailedPosts == summary.Posts {
 		return outcome, fmt.Errorf(
-			"sehuatang sync failed at %s after %d posts and 0 resources: no resource was extracted (all threads may have degraded)",
+			"sehuatang sync failed at %s after %d posts and 0 resources: all threads were unavailable or denied",
 			stage, summary.Posts)
 	}
 	summary.Stage = "completed"

@@ -13,6 +13,7 @@ import (
 	"mgb-light/internal/app"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/emby"
+	"mgb-light/internal/integrations"
 	"mgb-light/internal/proxy"
 	"mgb-light/internal/quality"
 	"mgb-light/internal/tasks"
@@ -173,7 +174,8 @@ func (s *Server) embyWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "webhook_disabled", "Emby integration is not configured or is disabled")
 		return
 	}
-	expected := strings.TrimSpace(s.App.EffectiveEmbySettings().WebhookToken)
+	effective := s.App.EffectiveEmbySettings()
+	expected := strings.TrimSpace(effective.WebhookToken)
 	if expected == "" {
 		writeError(w, http.StatusServiceUnavailable, "webhook_disabled", "Emby webhook token is not configured")
 		return
@@ -186,6 +188,10 @@ func (s *Server) embyWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "webhook_unauthorized", "invalid Emby webhook token")
 		return
 	}
+	// Capture the fingerprint of the configuration this request authenticated
+	// against. If the operator rotates the token while the business effects
+	// run, that proof must not be recorded for the new token.
+	verifiedFingerprint := integrations.EmbyWebhookFingerprint(effective.BaseURL, expected)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		writeRequestError(w, err, "invalid_webhook", "invalid Emby webhook body")
@@ -196,7 +202,7 @@ func (s *Server) embyWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_webhook", err.Error())
 		return
 	}
-	item, err := s.App.IngestEmbyWebhook(r.Context(), event)
+	item, err := s.App.IngestEmbyWebhookAuthenticated(r.Context(), event, verifiedFingerprint)
 	if errors.Is(err, app.ErrEmbyWebhookIgnored) {
 		// Test events and non-movie items are expected webhook traffic, not
 		// failures; acknowledge them so Emby does not retry forever.

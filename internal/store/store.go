@@ -1182,26 +1182,58 @@ func upsertContentPostTx(ctx context.Context, tx *sql.Tx, post *domain.ContentPo
 		INSERT INTO content_posts(id, source_id, external_id, forum_id, title, url, author,
 			published_at, body_text, content_hash, parse_warnings_json, metadata_json, fetched_at, import_job_id)
 	VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14)
-		ON CONFLICT(source_id, external_id) DO UPDATE SET forum_id=excluded.forum_id,
+		ON CONFLICT(source_id, external_id) DO UPDATE SET
 			-- A placeholder for a thread that could not be fetched only fills an
-			-- empty row. It must never replace an already parsed title/body/hash
-			-- or the metadata and links that accompany it.
-			title=CASE WHEN $15 AND btrim(coalesce(content_posts.body_text,'')) <> ''
+			-- empty/placeholder row. A row that was actually parsed keeps every
+			-- valid field and its linked resources, even when the parse produced
+			-- only attachments, links or images and no body text.
+			forum_id=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
+				THEN content_posts.forum_id ELSE excluded.forum_id END,
+			title=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
 				THEN content_posts.title ELSE excluded.title END,
-			url=excluded.url, author=excluded.author,
-			published_at=excluded.published_at,
-			body_text=CASE WHEN $15 AND btrim(coalesce(content_posts.body_text,'')) <> ''
+			url=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
+				THEN content_posts.url ELSE excluded.url END,
+			author=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
+				THEN content_posts.author ELSE excluded.author END,
+			published_at=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
+				THEN content_posts.published_at ELSE excluded.published_at END,
+			body_text=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
 				THEN content_posts.body_text ELSE excluded.body_text END,
-			content_hash=CASE WHEN $15 AND btrim(coalesce(content_posts.body_text,'')) <> ''
+			content_hash=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
 				THEN content_posts.content_hash ELSE excluded.content_hash END,
-			parse_warnings_json=CASE WHEN $15 AND btrim(coalesce(content_posts.body_text,'')) <> ''
+			parse_warnings_json=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
 				THEN content_posts.parse_warnings_json ELSE excluded.parse_warnings_json END,
-			metadata_json=CASE WHEN $15 AND btrim(coalesce(content_posts.body_text,'')) <> ''
+			metadata_json=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
 				THEN content_posts.metadata_json
 				ELSE content_posts.metadata_json || excluded.metadata_json END,
-			import_job_id=CASE WHEN content_posts.import_job_id = excluded.import_job_id
+			import_job_id=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
+				THEN content_posts.import_job_id
+				WHEN content_posts.import_job_id = excluded.import_job_id
 				THEN content_posts.import_job_id END,
-			fetched_at=excluded.fetched_at
+			fetched_at=CASE WHEN $15 AND NOT (
+					content_posts.parse_warnings_json @> '["thread_unavailable"]'::jsonb OR
+					content_posts.parse_warnings_json @> '["thread_permission_denied"]'::jsonb)
+				THEN content_posts.fetched_at ELSE excluded.fetched_at END
 		RETURNING id, (xmax = 0)
 	`, post.ID, post.SourceID, post.ExternalID, nullable(post.ForumID), post.Title,
 		post.URL, nullable(post.Author), nullable(post.PublishedAt), nullable(post.BodyText),

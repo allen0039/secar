@@ -29,9 +29,8 @@ type collectionItemView struct {
 	ForumKind  string             `json:"forum_kind,omitempty"`
 	ThreadType string             `json:"thread_type,omitempty"`
 	Excerpt    string             `json:"excerpt,omitempty"`
-	// Body is the complete stored post text. The historical list response
-	// includes it; the console's lightweight list omits it and fetches the
-	// authenticated detail endpoint when a card is opened.
+	// Body is the complete stored post text. Only the authenticated detail
+	// endpoint fills it; list responses keep the historical excerpt-only shape.
 	Body          string         `json:"body_text,omitempty"`
 	Movie         *domain.Movie  `json:"movie,omitempty"`
 	MovieStatus   string         `json:"movie_status"`
@@ -82,7 +81,10 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	items, err := s.collectionItems(r, pageData.Posts, !skipCount)
+	// The historical list response exposed only the excerpt (ContentPost's
+	// BodyText is not serialized); keep that shape for every caller. The
+	// complete stored text is available from the authenticated detail endpoint.
+	items, err := s.collectionItems(r, pageData.Posts, false)
 	if err != nil {
 		s.internalError(w, err)
 		return

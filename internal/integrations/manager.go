@@ -470,9 +470,19 @@ func (m *Manager) MarkEmbyWebhookVerified(ctx context.Context, fingerprint strin
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	encodedAt := at.UTC().Format(time.RFC3339Nano)
-	if m.current.EmbyWebhookVerifiedFor == fingerprint && m.current.EmbyWebhookVerifiedAt == encodedAt {
+	// Reject a callback authenticated for a configuration that has already
+	// been rotated: the request's proof must apply to the live URL/token.
+	if live := EmbyWebhookFingerprint(m.current.EmbyURL, m.current.EmbyWebhookToken); live != "" && live != fingerprint {
 		return nil
+	}
+	at = at.UTC()
+	encodedAt := at.Format(time.RFC3339Nano)
+	if m.current.EmbyWebhookVerifiedFor == fingerprint {
+		// Concurrent callbacks can finish out of order. The stored time is the
+		// most recent real callback, so an older timestamp never rewinds it.
+		if existing, err := time.Parse(time.RFC3339Nano, m.current.EmbyWebhookVerifiedAt); err == nil && !at.After(existing) {
+			return nil
+		}
 	}
 	next := m.current
 	next.EmbyWebhookVerifiedFor = fingerprint

@@ -178,12 +178,15 @@ func TestCollectionLightweightListAndAuthenticatedDetail(t *testing.T) {
 		t.Fatalf("legacy items = %#v", legacyItems)
 	}
 	legacyItem, _ := legacyItems[0].(map[string]any)
-	if !strings.Contains(fmt.Sprint(legacyItem["body_text"]), "FULL-BODY-END") {
-		t.Fatal("the historical API default stopped returning the full post body")
+	if legacyItem["body_text"] != nil {
+		t.Fatalf("list response exposed the full post body: %#v", legacyItem["body_text"])
 	}
 	legacyExcerpt := fmt.Sprint(legacyItem["excerpt"])
 	if !strings.HasPrefix(strings.Join(strings.Fields(longBody), " "), strings.TrimSuffix(legacyExcerpt, "…")) {
 		t.Fatalf("legacy excerpt = %q", legacyExcerpt)
+	}
+	if len([]rune(legacyExcerpt)) > 281 {
+		t.Fatalf("legacy excerpt = %d runes, want the historical 280-rune summary", len([]rune(legacyExcerpt)))
 	}
 	if body["has_more"] != true {
 		t.Fatalf("exact-count has_more = %#v, want true", body["has_more"])

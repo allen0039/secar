@@ -161,8 +161,15 @@ func (a *App) IntegrationsView() integrations.View {
 		view.JavDBHourLimit = status.HourLimit
 	}
 	if a != nil && a.Store != nil && a.Integrations != nil {
-		view.EmbyStatus = a.EmbyStatus()
-		view.EmbyLastEventAt = a.EmbyLastWebhookEventAt()
+		// EmbyStatus is an in-memory read. Compute it once and skip the
+		// verification lookup entirely unless a real callback is active.
+		status := a.EmbyStatus()
+		view.EmbyStatus = status
+		if status == "active" {
+			if _, at := a.Integrations.EmbyWebhookVerification(); !at.IsZero() {
+				view.EmbyLastEventAt = &at
+			}
+		}
 	}
 	return view
 }

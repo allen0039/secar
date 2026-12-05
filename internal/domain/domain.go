@@ -247,12 +247,16 @@ type EmbyItem struct {
 	IsStrm             bool              `json:"is_strm,omitempty"`
 	FileSize           int64             `json:"file_size,omitempty"`
 	ContentFingerprint string            `json:"content_fingerprint,omitempty"`
-	Status             string            `json:"status,omitempty"`
-	RemovedAt          *time.Time        `json:"removed_at,omitempty"`
-	RemovalCause       string            `json:"removal_cause,omitempty"`
-	LastSyncRunID      string            `json:"last_sync_run_id,omitempty"`
-	LastSeenAt         time.Time         `json:"last_seen_at"`
-	UpdatedAt          time.Time         `json:"updated_at"`
+	// ConnectionFingerprint identifies the Emby connection that last observed
+	// the item. It is a hash, never the URL or API key, and keeps a new
+	// connection from reconciling items it never actually saw.
+	ConnectionFingerprint string     `json:"-"`
+	Status                string     `json:"status,omitempty"`
+	RemovedAt             *time.Time `json:"removed_at,omitempty"`
+	RemovalCause          string     `json:"removal_cause,omitempty"`
+	LastSyncRunID         string     `json:"last_sync_run_id,omitempty"`
+	LastSeenAt            time.Time  `json:"last_seen_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
 }
 
 // EmbyEvent is one entry in the media-library changelog. It records arrivals,
