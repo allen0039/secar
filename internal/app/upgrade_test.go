@@ -1104,7 +1104,11 @@ func TestUpgradeExecuteRefusesAfterVerifiedNewVersionDisappears(t *testing.T) {
 	if _, err := env.app.Store.MarkEmbyItemRemoved(ctx, "emby-v2-SSIS-091", "test_removal", time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	seedUpgradeEmbyItem(t, env.app, cleanup.MovieID, "emby-v3-SSIS-091", 3,
+	movie, err := env.app.Store.MovieByID(ctx, cleanup.MovieID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-v3-SSIS-091", 3,
 		"/mnt/nas/SSIS-091/v3_uncensored/a.strm")
 
 	if _, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID); err == nil ||
