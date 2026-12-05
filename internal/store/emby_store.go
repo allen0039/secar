@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -161,17 +162,22 @@ func scanEmbyItem(row rowScanner) (*domain.EmbyItem, error) {
 	return &item, nil
 }
 
-// MarkEmbyItemsRemovedExcept marks every active item not touched by syncRunID
-// as removed. It is only called after a complete, error-free scan, because a
-// partial scan would otherwise look like the whole library disappeared.
-func (s *Store) MarkEmbyItemsRemovedExcept(ctx context.Context, syncRunID string, at time.Time, defaultCause string) ([]domain.EmbyItem, error) {
+// MarkEmbyItemsRemovedExcept marks every active item in the scanned library
+// scope that was not touched by syncRunID as removed. A partial scan or an
+// unknown library scope must never reach this method: it would look like the
+// whole library disappeared. Items updated after the scan started are left
+// alone so a concurrent webhook arrival is never undone by a stale snapshot.
+func (s *Store) MarkEmbyItemsRemovedExcept(ctx context.Context, syncRunID string, libraryIDs []string, startedAt time.Time, at time.Time, defaultCause string) ([]domain.EmbyItem, error) {
 	if strings.TrimSpace(defaultCause) == "" {
 		defaultCause = "user_deleted"
 	}
+	scope, scopeArgs := embyScopePredicate(libraryIDs, 5)
+	args := append([]any{syncRunID, at.UTC(), defaultCause, startedAt.UTC()}, scopeArgs...)
 	rows, err := s.db.QueryContext(ctx, `
 		UPDATE emby_items SET status='removed', removed_at=$2, removal_cause=$3, updated_at=$2
 		WHERE status = 'active' AND (last_sync_run_id = '' OR last_sync_run_id <> $1)
-		RETURNING `+embyItemColumns, syncRunID, at.UTC(), defaultCause)
+			AND updated_at < $4 AND `+scope+`
+		RETURNING `+embyItemColumns, args...)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -213,23 +219,6 @@ func (s *Store) ActiveEmbyItemCount(ctx context.Context) (int, error) {
 		return 0, mapError(err)
 	}
 	return count, nil
-}
-
-// EmbyLastWebhookEventAt returns the timestamp of the most recent accepted
-// media webhook event. It backs the console's "callback verified" status.
-func (s *Store) EmbyLastWebhookEventAt(ctx context.Context) (*time.Time, error) {
-	var last sql.NullTime
-	err := s.db.QueryRowContext(ctx, `
-		SELECT max(created_at) FROM emby_events
-		WHERE source = 'webhook' AND event_type IN ('added','updated')`).Scan(&last)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	if !last.Valid {
-		return nil, nil
-	}
-	value := last.Time
-	return &value, nil
 }
 
 func (s *Store) InsertEmbyEvent(ctx context.Context, event *domain.EmbyEvent) error {
@@ -307,8 +296,12 @@ type EmbySyncRun struct {
 	AddedItems    int    `json:"added_items"`
 	UpdatedItems  int    `json:"updated_items"`
 	RemovedItems  int    `json:"removed_items"`
-	// LibraryIDs is the scope this reconciliation actually scanned.
-	LibraryIDs []string   `json:"library_ids,omitempty"`
+	// LibraryIDs is the scope this reconciliation fully scanned. A partial run
+	// records only the libraries that completed.
+	LibraryIDs []string `json:"library_ids,omitempty"`
+	// ScopeKnown separates a run that intentionally scanned all libraries
+	// (LibraryIDs empty) from a legacy row whose scope was never recorded.
+	ScopeKnown bool       `json:"scope_known"`
 	Error      string     `json:"error,omitempty"`
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
@@ -327,11 +320,12 @@ func (s *Store) CreateEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 	libraryIDs, _ := json.Marshal(nonNilStringSlice(run.LibraryIDs))
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO emby_sync_runs(id, status, scanned, matched, created_movies,
-			added_items, updated_items, removed_items, error_text, started_at, finished_at, library_ids_json)
-		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+			added_items, updated_items, removed_items, error_text, started_at, finished_at,
+			library_ids_json, library_scope_known)
+		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
 	`, run.ID, run.Status, run.Scanned, run.Matched, run.CreatedMovies,
 		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error),
-		run.StartedAt.UTC(), run.FinishedAt, string(libraryIDs))
+		run.StartedAt.UTC(), run.FinishedAt, string(libraryIDs), run.ScopeKnown)
 	return mapError(err)
 }
 
@@ -344,41 +338,63 @@ func (s *Store) FinishEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE emby_sync_runs SET status=$2, scanned=$3, matched=$4,
 			created_movies=$5, added_items=$6, updated_items=$7, removed_items=$8,
-			error_text=$9, finished_at=$10, library_ids_json=$11::jsonb WHERE id=$1
+			error_text=$9, finished_at=$10, library_ids_json=$11::jsonb,
+			library_scope_known=$12 WHERE id=$1
 	`, run.ID, run.Status, run.Scanned, run.Matched, run.CreatedMovies,
 		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error),
-		finished, string(libraryIDs))
+		finished, string(libraryIDs), run.ScopeKnown)
 	return mapError(err)
 }
 
 // PreviousCompletedEmbySyncLibraries returns the scope of the latest completed
-// run other than excludeRunID. hasPrevious is false on a fresh installation,
-// in which case removal detection must not run.
-func (s *Store) PreviousCompletedEmbySyncLibraries(ctx context.Context, excludeRunID string) ([]string, bool, error) {
+// run other than excludeRunID. scopeKnown is false for rows written before the
+// scope column existed; those must never become a deletion baseline.
+func (s *Store) PreviousCompletedEmbySyncLibraries(ctx context.Context, excludeRunID string) ([]string, bool, bool, error) {
 	var raw string
+	var scopeKnown bool
 	err := s.db.QueryRowContext(ctx, `
-		SELECT library_ids_json::text FROM emby_sync_runs
+		SELECT library_ids_json::text, library_scope_known FROM emby_sync_runs
 		WHERE id <> $1 AND status = 'completed'
-		ORDER BY started_at DESC LIMIT 1`, excludeRunID).Scan(&raw)
+		ORDER BY started_at DESC LIMIT 1`, excludeRunID).Scan(&raw, &scopeKnown)
 	if err == sql.ErrNoRows {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	if err != nil {
-		return nil, false, mapError(err)
+		return nil, false, false, mapError(err)
 	}
 	var ids []string
 	_ = json.Unmarshal([]byte(raw), &ids)
-	return ids, true, nil
+	return ids, scopeKnown, true, nil
+}
+
+// embyScopePredicate limits a removal pass to libraries the run actually
+// covered. An empty scope means the run scanned every library, so every active
+// item is in scope; a scoped run only ever considers items whose recorded
+// library is one it scanned, and never items with an unknown library.
+func embyScopePredicate(libraryIDs []string, firstArg int) (string, []any) {
+	if len(libraryIDs) == 0 {
+		return "TRUE", nil
+	}
+	args := make([]any, 0, len(libraryIDs))
+	parts := make([]string, 0, len(libraryIDs))
+	for index, id := range libraryIDs {
+		args = append(args, id)
+		parts = append(parts, "$"+strconv.Itoa(firstArg+index))
+	}
+	return "library_id IN (" + strings.Join(parts, ",") + ")", args
 }
 
 // CountEmbyItemsNotInRun counts active rows a removal pass would mark removed.
-// Callers use it to defer anomalous mass-delete decisions.
-func (s *Store) CountEmbyItemsNotInRun(ctx context.Context, syncRunID string) (int, error) {
+// Items touched after the run started (for example by a concurrent webhook) are
+// never candidates, even when the scan did not observe them.
+func (s *Store) CountEmbyItemsNotInRun(ctx context.Context, syncRunID string, libraryIDs []string, startedAt time.Time) (int, error) {
+	scope, scopeArgs := embyScopePredicate(libraryIDs, 3)
+	args := append([]any{syncRunID, startedAt.UTC()}, scopeArgs...)
 	var count int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT count(*) FROM emby_items
-		WHERE status = 'active' AND (last_sync_run_id = '' OR last_sync_run_id <> $1)`,
-		syncRunID).Scan(&count)
+		WHERE status = 'active' AND (last_sync_run_id = '' OR last_sync_run_id <> $1)
+			AND updated_at < $2 AND `+scope, args...).Scan(&count)
 	return count, mapError(err)
 }
 
@@ -397,11 +413,11 @@ func (s *Store) LatestEmbySync(ctx context.Context) (*EmbySyncRun, error) {
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, status, scanned, matched, created_movies, added_items,
 			updated_items, removed_items, error_text, started_at, finished_at,
-			library_ids_json::text
+			library_ids_json::text, library_scope_known
 		FROM emby_sync_runs ORDER BY started_at DESC LIMIT 1`,
 	).Scan(&run.ID, &run.Status, &run.Scanned, &run.Matched, &run.CreatedMovies,
 		&run.AddedItems, &run.UpdatedItems, &run.RemovedItems, &errorText,
-		&run.StartedAt, &finished, &libraryIDs)
+		&run.StartedAt, &finished, &libraryIDs, &run.ScopeKnown)
 	if err != nil {
 		return nil, mapError(err)
 	}

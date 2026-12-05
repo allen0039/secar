@@ -12,7 +12,7 @@ func TestEmbySyncScopePersistsAndCountsRemovalCandidates(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 	first := &EmbySyncRun{ID: "run-1", Status: "running", LibraryIDs: []string{"lib-b", "lib-a"},
-		StartedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+		ScopeKnown: true, StartedAt: time.Now().UTC().Add(-time.Hour)}
 	if err := st.CreateEmbySyncRun(ctx, first); err != nil {
 		t.Fatal(err)
 	}
@@ -29,36 +29,153 @@ func TestEmbySyncScopePersistsAndCountsRemovalCandidates(t *testing.T) {
 	if len(latest.LibraryIDs) != 2 || latest.LibraryIDs[0] != "lib-b" {
 		t.Fatalf("persisted library ids = %#v", latest.LibraryIDs)
 	}
+	if !latest.ScopeKnown {
+		t.Fatal("persisted run lost its scope-known marker")
+	}
 
 	second := &EmbySyncRun{ID: "run-2", Status: "running", LibraryIDs: []string{"lib-a"},
-		StartedAt: first.StartedAt.Add(time.Hour)}
+		ScopeKnown: true, StartedAt: time.Now().UTC().Add(time.Hour)}
 	if err := st.CreateEmbySyncRun(ctx, second); err != nil {
 		t.Fatal(err)
 	}
-	previous, hasPrevious, err := st.PreviousCompletedEmbySyncLibraries(ctx, second.ID)
-	if err != nil || !hasPrevious {
-		t.Fatalf("previous scope = %#v, hasPrevious=%v, err=%v", previous, hasPrevious, err)
+	previous, scopeKnown, hasPrevious, err := st.PreviousCompletedEmbySyncLibraries(ctx, second.ID)
+	if err != nil || !hasPrevious || !scopeKnown {
+		t.Fatalf("previous scope = %#v, scopeKnown=%v, hasPrevious=%v, err=%v",
+			previous, scopeKnown, hasPrevious, err)
 	}
 	if len(previous) != 2 {
 		t.Fatalf("previous scope = %#v", previous)
 	}
 
 	for _, item := range []domain.EmbyItem{
-		{EmbyID: "emby-a", Name: "a", Status: "active", LastSyncRunID: second.ID},
-		{EmbyID: "emby-b", Name: "b", Status: "active", LastSyncRunID: first.ID},
-		{EmbyID: "emby-c", Name: "c", Status: "active"},
+		{EmbyID: "emby-a", Name: "a", LibraryID: "lib-a", Status: "active", LastSyncRunID: second.ID},
+		{EmbyID: "emby-b", Name: "b", LibraryID: "lib-b", Status: "active", LastSyncRunID: first.ID},
+		{EmbyID: "emby-c", Name: "c", LibraryID: "lib-a", Status: "active"},
+		{EmbyID: "emby-d", Name: "d", Status: "active"},
 	} {
 		stored := item
 		if err := st.UpsertEmbyItem(ctx, &stored); err != nil {
 			t.Fatal(err)
 		}
 	}
-	candidates, err := st.CountEmbyItemsNotInRun(ctx, second.ID)
+	candidates, err := st.CountEmbyItemsNotInRun(ctx, second.ID, []string{"lib-a"}, second.StartedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if candidates != 2 {
-		t.Fatalf("removal candidates = %d, want 2", candidates)
+	// lib-b is outside this run's scope and the unknown-library row has no proof
+	// of scope; only emby-c in lib-a is a genuine candidate.
+	if candidates != 1 {
+		t.Fatalf("removal candidates = %d, want 1", candidates)
+	}
+	removed, err := st.MarkEmbyItemsRemovedExcept(ctx, second.ID, []string{"lib-a"},
+		second.StartedAt, time.Now().UTC(), "user_deleted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0].EmbyID != "emby-c" {
+		t.Fatalf("removed = %#v", removed)
+	}
+	for _, id := range []string{"emby-b", "emby-d"} {
+		stored, err := st.EmbyItemByEmbyID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status != "active" {
+			t.Fatalf("%s was removed outside the scanned scope: %#v", id, stored)
+		}
+	}
+}
+
+func TestEmbyLegacyRunScopeIsNotABaseline(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	legacy := &EmbySyncRun{ID: "legacy", Status: "completed",
+		StartedAt: time.Now().UTC().Add(-time.Hour)}
+	if err := st.CreateEmbySyncRun(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	current := &EmbySyncRun{ID: "current", Status: "running", ScopeKnown: true,
+		StartedAt: time.Now().UTC()}
+	if err := st.CreateEmbySyncRun(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	_, scopeKnown, hasPrevious, err := st.PreviousCompletedEmbySyncLibraries(ctx, current.ID)
+	if err != nil || !hasPrevious {
+		t.Fatalf("hasPrevious=%v err=%v", hasPrevious, err)
+	}
+	if scopeKnown {
+		t.Fatal("a run created before the scope column existed was treated as a known baseline")
+	}
+}
+
+func TestEmbyRemovalRespectsScannedLibraryScope(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	first := &EmbySyncRun{ID: "run-ab", Status: "completed", ScopeKnown: true,
+		LibraryIDs: []string{"lib-a", "lib-b"}, StartedAt: time.Now().UTC().Add(-3 * time.Hour)}
+	finished := time.Now().UTC().Add(-2 * time.Hour)
+	first.FinishedAt = &finished
+	if err := st.CreateEmbySyncRun(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	second := &EmbySyncRun{ID: "run-a", Status: "completed", ScopeKnown: true,
+		LibraryIDs: []string{"lib-a"}, StartedAt: time.Now().UTC().Add(time.Hour)}
+	secondFinished := time.Now().UTC().Add(time.Hour + time.Minute)
+	second.FinishedAt = &secondFinished
+	if err := st.CreateEmbySyncRun(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	third := &EmbySyncRun{ID: "run-a-again", Status: "running", ScopeKnown: true,
+		LibraryIDs: []string{"lib-a"}, StartedAt: time.Now().UTC().Add(2 * time.Hour)}
+	if err := st.CreateEmbySyncRun(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []domain.EmbyItem{
+		{EmbyID: "emby-a", Name: "a", LibraryID: "lib-a", Status: "active", LastSyncRunID: second.ID},
+		{EmbyID: "emby-b", Name: "b", LibraryID: "lib-b", Status: "active", LastSyncRunID: first.ID},
+	} {
+		stored := item
+		if err := st.UpsertEmbyItem(ctx, &stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The narrowed run only scanned lib-a; lib-b was never in its snapshot and
+	// must survive both this pass and the next identical pass.
+	candidates, err := st.CountEmbyItemsNotInRun(ctx, second.ID, []string{"lib-a"}, second.StartedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidates != 0 {
+		t.Fatalf("candidates outside scope = %d, want 0", candidates)
+	}
+	removed, err := st.MarkEmbyItemsRemovedExcept(ctx, second.ID, []string{"lib-a"},
+		second.StartedAt, time.Now().UTC(), "user_deleted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 0 {
+		t.Fatalf("removed = %#v", removed)
+	}
+	// The next identical pass rescans lib-a and touches emby-a again. lib-b is
+	// still outside the scope and must never become a candidate.
+	touched := domain.EmbyItem{EmbyID: "emby-a", Name: "a", LibraryID: "lib-a",
+		Status: "active", LastSyncRunID: third.ID}
+	if err := st.UpsertEmbyItem(ctx, &touched); err != nil {
+		t.Fatal(err)
+	}
+	candidates, err = st.CountEmbyItemsNotInRun(ctx, third.ID, []string{"lib-a"}, third.StartedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidates != 0 {
+		t.Fatalf("second narrowed pass candidates = %d, want 0", candidates)
+	}
+	storedB, err := st.EmbyItemByEmbyID(ctx, "emby-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedB.Status != "active" {
+		t.Fatalf("lib-b item was removed by a lib-a scan: %#v", storedB)
 	}
 }
 
@@ -98,8 +215,8 @@ func TestEmbyRemovalDiffEventsAndReactivation(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 	for _, item := range []domain.EmbyItem{
-		{EmbyID: "emby-1", Name: "one", Status: "active", LastSyncRunID: "run-1", VersionTier: 2},
-		{EmbyID: "emby-2", Name: "two", Status: "active", LastSyncRunID: "run-1", VersionTier: 1},
+		{EmbyID: "emby-1", Name: "one", LibraryID: "lib-a", Status: "active", LastSyncRunID: "run-1", VersionTier: 2},
+		{EmbyID: "emby-2", Name: "two", LibraryID: "lib-a", Status: "active", LastSyncRunID: "run-1", VersionTier: 1},
 	} {
 		stored := item
 		if err := st.UpsertEmbyItem(ctx, &stored); err != nil {
@@ -111,11 +228,12 @@ func TestEmbyRemovalDiffEventsAndReactivation(t *testing.T) {
 	}
 
 	// Only emby-1 was touched by run-2, so emby-2 must be marked removed.
-	keep := domain.EmbyItem{EmbyID: "emby-1", Name: "one", Status: "active", LastSyncRunID: "run-2", VersionTier: 3}
+	keep := domain.EmbyItem{EmbyID: "emby-1", Name: "one", LibraryID: "lib-a", Status: "active", LastSyncRunID: "run-2", VersionTier: 3}
 	if err := st.UpsertEmbyItem(ctx, &keep); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := st.MarkEmbyItemsRemovedExcept(ctx, "run-2", time.Now().UTC(), "user_deleted")
+	removed, err := st.MarkEmbyItemsRemovedExcept(ctx, "run-2", []string{"lib-a"},
+		time.Now().UTC().Add(time.Hour), time.Now().UTC(), "user_deleted")
 	if err != nil {
 		t.Fatal(err)
 	}

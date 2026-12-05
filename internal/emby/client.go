@@ -218,28 +218,50 @@ func (c *Client) ScanWithProgress(ctx context.Context, maxItems int, report func
 }
 
 // ScanLibraryWithProgress scans one library (or the whole library when
-// libraryID is empty) and reports progress against the Emby total.
+// libraryID is empty) and reports progress against the Emby total. It keeps
+// the historical slice-returning contract; reconciliation uses the streaming
+// variant below so it never holds the whole library in memory.
 func (c *Client) ScanLibraryWithProgress(ctx context.Context, libraryID string, maxItems int, report func(int, int)) ([]Item, error) {
-	const pageSize = 500
 	var items []Item
+	err := c.ScanLibraryStream(ctx, libraryID, maxItems, report, func(item Item) error {
+		items = append(items, item)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// ScanLibraryStream walks the library page by page and hands each item to emit
+// as soon as it is parsed. Memory stays bounded by the page size; the caller is
+// responsible for de-duplicating across libraries.
+func (c *Client) ScanLibraryStream(ctx context.Context, libraryID string, maxItems int, report func(int, int), emit func(Item) error) error {
+	const pageSize = 500
+	processed := 0
 	for start := 0; ; start += pageSize {
 		page, err := c.ItemsPage(ctx, start, pageSize, libraryID)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		items = append(items, page.Items...)
+		for index := range page.Items {
+			if emit != nil {
+				if err := emit(page.Items[index]); err != nil {
+					return err
+				}
+			}
+			processed++
+			if maxItems > 0 && processed >= maxItems {
+				return nil
+			}
+		}
 		if report != nil {
-			report(len(items), page.TotalRecordCount)
+			report(processed, page.TotalRecordCount)
 		}
 		if len(page.Items) == 0 || start+len(page.Items) >= page.TotalRecordCount {
-			break
-		}
-		if maxItems > 0 && len(items) >= maxItems {
-			items = items[:maxItems]
-			break
+			return nil
 		}
 	}
-	return items, nil
 }
 
 // Libraries lists the Emby views (media libraries) an operator can enable.

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -202,20 +204,24 @@ func TestEmbyRemovalDeferralGuard(t *testing.T) {
 		previousScope []string
 		currentScope  []string
 		hasPrevious   bool
+		scopeKnown    bool
+		configChanged bool
 		want          string
 	}{
-		{"empty scan", 0, 10, 0, []string{"lib-a"}, []string{"lib-a"}, true, "empty_scan"},
-		{"first run", 10, 10, 2, nil, nil, false, "no_baseline"},
-		{"scope narrowed", 10, 10, 2, []string{"lib-a", "lib-b"}, []string{"lib-a"}, true, "library_scope_changed"},
-		{"scope widened", 10, 10, 2, nil, []string{"lib-a"}, true, "library_scope_changed"},
-		{"mass disappearance", 10, 100, 30, []string{"lib-a"}, []string{"lib-a"}, true, "anomalous_decrease"},
-		{"small library below threshold", 5, 12, 5, nil, nil, true, ""},
-		{"normal diff", 90, 100, 10, []string{"lib-a"}, []string{"lib-a"}, true, ""},
-		{"scope order does not matter", 95, 100, 5, []string{"lib-b", "lib-a"}, []string{"lib-a", "lib-b"}, true, ""},
+		{"empty scan", 0, 10, 0, []string{"lib-a"}, []string{"lib-a"}, true, true, false, "empty_scan"},
+		{"first run", 10, 10, 2, nil, nil, false, false, false, "no_baseline"},
+		{"legacy run without scope", 10, 10, 2, nil, []string{"lib-a"}, true, false, false, "unknown_baseline_scope"},
+		{"scope narrowed", 10, 10, 2, []string{"lib-a", "lib-b"}, []string{"lib-a"}, true, true, false, "library_scope_changed"},
+		{"scope widened", 10, 10, 2, nil, []string{"lib-a"}, true, true, false, "library_scope_changed"},
+		{"config changed mid-run", 10, 10, 2, []string{"lib-a"}, []string{"lib-a"}, true, true, true, "config_changed"},
+		{"mass disappearance", 10, 100, 30, []string{"lib-a"}, []string{"lib-a"}, true, true, false, "anomalous_decrease"},
+		{"small library below threshold", 5, 12, 5, nil, nil, true, true, false, ""},
+		{"normal diff", 90, 100, 10, []string{"lib-a"}, []string{"lib-a"}, true, true, false, ""},
+		{"scope order does not matter", 95, 100, 5, []string{"lib-b", "lib-a"}, []string{"lib-a", "lib-b"}, true, true, false, ""},
 	}
 	for _, tc := range cases {
 		got := embyRemovalDeferralReason(tc.scanned, tc.activeBefore, tc.candidates,
-			tc.previousScope, tc.currentScope, tc.hasPrevious)
+			tc.previousScope, tc.scopeKnown, tc.hasPrevious, tc.configChanged, tc.currentScope)
 		if got != tc.want {
 			t.Fatalf("%s: reason = %q, want %q", tc.name, got, tc.want)
 		}
@@ -284,13 +290,22 @@ func TestProvisionEmbyWebhookKeepsAndRotatesServerToken(t *testing.T) {
 	if rotated == token || len(rotated) != 48 {
 		t.Fatalf("rotated token = %q", rotated)
 	}
-	if err := app.Store.InsertEmbyEvent(ctx, &domain.EmbyEvent{
-		EmbyID: "emby-1", EventType: "added", Source: "webhook", CreatedAt: time.Now().UTC(),
+	// A real callback is what proves the current token and server work; a
+	// database row left by an older configuration must not.
+	if _, err := app.IngestEmbyWebhook(ctx, &emby.WebhookEvent{
+		Event: "library.new",
+		Item:  emby.Item{ID: "emby-status-1", Name: "STAT-001", Type: "Movie", Code: "STAT-001"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if status := app.EmbyStatus(); status != "active" {
-		t.Fatalf("status after a media event = %q, want active", status)
+		t.Fatalf("status after a valid callback = %q, want active", status)
+	}
+	if _, err := app.ProvisionEmbyWebhook(ctx, server.URL, "synthetic-emby-api-key", true); err != nil {
+		t.Fatal(err)
+	}
+	if status := app.EmbyStatus(); status != "awaiting_callback" {
+		t.Fatalf("status after token rotation = %q, want awaiting_callback", status)
 	}
 }
 
@@ -311,5 +326,90 @@ func TestEmbyEmptyScanCircuitBreakerCoversSmallLibraries(t *testing.T) {
 			t.Fatalf("embyEmptyScanShouldTrip(%d, %d) = %v, want %v",
 				tc.scanned, tc.activeBefore, got, tc.want)
 		}
+	}
+}
+
+func TestEmbyConcurrentDuplicateWebhookRunsSideEffectsOnce(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	var arrivals atomic.Int32
+	application.OnEmbyItemArrived = func(context.Context, *domain.EmbyItem) {
+		arrivals.Add(1)
+		time.Sleep(30 * time.Millisecond)
+	}
+	event := &emby.WebhookEvent{
+		Event: "library.new",
+		Item: emby.Item{
+			ID: "emby-concurrent-dup", Name: "DUP-002", Type: "Movie",
+			Path: "/media/DUP-002.mkv",
+		},
+	}
+	var wg sync.WaitGroup
+	for index := 0; index < 2; index++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := application.IngestEmbyWebhook(context.Background(), event); err != nil {
+				t.Errorf("concurrent webhook: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := arrivals.Load(); got != 1 {
+		t.Fatalf("arrival side effects ran %d times, want 1", got)
+	}
+}
+
+func TestEmbyWebhookVerificationCountsSameContentAndRemoval(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	if _, err := env.app.Integrations.Update(ctx, integrations.Update{
+		EmbyWebhookToken: "{{SECRET_wqkz6hfr}}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	arrivals := 0
+	env.app.OnEmbyItemArrived = func(context.Context, *domain.EmbyItem) { arrivals++ }
+	sameContent := &emby.WebhookEvent{
+		Event: "item.updated", Item: emby.Item{
+			ID: "emby-same-content", Name: "SAME-001", Type: "Movie",
+			Code: "SAME-001", Path: "/media/SAME-001.mkv", LibraryID: "lib-a",
+		},
+	}
+	if _, err := env.app.IngestEmbyWebhook(ctx, sameContent); err != nil {
+		t.Fatal(err)
+	}
+	arrivals = 0
+	// An unchanged item produces no business effect, but the callback still
+	// proves the current token and server.
+	if _, err := env.app.IngestEmbyWebhook(ctx, sameContent); err != nil {
+		t.Fatal(err)
+	}
+	if arrivals != 0 {
+		t.Fatalf("unchanged item repeated %d arrival side effects", arrivals)
+	}
+	if status := env.app.EmbyStatus(); status != "active" {
+		t.Fatalf("status after unchanged callback = %q, want active", status)
+	}
+
+	// A removal callback is a valid proof even when the snapshot is already
+	// gone (ErrNotFound is not a failure).
+	if _, err := env.app.IngestEmbyWebhook(ctx, &emby.WebhookEvent{
+		Event: "library.deleted", Item: emby.Item{
+			ID: "emby-unknown-removal", Name: "GONE-001", Type: "Movie", LibraryID: "lib-a",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status := env.app.EmbyStatus(); status != "active" {
+		t.Fatalf("status after removal callback = %q, want active", status)
+	}
+
+	if _, err := env.app.Integrations.Update(ctx, integrations.Update{
+		EmbyWebhookToken: "hook-token",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status := env.app.EmbyStatus(); status != "awaiting_callback" {
+		t.Fatalf("status after token rotation = %q, want awaiting_callback", status)
 	}
 }

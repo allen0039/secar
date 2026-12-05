@@ -3,6 +3,7 @@ package integrations
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -69,6 +70,11 @@ type Settings struct {
 	EmbyLibraryIDs      []string          `json:"emby_library_ids,omitempty"`
 	EmbyLibraryNames    map[string]string `json:"emby_library_names,omitempty"`
 	EmbyAllowDelete     bool              `json:"emby_allow_delete"`
+	// EmbyWebhookVerifiedFor is a fingerprint of the URL and inbound token that
+	// a real callback was last accepted for. It is cleared when either changes,
+	// so a rotated token or a different server starts over as awaiting_callback.
+	EmbyWebhookVerifiedFor string `json:"emby_webhook_verified_for,omitempty"`
+	EmbyWebhookVerifiedAt  string `json:"emby_webhook_verified_at,omitempty"`
 	// UpgradeCleanupDefaultMode is the global default for upgrading a title:
 	// "confirm" (notify + one-click delete), "auto" (delete after verification)
 	// or "keep" (keep both versions).
@@ -134,7 +140,8 @@ type View struct {
 	EmbyAllowDelete         bool              `json:"emby_allow_delete"`
 	EmbyReady               bool              `json:"emby_ready"`
 	// EmbyStatus is derived at read time from the saved connection and the
-	// last accepted webhook event: unconfigured, awaiting_callback or active.
+	// verification recorded for the current URL/token: unconfigured,
+	// awaiting_callback or active.
 	EmbyStatus                string     `json:"emby_status"`
 	EmbyLastEventAt           *time.Time `json:"emby_last_event_at,omitempty"`
 	UpgradeCleanupDefaultMode string     `json:"upgrade_cleanup_default_mode"`
@@ -426,6 +433,61 @@ func (m *Manager) Settings() Settings {
 	return m.current
 }
 
+// EmbyWebhookFingerprint identifies the configuration a webhook verification
+// applies to. Only the outbound URL and the inbound token matter: rotating
+// either invalidates the old proof.
+func EmbyWebhookFingerprint(baseURL, token string) string {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	token = strings.TrimSpace(token)
+	if baseURL == "" || token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(baseURL + "\x00" + token))
+	return hex.EncodeToString(sum[:])
+}
+
+// EmbyWebhookVerification returns the stored proof and when it was recorded.
+func (m *Manager) EmbyWebhookVerification() (string, time.Time) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.current.EmbyWebhookVerifiedFor == "" {
+		return "", time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339Nano, m.current.EmbyWebhookVerifiedAt)
+	if err != nil {
+		return "", time.Time{}
+	}
+	return m.current.EmbyWebhookVerifiedFor, at
+}
+
+// MarkEmbyWebhookVerified persists the last accepted callback for a
+// configuration. The fingerprint proves which URL/token the callback used; the
+// timestamp lets the console show the most recent real callback.
+func (m *Manager) MarkEmbyWebhookVerified(ctx context.Context, fingerprint string, at time.Time) error {
+	fingerprint = strings.TrimSpace(fingerprint)
+	if fingerprint == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	encodedAt := at.UTC().Format(time.RFC3339Nano)
+	if m.current.EmbyWebhookVerifiedFor == fingerprint && m.current.EmbyWebhookVerifiedAt == encodedAt {
+		return nil
+	}
+	next := m.current
+	next.EmbyWebhookVerifiedFor = fingerprint
+	next.EmbyWebhookVerifiedAt = encodedAt
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return errors.New("encode integration settings")
+	}
+	if err := m.store.SaveSetting(ctx, DBKey, encoded, true); err != nil {
+		return fmt.Errorf("save integration settings: %w", err)
+	}
+	m.current = next
+	return nil
+}
+
 func (m *Manager) View() View {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -637,6 +699,11 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	// switch off instead of silently saving a half-configured integration.
 	if strings.TrimSpace(next.EmbyURL) == "" {
 		next.EmbyEnabled = false
+	}
+	if next.EmbyURL != m.current.EmbyURL || next.EmbyWebhookToken != m.current.EmbyWebhookToken {
+		// A different server or a rotated token invalidates the previous proof.
+		next.EmbyWebhookVerifiedFor = ""
+		next.EmbyWebhookVerifiedAt = ""
 	}
 	if next.JavDBAppBaseURL != m.current.JavDBAppBaseURL ||
 		next.JavDBAppKey != m.current.JavDBAppKey ||

@@ -15,6 +15,8 @@ import (
 func TestEmbyWebhookTokenAndIgnoredEvents(t *testing.T) {
 	env := newEnvironment(t, func(cfg *config.Config) {
 		cfg.Emby.Enabled = true
+		cfg.Emby.BaseURL = "http://127.0.0.1:1"
+		cfg.Emby.APIKey = "{{SECRET_xnjr5t4m}}"
 		cfg.Emby.WebhookToken = "webhook-token-for-test"
 	})
 	post := func(path string, body string) (int, map[string]any) {
@@ -55,6 +57,8 @@ func TestEmbyWebhookTokenAndIgnoredEvents(t *testing.T) {
 func TestEmbyWebhookBodyOverOneMiBReturns413(t *testing.T) {
 	env := newEnvironment(t, func(cfg *config.Config) {
 		cfg.Emby.Enabled = true
+		cfg.Emby.BaseURL = "http://127.0.0.1:1"
+		cfg.Emby.APIKey = "{{SECRET_xnjr5t4m}}"
 		cfg.Emby.WebhookToken = "webhook-token-for-test"
 	})
 	body := `{"Event":"system.update","Padding":"` + strings.Repeat("x", (1<<20)+1024) + `"}`

@@ -49,12 +49,14 @@ func (a *App) EffectiveEmbySettings() config.Emby {
 }
 
 // EmbyWebhookEnabled reports whether the webhook endpoint may bypass the
-// console login. Inbound-only setups (a token without outbound credentials)
-// stay valid, but an integration the operator disabled must stop accepting
-// callbacks.
+// console login. The approved contract is "not fully configured = not
+// enabled": a token alone is not enough, because the callback path needs the
+// outbound connection too for enrichment and scope checks.
 func (a *App) EmbyWebhookEnabled() bool {
-	effective := a.EffectiveEmbySettings()
-	return effective.Enabled && strings.TrimSpace(effective.WebhookToken) != ""
+	if !a.EmbyConfigured() {
+		return false
+	}
+	return strings.TrimSpace(a.EffectiveEmbySettings().WebhookToken) != ""
 }
 
 // VerifyEmbyCredentials probes an unsaved Emby URL/API-key pair so the console
@@ -101,30 +103,64 @@ func (a *App) ProvisionEmbyWebhook(ctx context.Context, baseURL, apiKey string, 
 }
 
 // EmbyStatus reports the three operator-visible states without exposing the
-// inbound token: unconfigured, awaiting_callback, or active (a valid media
-// event has been accepted).
+// inbound token. "active" requires a real callback accepted while the current
+// URL and token were in force; the verification is stored with the settings and
+// cleared whenever either changes, so a rotated token or a different server
+// falls back to awaiting_callback. It never queries the database, so a routine
+// settings read costs nothing extra and stays off entirely when Emby is
+// disabled.
 func (a *App) EmbyStatus() string {
-	if !a.EmbyConfigured() && !a.EmbyWebhookEnabled() {
+	if !a.EmbyConfigured() {
 		return "unconfigured"
 	}
-	if a.Store == nil {
+	if !a.EmbyWebhookEnabled() {
+		// The connection works but the inbound token has not been provisioned
+		// yet, so no callback can possibly have verified it.
 		return "awaiting_callback"
 	}
-	if last, err := a.Store.EmbyLastWebhookEventAt(context.Background()); err == nil && last != nil {
+	if a.Integrations == nil {
+		return "awaiting_callback"
+	}
+	fingerprint, at := a.Integrations.EmbyWebhookVerification()
+	if fingerprint != "" && fingerprint == a.embyWebhookFingerprint() && !at.IsZero() {
 		return "active"
 	}
 	return "awaiting_callback"
 }
 
 func (a *App) EmbyLastWebhookEventAt() *time.Time {
-	if a.Store == nil {
+	if a.Integrations == nil || a.EmbyStatus() != "active" {
 		return nil
 	}
-	last, err := a.Store.EmbyLastWebhookEventAt(context.Background())
-	if err != nil {
+	_, at := a.Integrations.EmbyWebhookVerification()
+	if at.IsZero() {
 		return nil
 	}
-	return last
+	return &at
+}
+
+func (a *App) embyWebhookFingerprint() string {
+	if a == nil {
+		return ""
+	}
+	effective := a.EffectiveEmbySettings()
+	return integrations.EmbyWebhookFingerprint(effective.BaseURL, effective.WebhookToken)
+}
+
+// markEmbyWebhookVerified records that a callback for the current configuration
+// was accepted. It runs after the business effects, so a client that disconnects
+// mid-response still leaves the console showing a verified callback.
+func (a *App) markEmbyWebhookVerified(ctx context.Context) {
+	if a == nil || a.Integrations == nil {
+		return
+	}
+	fingerprint := a.embyWebhookFingerprint()
+	if fingerprint == "" {
+		return
+	}
+	if err := a.Integrations.MarkEmbyWebhookVerified(context.WithoutCancel(ctx), fingerprint, time.Now().UTC()); err != nil {
+		a.Logger.Warn("record Emby webhook verification failed", "error", proxy.RedactText(err.Error()))
+	}
 }
 
 func (a *App) EmbyClient() (*emby.Client, error) {
@@ -180,9 +216,11 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 		finished := time.Now().UTC()
 		run.FinishedAt = &finished
 		if cause != nil {
-			run.Status = "failed"
+			if run.Status == "" || run.Status == "running" {
+				run.Status = "failed"
+			}
 			run.Error = proxy.RedactText(cause.Error())
-		} else {
+		} else if run.Status == "" || run.Status == "running" {
 			run.Status = "completed"
 		}
 		_ = a.Store.FinishEmbySyncRun(context.WithoutCancel(ctx), run)
@@ -191,64 +229,34 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 	}
 
 	libraryIDs := a.embyLibraryIDs()
-	// Persist the scope this run was supposed to cover so a later run can tell
-	// a genuine deletion apart from the user narrowing the scanned libraries.
-	run.LibraryIDs = append([]string(nil), libraryIDs...)
-	var items []emby.Item
+	run.ScopeKnown = true
+	successfulLibraries := []string{}
 	scanErrors := 0
-	report := func(read, total int) {
-		tasks.Report(ctx, 5+min(35, read*35/max(1, total)), fmt.Sprintf("已读取 Emby 条目 %d/%d", read, total))
-	}
-	if len(libraryIDs) > 0 {
-		for _, libraryID := range libraryIDs {
-			if err := ctx.Err(); err != nil {
-				return finish(err)
-			}
-			tasks.Report(ctx, 6, "正在扫描 Emby 媒体库 "+libraryID)
-			libItems, scanErr := client.ScanLibraryWithProgress(ctx, libraryID, 0, report)
-			if scanErr != nil {
-				scanErrors++
-				a.Logger.Warn("Emby library scan failed", "library_id", libraryID,
-					"error", proxy.RedactText(scanErr.Error()))
-				continue
-			}
-			for index := range libItems {
-				libItems[index].LibraryID = libraryID
-			}
-			items = append(items, libItems...)
-		}
-		if scanErrors > 0 && scanErrors == len(libraryIDs) {
-			return finish(errors.New("all configured Emby libraries failed to scan"))
-		}
-	} else {
-		tasks.Report(ctx, 5, "正在读取 Emby 媒体库")
-		items, err = client.ScanWithProgress(ctx, 0, report)
-		if err != nil {
-			return finish(err)
-		}
-	}
-
-	// De-duplicate by Emby id: an item can surface in more than one view.
-	unique := make([]emby.Item, 0, len(items))
-	seen := map[string]bool{}
-	for _, item := range items {
-		if strings.TrimSpace(item.ID) == "" || seen[item.ID] {
-			continue
-		}
-		seen[item.ID] = true
-		unique = append(unique, item)
-	}
-	items = unique
-
+	totalHint := 0
+	var ingestErr error
 	autoPushed := 0
 	autoPushFailed := 0
-	for index := range items {
-		item := items[index]
+	report := func(read, total int) {
+		if total > totalHint {
+			totalHint = total
+		}
+		tasks.Report(ctx, 5+min(35, read*35/max(1, total)), fmt.Sprintf("已读取 Emby 条目 %d/%d", read, total))
+	}
+	// processItem persists one item as soon as its page is parsed. No slice of
+	// the library is retained, so memory stays bounded by the Emby page size
+	// instead of the library size.
+	processItem := func(item emby.Item) error {
+		if strings.TrimSpace(item.ID) == "" {
+			return nil
+		}
 		linked, recordErr := a.recordEmbyItem(ctx, item, embyRecordOptions{
 			Source: "sync", SyncRunID: run.ID, EmitEvents: true,
 		})
 		if recordErr != nil {
-			return finish(recordErr)
+			// A persistence failure aborts the whole run; it must never be
+			// mistaken for one library failing to scan.
+			ingestErr = recordErr
+			return recordErr
 		}
 		run.Scanned++
 		if linked.Created {
@@ -272,39 +280,94 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 			a.handleEmbyArrivalForSubscriptions(ctx, linked.Item)
 			a.VerifyPendingUpgradesOnEmbyArrival(ctx, linked.Item)
 		}
-		if run.Scanned%10 == 0 || run.Scanned == len(items) {
-			tasks.Report(ctx, 40+run.Scanned*50/max(1, len(items)), fmt.Sprintf("已同步 %d/%d 项，匹配 %d 项",
-				run.Scanned, len(items), run.Matched))
+		if run.Scanned%10 == 0 {
+			tasks.Report(ctx, 40+min(50, run.Scanned*50/max(1, totalHint)), fmt.Sprintf("已同步 %d 项，匹配 %d 项",
+				run.Scanned, run.Matched))
+		}
+		return nil
+	}
+	scanLibrary := func(libraryID string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tasks.Report(ctx, 6, "正在扫描 Emby 媒体库 "+libraryID)
+		return client.ScanLibraryStream(ctx, libraryID, 0, report, func(item emby.Item) error {
+			if libraryID != "" {
+				item.LibraryID = libraryID
+			}
+			return processItem(item)
+		})
+	}
+	if len(libraryIDs) > 0 {
+		for _, libraryID := range libraryIDs {
+			if scanErr := scanLibrary(libraryID); scanErr != nil {
+				if ingestErr != nil {
+					return finish(ingestErr)
+				}
+				if ctx.Err() != nil {
+					// Cancellation/timeout must stop the run instead of being
+					// reported as a partial library scan.
+					return finish(scanErr)
+				}
+				scanErrors++
+				a.Logger.Warn("Emby library scan failed", "library_id", libraryID,
+					"error", proxy.RedactText(scanErr.Error()))
+				continue
+			}
+			successfulLibraries = append(successfulLibraries, libraryID)
+		}
+		if scanErrors > 0 && scanErrors == len(libraryIDs) {
+			return finish(errors.New("all configured Emby libraries failed to scan"))
+		}
+	} else {
+		tasks.Report(ctx, 5, "正在读取 Emby 媒体库")
+		if scanErr := scanLibrary(""); scanErr != nil {
+			if ingestErr != nil {
+				return finish(ingestErr)
+			}
+			return finish(scanErr)
 		}
 	}
+	// A partial scan is never a baseline: it records only completed libraries
+	// and its status keeps the next run from trusting it.
+	run.LibraryIDs = append([]string(nil), successfulLibraries...)
 
-	// Full-diff removal detection. Only a complete, error-free scan may mark
-	// anything removed; a partial scan would look like the whole library vanished.
 	breaker := false
-	if scanErrors == 0 && ctx.Err() == nil {
+	var finalErr error
+	if scanErrors > 0 {
+		run.Status = "partial"
+		finalErr = fmt.Errorf("%d/%d Emby libraries failed to scan; removal detection skipped",
+			scanErrors, len(libraryIDs))
+	} else if ctx.Err() == nil {
+		// Full-diff removal detection. Only a complete, error-free scan may mark
+		// anything removed; a partial scan would look like the whole library vanished.
 		activeBefore, countErr := a.Store.ActiveEmbyItemCount(ctx)
 		if countErr != nil {
 			return finish(countErr)
 		}
-		previousScope, hasPrevious, scopeErr := a.Store.PreviousCompletedEmbySyncLibraries(ctx, run.ID)
+		previousScope, previousKnown, hasPrevious, scopeErr := a.Store.PreviousCompletedEmbySyncLibraries(ctx, run.ID)
 		if scopeErr != nil {
 			return finish(scopeErr)
 		}
-		candidates, candidateErr := a.Store.CountEmbyItemsNotInRun(ctx, run.ID)
+		currentScope := a.embyLibraryIDs()
+		configChanged := !a.EmbyConfigured() || !sameStringSet(currentScope, libraryIDs)
+		candidates, candidateErr := a.Store.CountEmbyItemsNotInRun(ctx, run.ID, successfulLibraries, run.StartedAt)
 		if candidateErr != nil {
 			return finish(candidateErr)
 		}
 		if reason := embyRemovalDeferralReason(run.Scanned, activeBefore, candidates,
-			previousScope, libraryIDs, hasPrevious); reason != "" {
+			previousScope, previousKnown, hasPrevious, configChanged, successfulLibraries); reason != "" {
 			// Never delete history because Emby returned nothing, because the
-			// scanned library scope changed, or because an implausibly large
+			// scanned library scope is unknown or changed, because the
+			// configuration changed mid-run, or because an implausibly large
 			// share of the library vanished in one pass.
 			breaker = true
 			a.Logger.Warn("Emby sync deferred removal detection",
 				"reason", reason, "active_items", activeBefore,
 				"candidates", candidates, "run", run.ID)
 		} else {
-			removed, removeErr := a.Store.MarkEmbyItemsRemovedExcept(ctx, run.ID, time.Now().UTC(), "user_deleted")
+			removed, removeErr := a.Store.MarkEmbyItemsRemovedExcept(ctx, run.ID,
+				successfulLibraries, run.StartedAt, time.Now().UTC(), "user_deleted")
 			if removeErr != nil {
 				return finish(removeErr)
 			}
@@ -331,7 +394,7 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 
 	tasks.Report(ctx, 98, fmt.Sprintf("Emby 同步完成：处理 %d 项，新增 %d 部影片，自动推送失败 %d 项",
 		run.Scanned, run.CreatedMovies, autoPushFailed))
-	result, finishErr := finish(nil)
+	result, finishErr := finish(finalErr)
 	if result != nil {
 		result.AutoPushed = autoPushed
 		result.AutoPushFailed = autoPushFailed
@@ -349,12 +412,20 @@ func embyEmptyScanShouldTrip(scanned, activeBefore int) bool {
 // deferred and "" when the pass is trustworthy. Every uncertain case errs
 // toward keeping history: an empty scan, a first run without a baseline, a
 // changed library scope, or a mass disappearance that looks like a bad scan.
-func embyRemovalDeferralReason(scanned, activeBefore, candidates int, previousScope, currentScope []string, hasPrevious bool) string {
+func embyRemovalDeferralReason(scanned, activeBefore, candidates int, previousScope []string, previousScopeKnown, hasPrevious, configChanged bool, currentScope []string) string {
 	if embyEmptyScanShouldTrip(scanned, activeBefore) {
 		return "empty_scan"
 	}
 	if !hasPrevious {
 		return "no_baseline"
+	}
+	if !previousScopeKnown {
+		// Rows written before the scope column existed recorded no scope. An
+		// empty list there cannot be read as "scanned every library".
+		return "unknown_baseline_scope"
+	}
+	if configChanged {
+		return "config_changed"
 	}
 	if !sameStringSet(previousScope, currentScope) {
 		return "library_scope_changed"
@@ -414,6 +485,12 @@ func (a *App) IngestEmbyWebhook(ctx context.Context, event *emby.WebhookEvent) (
 	if !embyWebhookItemSupported(item) {
 		return nil, fmt.Errorf("%w: item type is not a movie", ErrEmbyWebhookIgnored)
 	}
+	// Duplicate callbacks for one item can arrive concurrently. recordEmbyItem
+	// reads the previous snapshot before it upserts, so without this stripe two
+	// requests could both observe the pre-update state and repeat the real
+	// business effects (subscription follow-up, upgrade verification, push).
+	unlock := a.lockEmbyItem(item.ID)
+	defer unlock()
 	switch event.Kind() {
 	case "removed":
 		return a.handleEmbyItemRemoved(ctx, event, item)
@@ -424,19 +501,55 @@ func (a *App) IngestEmbyWebhook(ctx context.Context, event *emby.WebhookEvent) (
 	}
 }
 
+func (a *App) lockEmbyItem(embyID string) func() {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(embyID)))
+	lock := &a.embyItemLocks[int(sum[0])%len(a.embyItemLocks)]
+	lock.Lock()
+	return lock.Unlock
+}
+
+// embyWebhookLibraryAllowed enforces the configured library scope for an
+// inbound event. With no scope configured every library is monitored; with a
+// scope configured an event whose library is missing or unknown is ignored
+// instead of guessed into a monitored library.
+func (a *App) embyWebhookLibraryAllowed(libraryID string) bool {
+	scope := a.embyLibraryIDs()
+	if len(scope) == 0 {
+		return true
+	}
+	libraryID = strings.TrimSpace(libraryID)
+	return libraryID != "" && containsString(scope, libraryID)
+}
+
 func (a *App) handleEmbyItemRemoved(ctx context.Context, event *emby.WebhookEvent, item emby.Item) (*domain.EmbyItem, error) {
+	libraryID := strings.TrimSpace(firstNonEmptyValue(item.LibraryID, event.Library.ID))
+	if len(a.embyLibraryIDs()) > 0 {
+		if libraryID == "" {
+			// The callback may omit the library. Fall back to the stored
+			// snapshot, but never remove an item whose scope cannot be proven.
+			if stored, err := a.Store.EmbyItemByEmbyID(ctx, item.ID); err == nil && stored != nil {
+				libraryID = strings.TrimSpace(stored.LibraryID)
+			}
+		}
+		if !a.embyWebhookLibraryAllowed(libraryID) {
+			return nil, fmt.Errorf("%w: library %q is not monitored", ErrEmbyWebhookIgnored, libraryID)
+		}
+	}
 	cause := "user_deleted"
 	if a.ConsumeEmbyDeleteExpectation(item.ID) {
 		cause = "upgrade_cleanup"
 	}
 	removed, err := a.Store.MarkEmbyItemRemoved(ctx, item.ID, cause, time.Now().UTC())
 	if errors.Is(err, store.ErrNotFound) {
-		// Emby already forgot the item; nothing to mark and nothing to audit.
+		// Emby already forgot the item; nothing to mark and nothing to audit,
+		// but the callback itself was authentic and in scope.
+		a.markEmbyWebhookVerified(ctx)
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	a.markEmbyWebhookVerified(ctx)
 	a.recordEmbyEvent(ctx, &domain.EmbyEvent{
 		EmbyID: removed.EmbyID, MovieID: removed.MovieID, Code: removed.Code,
 		EventType: "removed", Source: "webhook", Cause: cause,
@@ -453,12 +566,11 @@ func (a *App) handleEmbyItemRemoved(ctx context.Context, event *emby.WebhookEven
 }
 
 func (a *App) handleEmbyItemArrived(ctx context.Context, event *emby.WebhookEvent, item emby.Item) (*domain.EmbyItem, error) {
-	libraryIDs := a.embyLibraryIDs()
 	if libraryID := strings.TrimSpace(firstNonEmptyValue(item.LibraryID, event.Library.ID)); libraryID != "" {
 		item.LibraryID = libraryID
 	}
-	if len(libraryIDs) > 0 && item.LibraryID != "" && !containsString(libraryIDs, item.LibraryID) {
-		return nil, fmt.Errorf("%w: library %s is not monitored", ErrEmbyWebhookIgnored, item.LibraryID)
+	if !a.embyWebhookLibraryAllowed(item.LibraryID) {
+		return nil, fmt.Errorf("%w: library %q is not monitored", ErrEmbyWebhookIgnored, item.LibraryID)
 	}
 	// A webhook payload is intentionally thin. When the API is configured, pull
 	// the full item so MediaSources/Tags/Genres participate in classification;
@@ -473,6 +585,12 @@ func (a *App) handleEmbyItemArrived(ctx context.Context, event *emby.WebhookEven
 			a.Logger.Warn("Emby webhook item enrichment failed",
 				"emby_id", item.ID, "error", proxy.RedactText(fetchErr.Error()))
 		}
+	}
+	// The enriched item can come from a different or unknown library than the
+	// thin payload. Re-check the scope before any side effect so a detail
+	// lookup can never smuggle an unmonitored item into the catalog.
+	if !a.embyWebhookLibraryAllowed(item.LibraryID) {
+		return nil, fmt.Errorf("%w: library %q is not monitored", ErrEmbyWebhookIgnored, item.LibraryID)
 	}
 	linked, err := a.recordEmbyItem(ctx, item, embyRecordOptions{
 		Source: "webhook", EmitEvents: true,
@@ -492,6 +610,10 @@ func (a *App) handleEmbyItemArrived(ctx context.Context, event *emby.WebhookEven
 	if linked.Linked {
 		a.autoPushEmbyMovie(ctx, linked.MovieID)
 	}
+	// A valid callback counts even when the item already existed with identical
+	// content and no business effect fired: it still proves the current token
+	// and server can reach this instance.
+	a.markEmbyWebhookVerified(ctx)
 	return linked.Item, nil
 }
 
