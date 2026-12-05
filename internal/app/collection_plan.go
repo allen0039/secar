@@ -318,14 +318,25 @@ func (a *App) runCollectionPlan(ctx context.Context, planID string, progress fun
 	}, plan.ForumID, plan.TypeID, &collectionPlanOptions{
 		IncludeKeywords: plan.IncludeKeywords, ExcludeKeywords: plan.ExcludeKeywords,
 	}, progress)
+	// A partial run still committed the posts it already saved, so record those
+	// counts and the last reached stage instead of reporting a blank failure.
+	if outcome != nil && outcome.Summary != nil {
+		run.Posts = outcome.Summary.Posts
+		run.Resources = outcome.Summary.Resources
+		run.Skipped = outcome.Summary.Skipped
+	}
 	if err != nil {
+		if outcome != nil && outcome.Summary != nil && outcome.Summary.Stage != "" &&
+			outcome.Summary.Stage != "completed" {
+			err = fmt.Errorf("采集在 %s 阶段中止（已保存 %d 帖、%d 资源）：%w",
+				outcome.Summary.Stage, run.Posts, run.Resources, err)
+		}
 		return finish(err)
 	}
-	run.Posts = outcome.Summary.Posts
-	run.Resources = outcome.Summary.Resources
-	run.Skipped = outcome.Summary.Skipped
 	if progress != nil {
-		progress(98, fmt.Sprintf("已保存 %d 个帖子、%d 个资源，跳过 %d 条", run.Posts, run.Resources, run.Skipped))
+		progress(98, fmt.Sprintf("已保存 %d 个帖子、%d 个资源（新增 %d / 已有 %d），跳过 %d 条",
+			run.Posts, run.Resources, outcome.Summary.NewResources,
+			outcome.Summary.ExistingResources, run.Skipped))
 	}
 	return finish(nil)
 }

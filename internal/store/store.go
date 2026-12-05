@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"mgb-light/internal/domain"
@@ -42,6 +43,25 @@ type Store struct {
 	dsn     string
 	display string
 	box     *secret.Box
+	// collectionVersion advances whenever content_posts or resources change.
+	// Read caches use it to drop stale collection summaries without polling.
+	collectionVersion atomic.Uint64
+}
+
+// CollectionVersion is a process-local monotonic counter for pool writes. A
+// cached read that remembers the version can invalidate itself exactly when a
+// write path bumps it.
+func (s *Store) CollectionVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.collectionVersion.Load()
+}
+
+func (s *Store) bumpCollectionVersion() {
+	if s != nil {
+		s.collectionVersion.Add(1)
+	}
 }
 
 // Open connects to PostgreSQL. The DSN is kept only for the migration
@@ -422,6 +442,48 @@ func (s *Store) MovieByID(ctx context.Context, id string) (*domain.Movie, error)
 			created_at, updated_at
 		FROM movies WHERE id = $1`, id)
 	return scanMovie(row)
+}
+
+// MoviesByIDs loads a page's movies in one round trip. Missing ids are simply
+// absent from the map so callers can render an unmatched post.
+func (s *Store) MoviesByIDs(ctx context.Context, ids []string) (map[string]*domain.Movie, error) {
+	out := map[string]*domain.Movie{}
+	unique := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(unique))
+	args := make([]any, len(unique))
+	for index, id := range unique {
+		placeholders[index] = "$" + strconv.Itoa(index+1)
+		args[index] = id
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, normalized_code, title, description, release_date, duration_minutes,
+			rating, rating_count, cover_url, maker, publisher, series, metadata_json::text,
+			created_at, updated_at
+		FROM movies WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		movie, err := scanMovie(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[movie.ID] = movie
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) SearchMovies(ctx context.Context, query string, limit int) ([]domain.Movie, error) {
@@ -1167,15 +1229,31 @@ func decodeContentPostMetadata(raw string, post *domain.ContentPost) {
 	}
 }
 
+// ContentBundleSaveResult reports what a bundle write actually changed, so a
+// capture can distinguish extracted resources from newly inserted ones.
+type ContentBundleSaveResult struct {
+	PostCreated       bool
+	ResourcesCreated  int
+	ResourcesExisting int
+}
+
 func (s *Store) SaveContentBundle(ctx context.Context, post *domain.ContentPost, resources []domain.Resource) error {
+	_, err := s.SaveContentBundleWithResult(ctx, post, resources)
+	return err
+}
+
+func (s *Store) SaveContentBundleWithResult(ctx context.Context, post *domain.ContentPost, resources []domain.Resource) (ContentBundleSaveResult, error) {
+	var result ContentBundleSaveResult
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return result, err
 	}
 	defer tx.Rollback()
-	if _, err := upsertContentPostTx(ctx, tx, post, ""); err != nil {
-		return err
+	created, err := upsertContentPostTx(ctx, tx, post, "")
+	if err != nil {
+		return result, err
 	}
+	result.PostCreated = created
 	for i := range resources {
 		if resources[i].SourceID == "" {
 			resources[i].SourceID = post.SourceID
@@ -1183,11 +1261,21 @@ func (s *Store) SaveContentBundle(ctx context.Context, post *domain.ContentPost,
 		if resources[i].PostID == "" {
 			resources[i].PostID = post.ID
 		}
-		if _, err := s.upsertResourceTx(ctx, tx, &resources[i], ""); err != nil {
-			return err
+		createdResource, err := s.upsertResourceTx(ctx, tx, &resources[i], "")
+		if err != nil {
+			return result, err
+		}
+		if createdResource {
+			result.ResourcesCreated++
+		} else {
+			result.ResourcesExisting++
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return result, err
+	}
+	s.bumpCollectionVersion()
+	return result, nil
 }
 
 func (s *Store) ContentPostByExternalID(ctx context.Context, sourceID, externalID string) (*domain.ContentPost, error) {

@@ -312,6 +312,34 @@ func TestCollectionPlanUnconfiguredCookieDefersWithoutRunHistory(t *testing.T) {
 	}
 }
 
+func TestSehuatangSyncReportsNewThenExistingResources(t *testing.T) {
+	application := newCollectionTestApp(t)
+	manifest := filepath.Join("..", "..", "testdata", "sehuatang", "manifest.json")
+	first, err := application.SyncSehuatangPages(context.Background(), manifest, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Posts != 3 || first.NewPosts != 3 || first.UpdatedPosts != 0 {
+		t.Fatalf("first post counts = %#v", first)
+	}
+	if first.Resources != 3 || first.NewResources != 3 || first.ExistingResources != 0 {
+		t.Fatalf("first resource counts = %#v", first)
+	}
+	if first.Stage != "completed" {
+		t.Fatalf("first stage = %q", first.Stage)
+	}
+	second, err := application.SyncSehuatangPages(context.Background(), manifest, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Posts != 3 || second.NewPosts != 0 || second.UpdatedPosts != 3 {
+		t.Fatalf("rerun post counts = %#v", second)
+	}
+	if second.Resources != 3 || second.NewResources != 0 || second.ExistingResources != 3 {
+		t.Fatalf("rerun resource counts = %#v", second)
+	}
+}
+
 func TestCollectionPlanExecuteWritesPostsWithKeywords(t *testing.T) {
 	application := newCollectionTestApp(t)
 	if _, err := application.Integrations.Update(context.Background(), integrations.Update{

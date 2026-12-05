@@ -371,6 +371,98 @@ func TestSyncFollowsPaginationDeduplicatesThreadsAndStopsAtEnd(t *testing.T) {
 	}
 }
 
+func TestForumIDFromPrettyPaginationURL(t *testing.T) {
+	cases := map[string]string{
+		"https://sehuatang.invalid/forum.php?mod=forumdisplay&fid=103&page=1": "103",
+		"https://sehuatang.invalid/forum-103-2.html":                          "103",
+		"https://sehuatang.invalid/forum-95-12.html":                          "95",
+		"https://sehuatang.invalid/thread-100001-1-1.html":                    "",
+	}
+	for raw, want := range cases {
+		if got := forumIDFromListURL(raw); got != want {
+			t.Fatalf("forumIDFromListURL(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestSyncPagesRangeDoesNotOverfetchAndKeepsForumID(t *testing.T) {
+	base := "https://sehuatang.invalid/"
+	listPage := func(threadID, next string) []byte {
+		nextLink := ""
+		if next != "" {
+			nextLink = `<div class="pg"><a class="nxt" href="` + next + `">下一页</a></div>`
+		}
+		return []byte(`<!doctype html><html><body><table>
+			<tbody id="normalthread_` + threadID + `"><tr><th>
+				<a class="s xst" href="thread-` + threadID + `-1-1.html">EBWH-` + threadID + ` fixture</a>
+			</th><td class="by"><cite><a>author</a></cite><em><span title="2026-01-02 03:04:05">d</span></em></td></tr></tbody>
+		</table>` + nextLink + `</body></html>`)
+	}
+	detailPage := func(threadID, hash string) []byte {
+		return []byte(`<!doctype html><html><body>
+			<h1 class="ts"><span id="thread_subject">EBWH-` + threadID + `</span></h1>
+			<div id="postlist"><div id="post_1">
+				<div class="authi"><a class="xw1">author</a></div>
+				<em id="authorposton1"><span title="2026-01-02 03:04:05">d</span></em>
+				<table><tr><td class="t_f" id="postmessage_1">magnet:?xt=urn:btih:` + hash + `</td></tr></table>
+			</div></div></body></html>`)
+	}
+	responses := map[string]*fetch.Response{}
+	add := func(path string, body []byte) {
+		url := base + strings.TrimPrefix(path, "/")
+		responses[url] = &fetch.Response{
+			Status: http.StatusOK, Body: body, FinalURL: url,
+			Header: http.Header{"Content-Type": []string{"text/html"}}, Kind: fetch.OK,
+		}
+	}
+	add("/forum-103-2.html", listPage("200002", "forum-103-3.html"))
+	add("/forum-103-3.html", listPage("200003", "forum-103-4.html"))
+	add("/forum-103-4.html", listPage("200004", ""))
+	add("/thread-200002-1-1.html", detailPage("200002", strings.Repeat("a", 40)))
+	add("/thread-200003-1-1.html", detailPage("200003", strings.Repeat("b", 40)))
+	add("/thread-200004-1-1.html", detailPage("200004", strings.Repeat("c", 40)))
+
+	fetcher := &countingFetcher{base: &scriptedFetcher{responses: responses}}
+	client := New(fetcher, base, "")
+	result, err := client.SyncPages(context.Background(), 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Posts) != 2 {
+		t.Fatalf("posts = %d, want the two threads in pages 2-3", len(result.Posts))
+	}
+	for _, post := range result.Posts {
+		if post.Post.ForumID != "103" {
+			t.Fatalf("thread %s forum id = %q, want 103", post.Post.ExternalID, post.Post.ForumID)
+		}
+	}
+	if got := fetcher.Count(base + "forum-103-4.html"); got != 0 {
+		t.Fatalf("page range 2-3 fetched page 4 %d times", got)
+	}
+	if got := fetcher.Count(base + "forum-103-2.html"); got != 1 {
+		t.Fatalf("page 2 requests = %d", got)
+	}
+	if got := fetcher.Count(base + "forum-103-3.html"); got != 1 {
+		t.Fatalf("page 3 requests = %d", got)
+	}
+}
+
+func TestSyncPagesStreamEmitsThreadsAsTheyAreParsed(t *testing.T) {
+	fixture := loadTestFixture(t)
+	var emitted []string
+	client := New(fixture.Fetcher(), fixture.BaseURL(), "")
+	client.listURL, _ = fixture.RoleURL("list")
+	if _, err := client.SyncPagesStream(context.Background(), 1, 1, func(parsed ParsedPost) error {
+		emitted = append(emitted, parsed.Post.ExternalID)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(emitted, ",") != "100001,100003,100002" {
+		t.Fatalf("emitted threads = %#v", emitted)
+	}
+}
+
 func TestSyncPagesStartsAtRequestedPage(t *testing.T) {
 	fixture := loadTestFixture(t)
 	fetcher := &countingFetcher{base: fixture.Fetcher()}

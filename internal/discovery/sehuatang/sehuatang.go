@@ -219,6 +219,13 @@ func (c *Client) SyncOnce(ctx context.Context) (*SyncResult, error) {
 // thread-type filtering the source uses /forum-<fid>-<page>.html; other list
 // URLs get their page query replaced. Both forms stay same-host.
 func (c *Client) SyncPages(ctx context.Context, startPage, endPage int) (*SyncResult, error) {
+	return c.SyncPagesStream(ctx, startPage, endPage, nil)
+}
+
+// SyncPagesStream behaves like SyncPages but calls emit after each thread has
+// been parsed. Callers use it to persist one post per transaction so a later
+// list or thread failure cannot discard work that already succeeded.
+func (c *Client) SyncPagesStream(ctx context.Context, startPage, endPage int, emit func(ParsedPost) error) (*SyncResult, error) {
 	if startPage <= 0 {
 		startPage = 1
 	}
@@ -240,7 +247,10 @@ func (c *Client) SyncPages(ctx context.Context, startPage, endPage int) (*SyncRe
 	firstURL := pageListURL(parsed, forumID, startPage)
 	clone := *c
 	clone.maxPages = endPage - startPage + 1
-	return clone.syncPageRange(ctx, firstURL, startPage, endPage)
+	if clone.maxPages > maxListPages {
+		clone.maxPages = maxListPages
+	}
+	return clone.syncPageRange(ctx, firstURL, startPage, clone.maxPages, emit)
 }
 
 func (c *Client) WithMaxPages(limit int) *Client {
@@ -290,10 +300,13 @@ func (c *Client) WithProgress(progress func(SyncProgress)) *Client {
 }
 
 func (c *Client) SyncOnceURL(ctx context.Context, listURL string) (*SyncResult, error) {
-	return c.syncPageRange(ctx, listURL, 1, c.maxPages)
+	return c.syncPageRange(ctx, listURL, 1, c.maxPages, nil)
 }
 
-func (c *Client) syncPageRange(ctx context.Context, listURL string, startPage, maxPages int) (*SyncResult, error) {
+// syncPageRange walks list pages and, for each new thread on a page, fetches
+// and emits the parsed post immediately. Threads are therefore committed page
+// by page instead of being buffered until every page and every thread finished.
+func (c *Client) syncPageRange(ctx context.Context, listURL string, startPage, maxPages int, emit func(ParsedPost) error) (*SyncResult, error) {
 	if c == nil || c.fetcher == nil {
 		return nil, errors.New("SeHuaTang fetcher is unavailable")
 	}
@@ -308,9 +321,8 @@ func (c *Client) syncPageRange(ctx context.Context, listURL string, startPage, m
 		summary ThreadSummary
 		forumID string
 	}
-	pending := make([]pendingThread, 0)
 	remaining := maxPages
-	if remaining <= 0 {
+	if remaining <= 0 || remaining > maxListPages {
 		remaining = maxListPages
 	}
 	for pageIndex := startPage; currentURL != ""; pageIndex++ {
@@ -330,13 +342,14 @@ func (c *Client) syncPageRange(ctx context.Context, listURL string, startPage, m
 		})
 		doc, err := validateHTMLResponse(response, err)
 		if err != nil {
-			return nil, err
+			return result, err
 		}
 		page, err := parseListDocument(doc, c.baseURL)
 		if err != nil {
-			return nil, err
+			return result, err
 		}
 		forumID := forumIDFromListURL(currentURL)
+		pending := make([]pendingThread, 0, len(page.Threads))
 		for _, thread := range page.Threads {
 			if skipThreadSummary(thread) {
 				continue
@@ -349,13 +362,44 @@ func (c *Client) syncPageRange(ctx context.Context, listURL string, startPage, m
 			result.Page.Threads = append(result.Page.Threads, thread)
 			pending = append(pending, pendingThread{summary: thread, forumID: forumID})
 		}
+		for index, thread := range pending {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+			c.report(SyncProgress{
+				Stage: "thread", ThreadsDone: index, ThreadsTotal: len(pending),
+			})
+			parsed, err := c.fetchThread(ctx, thread.summary)
+			if err != nil {
+				if !isRecoverableThreadError(err) {
+					// Login loss, a site-wide challenge or cancellation must stop
+					// the run; the caller still observes the posts committed so far.
+					return result, err
+				}
+				parsed = placeholderParsedPost(thread.summary, thread.forumID, err)
+			}
+			if parsed.Post.ForumID == "" {
+				parsed.Post.ForumID = thread.forumID
+			}
+			result.Posts = append(result.Posts, parsed)
+			if emit != nil {
+				if err := emit(parsed); err != nil {
+					return result, err
+				}
+			}
+			if index+1 == len(pending) {
+				c.report(SyncProgress{
+					Stage: "thread", ThreadsDone: index + 1, ThreadsTotal: len(pending),
+				})
+			}
+		}
 		result.Page.NextURL = page.NextURL
 		if page.NextURL == "" {
 			break
 		}
 		nextURL, err := c.resolveURL(page.NextURL)
 		if err != nil {
-			return nil, errors.New("invalid SeHuaTang pagination URL")
+			return result, errors.New("invalid SeHuaTang pagination URL")
 		}
 		if seenPages[nextURL] {
 			result.Page.NextURL = ""
@@ -364,31 +408,6 @@ func (c *Client) syncPageRange(ctx context.Context, listURL string, startPage, m
 		currentURL = nextURL
 	}
 	result.Page.NextURL = ""
-	for index, thread := range pending {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		c.report(SyncProgress{
-			Stage: "thread", ThreadsDone: index, ThreadsTotal: len(pending),
-		})
-		parsed, err := c.fetchThread(ctx, thread.summary)
-		if err != nil {
-			if isRecoverableThreadError(err) {
-				parsed = placeholderParsedPost(thread.summary, thread.forumID, err)
-			} else {
-				return nil, err
-			}
-		}
-		if parsed.Post.ForumID == "" {
-			parsed.Post.ForumID = thread.forumID
-		}
-		result.Posts = append(result.Posts, parsed)
-		if index+1 == len(pending) {
-			c.report(SyncProgress{
-				Stage: "thread", ThreadsDone: index + 1, ThreadsTotal: len(pending),
-			})
-		}
-	}
 	return result, nil
 }
 
@@ -423,7 +442,7 @@ func isRecoverableThreadError(err error) bool {
 		return false
 	}
 	switch fetchErr.Kind {
-	case fetch.NotFound, fetch.Forbidden, fetch.ParseError:
+	case fetch.NotFound, fetch.Forbidden, fetch.ParseError, fetch.NetworkError, fetch.RateLimited:
 		return true
 	default:
 		return false
@@ -1132,6 +1151,8 @@ var (
 	tidSeedPattern  = regexp.MustCompile(`(?i)thread-(\d+)-`)
 	tidRowPattern   = regexp.MustCompile(`^normalthread_(\d+)$`)
 	ed2kHashPattern = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+
+	forumPrettyPathPattern = regexp.MustCompile(`(?i)^/forum-(\d+)(?:-\d+)?\.html$`)
 )
 
 func threadIDFromHref(href string) string {
@@ -1257,7 +1278,15 @@ func forumIDFromListURL(raw string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(parsed.Query().Get("fid"))
+	if fid := strings.TrimSpace(parsed.Query().Get("fid")); fid != "" {
+		return fid
+	}
+	// Discuz renders later pages of an unfiltered forum as
+	// /forum-<fid>-<page>.html, which carries the board id in the path only.
+	if captures := forumPrettyPathPattern.FindStringSubmatch(parsed.Path); len(captures) == 2 {
+		return captures[1]
+	}
+	return ""
 }
 
 func queryValueFromHref(raw, key string) string {

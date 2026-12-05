@@ -175,12 +175,21 @@ type SehuatangSyncSummary struct {
 	ForumName      string `json:"forum_name,omitempty"`
 	ThreadTypeID   string `json:"thread_type_id,omitempty"`
 	ThreadTypeName string `json:"thread_type_name,omitempty"`
-	Posts          int    `json:"posts"`
-	Resources      int    `json:"resources"`
-	MatchedMovies  int    `json:"matched_movies"`
-	AutomaticMatch int    `json:"automatic_matches"`
-	CreatedMovies  int    `json:"created_movies"`
-	Skipped        int    `json:"skipped"`
+	// Stage is the last capture phase reached: list, thread or completed.
+	Stage string `json:"stage"`
+	// Posts counts committed posts; Resources counts extracted resources. The
+	// new/existing split below keeps "attempted" from being read as "new".
+	Posts             int `json:"posts"`
+	NewPosts          int `json:"new_posts"`
+	UpdatedPosts      int `json:"updated_posts"`
+	Resources         int `json:"resources"`
+	NewResources      int `json:"new_resources"`
+	ExistingResources int `json:"existing_resources"`
+	FailedPosts       int `json:"failed_posts"`
+	MatchedMovies     int `json:"matched_movies"`
+	AutomaticMatch    int `json:"automatic_matches"`
+	CreatedMovies     int `json:"created_movies"`
+	Skipped           int `json:"skipped"`
 }
 
 func (a *App) SyncSehuatang(ctx context.Context, fixtureManifest string) (*SehuatangSyncSummary, error) {
@@ -288,8 +297,10 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 		client = client.WithThreadType(typeID)
 	}
 	client = client.WithMaxPages(pages.EndPage - pages.StartPage + 1)
+	stage := "list"
 	if progress != nil {
 		client = client.WithProgress(func(value sehuatang.SyncProgress) {
+			stage = value.Stage
 			switch value.Stage {
 			case "list":
 				if value.Page > pages.EndPage {
@@ -317,27 +328,27 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 		}
 		client = sehuatang.NewFromFixture(fixture)
 	}
-	result, err := client.SyncPages(ctx, pages.StartPage, pages.EndPage)
-	if err != nil {
-		return nil, err
-	}
 	summary := &SehuatangSyncSummary{
 		Source: sehuatang.SourceID, Fixture: fixtureMode,
 		ForumID: forumID, ForumName: forumName,
 		ThreadTypeID: typeID, ThreadTypeName: threadTypeName,
+		Stage: "list",
 	}
 	outcome := &sehuatangSyncOutcome{Summary: summary, Movies: []domain.Movie{}}
 	seenMovies := map[string]bool{}
 	ingestedMovieIDs := []string{}
 	ingestedResourceIDs := []string{}
-	for index := range result.Posts {
+	committed := 0
+	emit := func(parsed sehuatang.ParsedPost) error {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
-		parsed := &result.Posts[index]
 		if keywords != nil && !collectionKeywordsMatch(parsed.Post, *keywords) {
 			summary.Skipped++
-			continue
+			return nil
+		}
+		if parsed.Post.ForumID == "" {
+			parsed.Post.ForumID = forumID
 		}
 		var movie *domain.Movie
 		if parsed.Code != "" {
@@ -360,18 +371,31 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 					URL:            parsed.Post.URL,
 				}
 				if err := a.Store.UpsertMovie(ctx, movie); err != nil {
-					return nil, err
+					return err
 				}
 				for resourceIndex := range parsed.Resources {
 					parsed.Resources[resourceIndex].MovieID = movie.ID
 				}
 				summary.CreatedMovies++
 			} else {
-				return nil, lookupErr
+				return lookupErr
 			}
 		}
-		if err := a.Store.SaveContentBundle(ctx, &parsed.Post, parsed.Resources); err != nil {
-			return nil, err
+		saveResult, err := a.Store.SaveContentBundleWithResult(ctx, &parsed.Post, parsed.Resources)
+		if err != nil {
+			return err
+		}
+		summary.Posts++
+		if saveResult.PostCreated {
+			summary.NewPosts++
+		} else {
+			summary.UpdatedPosts++
+		}
+		summary.Resources += len(parsed.Resources)
+		summary.NewResources += saveResult.ResourcesCreated
+		summary.ExistingResources += saveResult.ResourcesExisting
+		if isFailedThreadPost(parsed) {
+			summary.FailedPosts++
 		}
 		if movie != nil {
 			ingestedMovieIDs = append(ingestedMovieIDs, movie.ID)
@@ -389,8 +413,6 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 			outcome.Movies = append(outcome.Movies, *movie)
 			summary.MatchedMovies++
 		}
-		summary.Posts++
-		summary.Resources += len(parsed.Resources)
 		if movie != nil {
 			for resourceIndex := range parsed.Resources {
 				candidate := match.ScoreCandidate(*movie, parsed.Resources[resourceIndex], match.DefaultScoreOptions())
@@ -402,21 +424,44 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 				}
 			}
 		}
+		committed++
 		if progress != nil {
 			percent := 80
-			if len(result.Posts) > 0 {
-				percent = 80 + (15*(index+1))/len(result.Posts)
+			if committed > 0 {
+				percent = 80 + min(15, committed/5)
 			}
-			progress(percent, fmt.Sprintf("正在保存帖子 %d/%d", index+1, len(result.Posts)))
+			progress(percent, fmt.Sprintf("已保存帖子 %d（新增 %d 资源 / 已有 %d 资源）",
+				summary.Posts, summary.NewResources, summary.ExistingResources))
 		}
+		return nil
 	}
+	_, syncErr := client.SyncPagesStream(ctx, pages.StartPage, pages.EndPage, emit)
+	summary.Stage = stage
+	// Only committed posts reach subscriptions, and a later failure must not
+	// strand already-saved data without its event-driven follow-up.
 	if len(ingestedMovieIDs) > 0 || len(ingestedResourceIDs) > 0 {
-		if err := a.OnResourcesIngested(ctx, ingestedMovieIDs, ingestedResourceIDs); err != nil {
+		if err := a.OnResourcesIngested(context.WithoutCancel(ctx), ingestedMovieIDs, ingestedResourceIDs); err != nil {
 			a.Logger.Warn("subscription ingestion hook failed after sehuatang sync",
 				"error", proxy.RedactText(err.Error()))
 		}
 	}
+	if syncErr != nil {
+		return outcome, syncErr
+	}
+	summary.Stage = "completed"
 	return outcome, nil
+}
+
+// isFailedThreadPost reports whether a committed post stands in for a thread
+// that could not be fetched. It is still persisted so a rerun can update it.
+func isFailedThreadPost(parsed sehuatang.ParsedPost) bool {
+	for _, warning := range parsed.ParseWarnings {
+		switch warning {
+		case "thread_unavailable", "thread_permission_denied":
+			return true
+		}
+	}
+	return false
 }
 
 func collectionKeywordsMatch(post domain.ContentPost, options collectionPlanOptions) bool {
