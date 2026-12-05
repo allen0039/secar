@@ -57,26 +57,26 @@ func (s *Server) saveSubscription(w http.ResponseWriter, r *http.Request) {
 		writeRequestError(w, err, "invalid_json", "invalid subscription")
 		return
 	}
-	if id := strings.TrimSpace(chi.URLParam(r, "id")); id != "" {
-		item.ID = id
-		// Editing a subscription must not rewind scheduler progress. The drawer
-		// is often open while a run advances the cursor/state, so the server
-		// keeps its own copy of the fields the form never edits.
-		if existing, err := s.App.Store.SubscriptionByID(r.Context(), id); err == nil {
-			item.State = existing.State
-			item.Cursor = existing.Cursor
-			item.LastRunAt = existing.LastRunAt
-			item.NextRunAt = existing.NextRunAt
-			item.CreatedAt = existing.CreatedAt
-		} else if !errors.Is(err, store.ErrNotFound) {
-			s.internalError(w, err)
+	editing := strings.TrimSpace(chi.URLParam(r, "id"))
+	if editing != "" {
+		item.ID = editing
+		// The form payload intentionally omits scheduler fields. Update only the
+		// operator-editable columns at the SQL layer so a run that advances
+		// state/cursor/next_run_at while the drawer is open is never rewound,
+		// regardless of which write lands first.
+		if err := s.App.Store.UpdateSubscriptionForm(r.Context(), &item); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "subscription_not_found", "subscription not found")
+				return
+			}
+			writeError(w, http.StatusUnprocessableEntity, "invalid_subscription", err.Error())
 			return
 		}
+		writeJSON(w, http.StatusOK, item)
+		return
 	}
-	if item.ID == "" {
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d", item.Name, time.Now().UnixNano())))
-		item.ID = "sub_" + hex.EncodeToString(sum[:])[:16]
-	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d", item.Name, time.Now().UnixNano())))
+	item.ID = "sub_" + hex.EncodeToString(sum[:])[:16]
 	if err := s.App.Store.SaveSubscription(r.Context(), &item); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_subscription", err.Error())
 		return

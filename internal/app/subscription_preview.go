@@ -90,7 +90,7 @@ func (a *App) PreviewSubscription(ctx context.Context, sub subscription.Subscrip
 		if err != nil {
 			return nil, err
 		}
-		emby, _ := a.Store.EmbyItemsForMovie(ctx, movie.ID)
+		emby, _ := a.ActiveEmbyItemsForMovie(ctx, movie.ID)
 		preview.Scanned = 1
 		preview.Matched = 1
 		a.addPreviewSample(ctx, preview, sub, *movie, resources, emby, limit)
@@ -118,7 +118,7 @@ func (a *App) PreviewSubscription(ctx context.Context, sub subscription.Subscrip
 			continue
 		}
 		preview.Matched++
-		emby, _ := a.Store.EmbyItemsForMovie(ctx, movie.ID)
+		emby, _ := a.ActiveEmbyItemsForMovie(ctx, movie.ID)
 		a.addPreviewSample(ctx, preview, sub, movie, resourceMap[movie.ID], emby, limit)
 	}
 	return preview, nil

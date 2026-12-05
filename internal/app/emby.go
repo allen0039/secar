@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -29,7 +30,13 @@ func (a *App) EffectiveEmbySettings() config.Emby {
 	if a.Integrations == nil {
 		return a.Config.Emby
 	}
-	settings := a.Integrations.Settings()
+	return a.effectiveEmbySettings(a.Integrations.Settings())
+}
+
+// effectiveEmbySettings merges one already-read settings snapshot over the
+// bootstrap config. Callers that must not splice two different manager reads
+// together use this instead of calling EffectiveEmbySettings repeatedly.
+func (a *App) effectiveEmbySettings(settings integrations.Settings) config.Emby {
 	effective := a.Config.Emby
 	effective.Enabled = settings.EmbyEnabled
 	// A stored value wins, but a bootstrap value that appeared after the
@@ -64,9 +71,15 @@ func (a *App) embyScopeSnapshot() embyScopeSnapshot {
 	if a == nil {
 		return snapshot
 	}
-	snapshot.settings = a.EffectiveEmbySettings()
-	if a.Integrations != nil {
-		snapshot.libraryIDs = append([]string(nil), a.Integrations.Settings().EmbyLibraryIDs...)
+	if a.Integrations == nil {
+		snapshot.settings = a.Config.Emby
+	} else {
+		// Read the manager exactly once. Reading EffectiveEmbySettings and the
+		// library list separately could splice two different settings versions
+		// (URL from one save, scope from the next) into one snapshot.
+		settings := a.Integrations.Settings()
+		snapshot.settings = a.effectiveEmbySettings(settings)
+		snapshot.libraryIDs = append([]string(nil), settings.EmbyLibraryIDs...)
 	}
 	snapshot.fingerprint = embyConnectionFingerprint(snapshot.settings)
 	snapshot.configured = snapshot.settings.Enabled &&
@@ -244,6 +257,60 @@ func (a *App) EmbyConfigured() bool {
 		strings.TrimSpace(effective.APIKey) != ""
 }
 
+// EmbyConnectionFingerprint returns the opaque identity of the currently
+// effective Emby connection. Tests and diagnostics use it to attribute stored
+// items without knowing the URL or API key.
+func (a *App) EmbyConnectionFingerprint() string {
+	return a.embyScopeSnapshot().fingerprint
+}
+
+// ActiveEmbyItemsForMovie returns the active Emby snapshots that belong to the
+// current connection and monitored scope. Operational decisions (subscriptions,
+// upgrade cleanup) must use this instead of the historical, unfiltered store
+// read: after an A→B switch, A's active rows are retained for history but say
+// nothing about what B's library contains. A disabled or unconfigured
+// integration has no operational evidence at all.
+func (a *App) ActiveEmbyItemsForMovie(ctx context.Context, movieID string) ([]domain.EmbyItem, error) {
+	snapshot := a.embyScopeSnapshot()
+	if !snapshot.configured || snapshot.fingerprint == "" {
+		return nil, nil
+	}
+	return a.Store.EmbyItemsForMovieInScope(ctx, movieID, snapshot.fingerprint, snapshot.libraryIDs)
+}
+
+// EmbyMovieInLibrary reports whether the current connection has an active item
+// for the movie inside the monitored scope.
+func (a *App) EmbyMovieInLibrary(ctx context.Context, movieID string) (bool, error) {
+	snapshot := a.embyScopeSnapshot()
+	if !snapshot.configured || snapshot.fingerprint == "" {
+		return false, nil
+	}
+	return a.Store.EmbyInLibraryInScope(ctx, movieID, snapshot.fingerprint, snapshot.libraryIDs)
+}
+
+// ActiveEmbyItemsByCode is the code-based counterpart used when a snapshot has
+// no movie link yet.
+func (a *App) ActiveEmbyItemsByCode(ctx context.Context, code string) ([]domain.EmbyItem, error) {
+	if strings.TrimSpace(code) == "" {
+		return nil, nil
+	}
+	snapshot := a.embyScopeSnapshot()
+	if !snapshot.configured || snapshot.fingerprint == "" {
+		return nil, nil
+	}
+	items, err := a.Store.ListEmbyItemsInScope(ctx, snapshot.fingerprint, snapshot.libraryIDs, 1000)
+	if err != nil {
+		return nil, err
+	}
+	out := []domain.EmbyItem{}
+	for _, item := range items {
+		if strings.EqualFold(strings.TrimSpace(item.Code), strings.TrimSpace(code)) {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
 type EmbySyncResult struct {
 	Run            store.EmbySyncRun `json:"run"`
 	Stats          domain.EmbyStats  `json:"stats"`
@@ -310,7 +377,10 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 	// instead of the library size.
 	processItem := func(item emby.Item) error {
 		if strings.TrimSpace(item.ID) == "" {
-			return nil
+			// ScanLibraryStream already rejects this, but keep the persistence
+			// path defensive: a row without an id cannot be attributed or
+			// reconciled and must not be counted as scanned.
+			return errors.New("Emby library returned an item without an id")
 		}
 		unlock := a.lockEmbyItem(item.ID)
 		defer unlock()
@@ -576,18 +646,54 @@ func (a *App) embyLibraryIDs() []string {
 var ErrEmbyWebhookIgnored = errors.New("Emby webhook event ignored")
 
 func (a *App) IngestEmbyWebhook(ctx context.Context, event *emby.WebhookEvent) (*domain.EmbyItem, error) {
-	return a.ingestEmbyWebhook(ctx, event, "")
+	return a.ingestEmbyWebhook(ctx, event, a.EmbyWebhookAuthSnapshot())
 }
 
-// IngestEmbyWebhookAuthenticated handles a callback that was authenticated with
-// a specific URL/token fingerprint. The fingerprint is the one from the request
-// that matched the token, not a later read of settings, so rotating the token
-// mid-request cannot mark the new token verified.
-func (a *App) IngestEmbyWebhookAuthenticated(ctx context.Context, event *emby.WebhookEvent, fingerprint string) (*domain.EmbyItem, error) {
-	return a.ingestEmbyWebhook(ctx, event, fingerprint)
+// EmbyWebhookAuth is the connection, scope and token material captured while an
+// inbound callback's token was validated. Ingest uses this exact snapshot, so a
+// settings save between authentication and the business effects can neither
+// redirect them to another server nor splice in a newly read library scope.
+type EmbyWebhookAuth struct {
+	scope       embyScopeSnapshot
+	token       string
+	fingerprint string
 }
 
-func (a *App) ingestEmbyWebhook(ctx context.Context, event *emby.WebhookEvent, authFingerprint string) (*domain.EmbyItem, error) {
+// EmbyWebhookAuthSnapshot reads the runtime settings once and returns the
+// authentication material for the webhook endpoint.
+func (a *App) EmbyWebhookAuthSnapshot() EmbyWebhookAuth {
+	auth := EmbyWebhookAuth{}
+	if a == nil {
+		return auth
+	}
+	auth.scope = a.embyScopeSnapshot()
+	auth.token = strings.TrimSpace(auth.scope.settings.WebhookToken)
+	auth.fingerprint = integrations.EmbyWebhookFingerprint(auth.scope.settings.BaseURL, auth.token)
+	return auth
+}
+
+// Ready reports whether a callback can be accepted at all.
+func (auth EmbyWebhookAuth) Ready() bool {
+	return auth.scope.configured && auth.token != ""
+}
+
+// TokenMatches compares the supplied token in constant time.
+func (auth EmbyWebhookAuth) TokenMatches(provided string) bool {
+	if auth.token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(provided)), []byte(auth.token)) == 1
+}
+
+// IngestEmbyWebhookAuthenticated handles a callback authenticated with a
+// specific snapshot. The snapshot is the one from the request that matched the
+// token, not a later read of settings, so rotating the token or URL mid-request
+// cannot mark the new configuration verified or apply effects to it.
+func (a *App) IngestEmbyWebhookAuthenticated(ctx context.Context, event *emby.WebhookEvent, auth EmbyWebhookAuth) (*domain.EmbyItem, error) {
+	return a.ingestEmbyWebhook(ctx, event, auth)
+}
+
+func (a *App) ingestEmbyWebhook(ctx context.Context, event *emby.WebhookEvent, auth EmbyWebhookAuth) (*domain.EmbyItem, error) {
 	if event == nil {
 		return nil, errors.New("Emby webhook event is required")
 	}
@@ -598,12 +704,18 @@ func (a *App) ingestEmbyWebhook(ctx context.Context, event *emby.WebhookEvent, a
 	if !embyWebhookItemSupported(item) {
 		return nil, fmt.Errorf("%w: item type is not a movie", ErrEmbyWebhookIgnored)
 	}
-	snapshot := a.embyScopeSnapshot()
-	if strings.TrimSpace(authFingerprint) == "" {
-		// Direct callers (tests, internal replays) authenticate with the
-		// configuration in force when the event starts.
-		authFingerprint = a.embyWebhookFingerprint()
+	// Re-confirm immediately before any effect that the live configuration is
+	// still the one this callback authenticated against. A changed connection
+	// or scope means the event belongs to a configuration that is already gone;
+	// acknowledging it is safer than applying it to the replacement.
+	live := a.embyScopeSnapshot()
+	if live.configured != auth.scope.configured ||
+		live.fingerprint != auth.scope.fingerprint ||
+		!sameStringSet(live.libraryIDs, auth.scope.libraryIDs) {
+		return nil, fmt.Errorf("%w: Emby configuration changed during the callback", ErrEmbyWebhookIgnored)
 	}
+	snapshot := auth.scope
+	authFingerprint := auth.fingerprint
 	// Duplicate callbacks for one item can arrive concurrently. recordEmbyItem
 	// reads the previous snapshot before it upserts, so without this stripe two
 	// requests could both observe the pre-update state and repeat the real
@@ -687,62 +799,53 @@ func (a *App) handleEmbyItemRemoved(ctx context.Context, event *emby.WebhookEven
 }
 
 // resolveEmbyArrivalLibrary verifies which library actually contains an item.
-// A configured scope requires proof: the item's own library field, its parent
-// when that parent is itself a monitored library, or a bounded ancestor lookup.
-// The callback's self-reported Library.Id is never proof on its own, and an
-// unknown library is ignored before any side effect.
-func (a *App) resolveEmbyArrivalLibrary(ctx context.Context, item emby.Item, snapshot embyScopeSnapshot, declared string) (string, bool) {
+// With a configured scope, proof must come from the documented ancestors
+// endpoint: neither the item payload's LibraryId (not part of BaseItemDto) nor
+// its ParentId nor the callback's self-reported Library.Id may admit an item.
+// A failed lookup is returned as an error rather than silently treated as
+// out-of-scope, so a transient connection or rate-limit failure produces an
+// observable 5xx and Emby can retry instead of the event being dropped.
+func (a *App) resolveEmbyArrivalLibrary(ctx context.Context, item emby.Item, snapshot embyScopeSnapshot) (string, bool, error) {
 	if len(snapshot.libraryIDs) == 0 {
-		return firstNonEmptyValue(item.LibraryID, item.ParentID, declared), true
-	}
-	if libraryID := strings.TrimSpace(item.LibraryID); libraryID != "" {
-		return libraryID, containsString(snapshot.libraryIDs, libraryID)
-	}
-	if parentID := strings.TrimSpace(item.ParentID); parentID != "" && containsString(snapshot.libraryIDs, parentID) {
-		return parentID, true
+		return strings.TrimSpace(item.LibraryID), true, nil
 	}
 	if !snapshot.configured {
-		return "", false
+		return "", false, errors.New("Emby is not configured; cannot verify the item library scope")
 	}
-	client := snapshot.client(a.Fetcher)
-	ancestors, err := client.AncestorIDs(ctx, item.ID)
+	ancestors, err := snapshot.client(a.Fetcher).AncestorIDs(ctx, item.ID)
 	if err != nil {
-		a.Logger.Warn("Emby webhook ancestor lookup failed",
-			"emby_id", item.ID, "error", proxy.RedactText(err.Error()))
-		return "", false
+		return "", false, fmt.Errorf("verify Emby item library scope: %w", err)
 	}
 	for _, ancestor := range ancestors {
 		if containsString(snapshot.libraryIDs, ancestor) {
-			return ancestor, true
+			return ancestor, true, nil
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 func (a *App) handleEmbyItemArrived(ctx context.Context, event *emby.WebhookEvent, item emby.Item, snapshot embyScopeSnapshot, authFingerprint string) (*domain.EmbyItem, error) {
-	declared := strings.TrimSpace(event.Library.ID)
 	// A webhook payload is intentionally thin. When the API is configured, pull
 	// the full item so MediaSources/Tags/Genres participate in classification;
 	// on failure the webhook payload remains a safe degraded fallback.
 	if snapshot.configured {
 		client := snapshot.client(a.Fetcher)
 		if full, fetchErr := client.ItemByID(ctx, item.ID); fetchErr == nil && full != nil {
-			if full.LibraryID == "" {
-				full.LibraryID = item.LibraryID
-			}
-			if full.ParentID == "" {
-				full.ParentID = item.ParentID
-			}
+			// The detail endpoint does not provide a trustworthy library id;
+			// LibraryID is populated only by the verified ancestor lookup below.
 			item = *full
 		} else if fetchErr != nil {
 			a.Logger.Warn("Emby webhook item enrichment failed",
 				"emby_id", item.ID, "error", proxy.RedactText(fetchErr.Error()))
 		}
 	}
-	// The enriched item can come from a different or unknown library than the
-	// thin payload. Re-check the scope before any side effect so a detail
-	// lookup can never smuggle an unmonitored item into the catalog.
-	libraryID, allowed := a.resolveEmbyArrivalLibrary(ctx, item, snapshot, declared)
+	// Scope is decided from server-side ancestors, never from the request body.
+	// A transient lookup failure aborts the callback instead of acknowledging
+	// and dropping a real library event.
+	libraryID, allowed, scopeErr := a.resolveEmbyArrivalLibrary(ctx, item, snapshot)
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
 	if !allowed {
 		return nil, fmt.Errorf("%w: library could not be verified against the monitored scope", ErrEmbyWebhookIgnored)
 	}
@@ -827,6 +930,16 @@ func (a *App) recordEmbyItem(ctx context.Context, item emby.Item, options embyRe
 		// webhook state is newer and must win.
 		result.Stale = true
 		return result, nil
+	}
+	// A row previously observed by another Emby connection (or by a legacy build
+	// that recorded no fingerprint) is not an earlier state of this observation.
+	// It must not contribute a movie link, media sources, tier or changelog
+	// comparison; the upsert replaces those actionable fields instead of
+	// merging the other server's data into this connection.
+	sameConnection := previous != nil && (options.ConnectionFingerprint == "" ||
+		previous.ConnectionFingerprint == options.ConnectionFingerprint)
+	if !sameConnection {
+		previous = nil
 	}
 	code := strings.TrimSpace(item.Code)
 	var movie *domain.Movie

@@ -23,7 +23,11 @@ import (
 
 const SourceID = "emby"
 
-const itemFields = "Path,ProviderIds,ProductionYear,PremiereDate,DateCreated,MediaSources,Tags,Genres,ParentId,LibraryId"
+// itemFields is the official ItemFields enum subset SECAR needs. LibraryId is
+// deliberately absent: it is not part of ItemFields or BaseItemDto, and strict
+// Emby servers reject an unknown field name. Library membership is proven with
+// the documented ancestors endpoint instead.
+const itemFields = "Path,ProviderIds,ProductionYear,PremiereDate,DateCreated,MediaSources,Tags,Genres,ParentId"
 
 type Fetcher interface {
 	Get(context.Context, fetch.Request) (*fetch.Response, error)
@@ -57,12 +61,15 @@ type MediaSource struct {
 }
 
 type Item struct {
-	ID             string            `json:"Id"`
-	Name           string            `json:"Name"`
-	Type           string            `json:"Type"`
-	Path           string            `json:"Path"`
-	ParentID       string            `json:"ParentId"`
-	LibraryID      string            `json:"LibraryId,omitempty"`
+	ID       string `json:"Id"`
+	Name     string `json:"Name"`
+	Type     string `json:"Type"`
+	Path     string `json:"Path"`
+	ParentID string `json:"ParentId"`
+	// LibraryID is never decoded from an API or webhook payload. It is filled
+	// only from a configured scan scope or a verified ancestors lookup, so a
+	// self-reported request field can never admit an item into the catalog.
+	LibraryID      string            `json:"-"`
 	ProviderIDs    map[string]string `json:"ProviderIds"`
 	ProductionYear int               `json:"ProductionYear"`
 	PremiereDate   string            `json:"PremiereDate"`
@@ -271,19 +278,24 @@ func (e *IncompleteScanError) Error() string {
 }
 
 // ScanLibraryStream walks the library page by page and hands each item to emit
-// as soon as it is parsed. Memory stays bounded by the page size; the caller is
-// responsible for de-duplicating across libraries.
+// as soon as it is parsed. Memory stays bounded by the page size plus a set of
+// observed item ids (a few dozen bytes each), which is what proves the walk is
+// complete; the full media objects are never retained.
 //
 // Pagination advances by the number of rows the server actually returned, not
 // by the requested page size, so a short intermediate page cannot skip items.
 // A missing/changing total, an empty page before the reported total is covered,
-// or a total that moves backwards makes the scan fail: those conditions cannot
-// prove the library was fully observed and must never authorize removals.
+// a total that moves backwards, a row without an id, or a duplicate id makes
+// the scan fail: those conditions cannot prove the library was fully observed
+// and must never authorize removals. A duplicate in particular means the
+// server returned fewer unique items than TotalRecordCount, so counting rows
+// alone would falsely report completion.
 func (c *Client) ScanLibraryStream(ctx context.Context, libraryID string, maxItems int, report func(int, int), emit func(Item) error) error {
 	const pageSize = 500
 	processed := 0
 	start := 0
 	expectedTotal := -1
+	seen := make(map[string]struct{})
 	for {
 		page, err := c.ItemsPage(ctx, start, pageSize, libraryID)
 		if err != nil {
@@ -300,6 +312,16 @@ func (c *Client) ScanLibraryStream(ctx context.Context, libraryID string, maxIte
 				Total: expectedTotal, Reason: "TotalRecordCount changed during the scan"}
 		}
 		for index := range page.Items {
+			itemID := strings.TrimSpace(page.Items[index].ID)
+			if itemID == "" {
+				return &IncompleteScanError{LibraryID: libraryID, Start: start, Read: processed,
+					Total: expectedTotal, Reason: "item without an id"}
+			}
+			if _, duplicate := seen[itemID]; duplicate {
+				return &IncompleteScanError{LibraryID: libraryID, Start: start, Read: processed,
+					Total: expectedTotal, Reason: "duplicate item id " + itemID}
+			}
+			seen[itemID] = struct{}{}
 			if emit != nil {
 				if err := emit(page.Items[index]); err != nil {
 					return err
@@ -402,37 +424,31 @@ func (c *Client) ItemByID(ctx context.Context, itemID string) (*Item, error) {
 
 // AncestorIDs returns the ids of a single item's ancestors, including the
 // library root. It is the bounded HTTP proof used to verify an inbound
-// webhook's library scope: the item payload does not always carry a library id.
-// At most one user-scoped and one admin request are made.
+// webhook's library scope: the item payload does not always carry a library id,
+// and a callback's own claims are never trusted. Emby documents this as
+// GET /Items/{Id}/Ancestors with an optional UserId query; the user-scoped path
+// form is not part of the API, so it is never tried.
 func (c *Client) AncestorIDs(ctx context.Context, itemID string) ([]string, error) {
 	itemID = strings.TrimSpace(itemID)
 	if itemID == "" {
 		return nil, errors.New("Emby item id is required")
 	}
-	var targets []string
+	if !c.Configured() {
+		return nil, errors.New("Emby URL and API key must be configured")
+	}
+	query := url.Values{}
 	if c.userID != "" {
-		targets = append(targets, c.baseURL+"/Users/"+url.PathEscape(c.userID)+
-			"/Items/"+url.PathEscape(itemID)+"/Ancestors")
+		query.Set("UserId", c.userID)
 	}
-	targets = append(targets, c.baseURL+"/Items/"+url.PathEscape(itemID)+"/Ancestors")
-	var lastErr error
-	for _, target := range targets {
-		body, err := c.getJSON(ctx, target, "emby_ancestors")
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		ids, parseErr := decodeEmbyIDs(body)
-		if parseErr != nil {
-			lastErr = parseErr
-			continue
-		}
-		return ids, nil
+	target := c.baseURL + "/Items/" + url.PathEscape(itemID) + "/Ancestors"
+	if encoded := query.Encode(); encoded != "" {
+		target += "?" + encoded
 	}
-	if lastErr == nil {
-		lastErr = errors.New("Emby ancestor lookup failed")
+	body, err := c.getJSON(ctx, target, "emby_ancestors")
+	if err != nil {
+		return nil, err
 	}
-	return nil, lastErr
+	return decodeEmbyIDs(body)
 }
 
 func decodeEmbyIDs(body []byte) ([]string, error) {

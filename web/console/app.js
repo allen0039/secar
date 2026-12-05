@@ -3484,6 +3484,23 @@ function subscriptionForumValue() {
   return String(q("#subscription-forum-select")?.value || "").trim();
 }
 
+// The stored board id seeds the first render only. If the operator changes the
+// select while the catalogue is still loading (or while any other input
+// refreshes the form), the explicit selection must survive the rebuild instead
+// of being reset to the subscription's original query.
+function subscriptionForumSelection() {
+  const editingSync = state.editingSubscription?.kind === "sehuatang_sync";
+  if (!editingSync) {
+    return { selected: subscriptionForumValue(), allowEmpty: false };
+  }
+  const current = subscriptionForumValue();
+  const stored = String(state.editingSubscription?.query || "").trim();
+  const baseline = state.subscriptionBaseline;
+  const touched = Boolean(baseline) && Object.prototype.hasOwnProperty.call(baseline, "query") &&
+    baseline.query !== current;
+  return { selected: touched ? current : stored, allowEmpty: true };
+}
+
 // subscriptionBytesInput mirrors the read-only display value, so an untouched
 // threshold keeps its original byte count even when it is not a round 0.1 GiB.
 function subscriptionBytesInput(value) {
@@ -3567,11 +3584,8 @@ function syncSubscriptionFormVisibility() {
   const forumSelectWrap = q("#subscription-forum-select-wrap");
   if (forumSelectWrap) forumSelectWrap.hidden = kind !== "sehuatang_sync";
   if (kind === "sehuatang_sync") {
-    const editingSync = state.editingSubscription?.kind === "sehuatang_sync";
-    renderSubscriptionForumOptions(
-      editingSync ? (state.editingSubscription.query || "") : subscriptionForumValue(),
-      editingSync,
-    );
+    const selection = subscriptionForumSelection();
+    renderSubscriptionForumOptions(selection.selected, selection.allowEmpty);
   }
   if (targetLabel) {
     targetLabel.textContent = { movie: "番号", actor: "演员名", maker: "片商名", series: "系列名" }[kind] || "目标值";
@@ -3706,6 +3720,9 @@ function fillSubscriptionForm(item) {
   state.editingSubscriptionId = item?.id || "";
   state.editingSubscription = item || null;
   state.subscriptionAutoName = "";
+  // A previous subscription's baseline must not make the new form's board
+  // look user-modified before the real baseline is captured below.
+  state.subscriptionBaseline = null;
   q("#subscription-name").value = item?.name || "";
   q("#subscription-kind").value = item?.kind || "movie";
   q("#subscription-target-value").value = item?.target_value || "";
@@ -3784,14 +3801,11 @@ function editSubscription(item) {
   fillSubscriptionForm(item);
   openDrawer("subscription");
   loadSehuatangForums().then(() => {
-    // The catalogue may have arrived after the form was seeded; rebuild the
-    // options around the stored board id so an unknown or empty legacy value
-    // survives untouched.
-    const editingSync = state.editingSubscription?.kind === "sehuatang_sync";
-    renderSubscriptionForumOptions(
-      editingSync ? (state.editingSubscription.query || "") : subscriptionForumValue(),
-      editingSync,
-    );
+    // The catalogue may have arrived after the form was seeded. Keep an
+    // explicit board change made in the meantime; otherwise rebuild around the
+    // stored id so an unknown or empty legacy value survives untouched.
+    const selection = subscriptionForumSelection();
+    renderSubscriptionForumOptions(selection.selected, selection.allowEmpty);
     syncSubscriptionNameHints();
   }).catch(() => {});
 }

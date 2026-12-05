@@ -1,7 +1,6 @@
 package api
 
 import (
-	"crypto/subtle"
 	"errors"
 	"io"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"mgb-light/internal/app"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/emby"
-	"mgb-light/internal/integrations"
 	"mgb-light/internal/proxy"
 	"mgb-light/internal/quality"
 	"mgb-light/internal/tasks"
@@ -170,28 +168,22 @@ func (s *Server) syncEmby(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) embyWebhook(w http.ResponseWriter, r *http.Request) {
-	if !s.App.EmbyWebhookEnabled() {
+	// Capture the connection, scope and token from one settings read. The same
+	// snapshot authenticates the request and drives every side effect, so a
+	// concurrent save cannot splice a new URL/scope into this callback.
+	auth := s.App.EmbyWebhookAuthSnapshot()
+	if !auth.Ready() {
 		writeError(w, http.StatusServiceUnavailable, "webhook_disabled", "Emby integration is not configured or is disabled")
-		return
-	}
-	effective := s.App.EffectiveEmbySettings()
-	expected := strings.TrimSpace(effective.WebhookToken)
-	if expected == "" {
-		writeError(w, http.StatusServiceUnavailable, "webhook_disabled", "Emby webhook token is not configured")
 		return
 	}
 	provided := strings.TrimSpace(r.Header.Get("X-Webhook-Token"))
 	if provided == "" {
 		provided = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
-	if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+	if !auth.TokenMatches(provided) {
 		writeError(w, http.StatusUnauthorized, "webhook_unauthorized", "invalid Emby webhook token")
 		return
 	}
-	// Capture the fingerprint of the configuration this request authenticated
-	// against. If the operator rotates the token while the business effects
-	// run, that proof must not be recorded for the new token.
-	verifiedFingerprint := integrations.EmbyWebhookFingerprint(effective.BaseURL, expected)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		writeRequestError(w, err, "invalid_webhook", "invalid Emby webhook body")
@@ -202,7 +194,7 @@ func (s *Server) embyWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_webhook", err.Error())
 		return
 	}
-	item, err := s.App.IngestEmbyWebhookAuthenticated(r.Context(), event, verifiedFingerprint)
+	item, err := s.App.IngestEmbyWebhookAuthenticated(r.Context(), event, auth)
 	if errors.Is(err, app.ErrEmbyWebhookIgnored) {
 		// Test events and non-movie items are expected webhook traffic, not
 		// failures; acknowledge them so Emby does not retry forever.

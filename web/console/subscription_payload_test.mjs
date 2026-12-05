@@ -8,22 +8,27 @@ import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, "app.js"), "utf8");
-const start = source.indexOf("function subscriptionFormPayload()");
-if (start < 0) throw new Error("subscriptionFormPayload not found");
-let depth = 0;
-let end = -1;
-for (let index = source.indexOf("{", start); index < source.length; index++) {
-  if (source[index] === "{") depth++;
-  if (source[index] === "}") {
-    depth--;
-    if (depth === 0) {
-      end = index + 1;
-      break;
+
+function extractFunction(name) {
+  const start = source.indexOf(`function ${name}(`);
+  if (start < 0) throw new Error(`${name} not found`);
+  let depth = 0;
+  let end = -1;
+  for (let index = source.indexOf("{", start); index < source.length; index++) {
+    if (source[index] === "{") depth++;
+    if (source[index] === "}") {
+      depth--;
+      if (depth === 0) {
+        end = index + 1;
+        break;
+      }
     }
   }
+  if (end < 0) throw new Error(`${name} braces did not close`);
+  return source.slice(start, end);
 }
-if (end < 0) throw new Error("subscriptionFormPayload braces did not close");
-const functionSource = source.slice(start, end);
+
+const functionSource = extractFunction("subscriptionFormPayload");
 
 function bytesFromInput(value) {
   const number = Number(value);
@@ -31,8 +36,8 @@ function bytesFromInput(value) {
   return Math.round(number * 1024 * 1024 * 1024);
 }
 
-function run(existing, snapshot, inputs = {}) {
-  const baseline = existing ? { ...snapshot } : null;
+function run(existing, snapshot, inputs = {}, baselineOverride = null) {
+  const baseline = existing ? { ...(baselineOverride || snapshot) } : null;
   if (existing) baseline.name = existing.name;
   const context = {
     state: { editingSubscription: existing },
@@ -201,4 +206,40 @@ assert(JSON.stringify(movieRenamed.conditions?.codes) === JSON.stringify(["ABC-1
   `movie codes were rewritten: ${JSON.stringify(movieRenamed.conditions?.codes)}`);
 assert(!("min_size_bytes" in movieRenamed) || movieRenamed.min_size_bytes === 0,
   "movie minimum threshold changed");
+
+// A board chosen by the operator while the catalogue is still loading must
+// survive the async rebuild. The stored query is only the initial default.
+const forumSelectionSource = extractFunction("subscriptionForumSelection");
+function runForumSelection(query, current, baselineQuery) {
+  const context = {
+    state: {
+      editingSubscription: { kind: "sehuatang_sync", query },
+      subscriptionBaseline: baselineQuery === null ? null : { query: baselineQuery },
+    },
+    q: (selector) => selector === "#subscription-forum-select" ? { value: current } : { value: "" },
+    subscriptionForumValue: () => current,
+  };
+  vm.createContext(context);
+  return vm.runInContext(`(${forumSelectionSource})()`, context);
+}
+const touchedSelection = runForumSelection("103", "119", "103");
+assert(touchedSelection.selected === "119" && touchedSelection.allowEmpty === true,
+  `explicit board selection was reset: ${JSON.stringify(touchedSelection)}`);
+const untouchedSelection = runForumSelection("103", "103", "103");
+assert(untouchedSelection.selected === "103", "untouched board selection changed");
+const seededSelection = runForumSelection("103", "", null);
+assert(seededSelection.selected === "103", "stored board did not seed the first render");
+
+const boardExisting = { ...existingSync, name: "板块订阅", query: "103", source_id: "sehuatang" };
+const boardSnapshot = { ...syncSnapshot, name: "板块订阅", query: "119" };
+const boardBaseline = { ...syncSnapshot, name: "板块订阅", query: "103" };
+const boardPayload = run(boardExisting, boardSnapshot, {
+  "#subscription-forum-select": { value: "119" },
+  "#subscription-prefix": { value: "ABC" },
+  "#subscription-min-size": { value: "0.1" },
+  "#subscription-max-size": { value: "0.9" },
+}, boardBaseline);
+assert(boardPayload.query === "119",
+  `explicit board choice was overwritten in the payload: ${JSON.stringify(boardPayload.query)}`);
+
 console.log("subscription payload serialization ok");

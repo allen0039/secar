@@ -16,6 +16,7 @@ import (
 	"mgb-light/internal/domain"
 	"mgb-light/internal/emby"
 	"mgb-light/internal/integrations"
+	"mgb-light/internal/store"
 	"mgb-light/internal/store/storetest"
 )
 
@@ -422,5 +423,40 @@ func TestEmbyWebhookVerificationCountsSameContentAndRemoval(t *testing.T) {
 	}
 	if status := env.app.EmbyStatus(); status != "awaiting_callback" {
 		t.Fatalf("status after token rotation = %q, want awaiting_callback", status)
+	}
+}
+
+// A callback authenticated against one connection must not apply effects after
+// the operator has switched the live configuration; the event belongs to the
+// configuration that is already gone.
+func TestEmbyWebhookRejectsConfigChangeAfterAuthentication(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	if _, err := env.app.Integrations.Update(ctx, integrations.Update{
+		EmbyWebhookToken: "{{SECRET_wqkz6hfr}}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	auth := env.app.EmbyWebhookAuthSnapshot()
+	if !auth.Ready() {
+		t.Fatal("test environment webhook auth is not ready")
+	}
+	if _, err := env.app.Integrations.Update(ctx, integrations.Update{
+		EmbyURL: "http://emby-replacement.invalid",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := env.app.IngestEmbyWebhookAuthenticated(ctx, &emby.WebhookEvent{
+		Event: "library.new",
+		Item: emby.Item{
+			ID: "emby-after-auth-change", Name: "CHG-001", Type: "Movie",
+			Code: "CHG-001", Path: "/media/CHG-001.mkv",
+		},
+	}, auth)
+	if !errors.Is(err, ErrEmbyWebhookIgnored) {
+		t.Fatalf("config-changed callback error = %v, want ignored", err)
+	}
+	if _, err := env.app.Store.EmbyItemByEmbyID(ctx, "emby-after-auth-change"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("callback applied effects to a replaced connection: %#v err=%v", nil, err)
 	}
 }

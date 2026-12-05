@@ -88,6 +88,21 @@ func TestScanLibraryStreamRequiresCompletePagination(t *testing.T) {
 			},
 			wantErr: "more rows",
 		},
+		{
+			name: "duplicate id across pages",
+			pages: []string{
+				`{"Items":[` + movie("1") + `],"TotalRecordCount":2}`,
+				`{"Items":[` + movie("1") + `],"TotalRecordCount":2}`,
+			},
+			wantErr: "duplicate item id",
+		},
+		{
+			name: "item without an id",
+			pages: []string{
+				`{"Items":[{"Name":"no-id","Type":"Movie"}],"TotalRecordCount":1}`,
+			},
+			wantErr: "without an id",
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -129,6 +144,31 @@ func TestItemsPageScopesToParentLibrary(t *testing.T) {
 		if !strings.Contains(fetcher.url, want) {
 			t.Fatalf("request URL %q is missing %q", fetcher.url, want)
 		}
+	}
+	if strings.Contains(fetcher.url, "LibraryId") {
+		t.Fatalf("request URL %q contains LibraryId, which is not an official ItemFields value", fetcher.url)
+	}
+}
+
+func TestAncestorIDsUsesOfficialItemsRoute(t *testing.T) {
+	fetcher := &fakeFetcher{body: []byte(`[{"Id":"folder-a"},{"Id":"lib-a"}]`)}
+	client := New(fetcher, "http://emby.local", "key", "user-1")
+	ids, err := client.AncestorIDs(context.Background(), "emby-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 || ids[1] != "lib-a" {
+		t.Fatalf("ancestors = %#v", ids)
+	}
+	if fetcher.url != "http://emby.local/Items/emby-1/Ancestors?UserId=user-1" {
+		t.Fatalf("ancestor URL = %q", fetcher.url)
+	}
+
+	// Without a configured user the documented route still needs no UserId
+	// query and must not fall back to a user-scoped path.
+	admin := New(&fakeFetcher{body: []byte(`[]`)}, "http://emby.local", "key", "")
+	if _, err := admin.AncestorIDs(context.Background(), "emby-2"); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -1077,20 +1077,13 @@ func (a *App) DismissUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 }
 
 func (a *App) activeEmbyItemsForUpgrade(ctx context.Context, cleanup domain.UpgradeCleanup) ([]domain.EmbyItem, error) {
+	// Cleanup decisions may only use evidence the current connection observed
+	// inside the monitored scope. A pending-cleanup snapshot from an older
+	// server or from a disabled integration must never authorize a delete.
 	if cleanup.MovieID != "" {
-		return a.Store.EmbyItemsForMovie(ctx, cleanup.MovieID)
+		return a.ActiveEmbyItemsForMovie(ctx, cleanup.MovieID)
 	}
-	all, err := a.Store.ListEmbyItems(ctx, 1000)
-	if err != nil {
-		return nil, err
-	}
-	out := []domain.EmbyItem{}
-	for _, item := range all {
-		if strings.EqualFold(strings.TrimSpace(item.Code), strings.TrimSpace(cleanup.Code)) {
-			out = append(out, item)
-		}
-	}
-	return out, nil
+	return a.ActiveEmbyItemsByCode(ctx, cleanup.Code)
 }
 
 // upgradeNewVersionState is the pre-delete hard guard. It re-derives which

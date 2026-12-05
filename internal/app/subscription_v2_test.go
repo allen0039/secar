@@ -27,6 +27,26 @@ func configureSubscriptionQB(t *testing.T, application *App, fake *testqb.Server
 	}
 }
 
+// configureSubscriptionEmby enables a synthetic Emby connection and returns the
+// fingerprint that operational reads require. Without it, active rows are
+// history only and must not suppress a subscription.
+func configureSubscriptionEmby(t *testing.T, application *App) string {
+	t.Helper()
+	enabled := true
+	if _, err := application.Integrations.Update(context.Background(), integrations.Update{
+		EmbyEnabled: &enabled,
+		EmbyURL:     "http://emby.subscription.test",
+		EmbyAPIKey:  "test-key",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := application.EmbyConnectionFingerprint()
+	if fingerprint == "" {
+		t.Fatal("synthetic Emby connection has no fingerprint")
+	}
+	return fingerprint
+}
+
 func subscriptionItemByMovie(t *testing.T, application *App, subscriptionID, movieID string) *subscription.Item {
 	t.Helper()
 	item, err := application.Store.SubscriptionItemByKey(context.Background(), subscriptionID, "movie:"+movieID)
@@ -152,8 +172,9 @@ func TestSubscriptionSkipsWhenEmbyAlreadyHasMovie(t *testing.T) {
 	ctx := context.Background()
 
 	movie := seedSubscriptionMovie(t, application, "SSIS-002")
+	fingerprint := configureSubscriptionEmby(t, application)
 	embyItem := &domain.EmbyItem{EmbyID: "emby-ssis-002", Name: "SSIS-002", Code: "SSIS-002",
-		MovieID: movie.ID, VersionTier: 3, Status: "active"}
+		MovieID: movie.ID, VersionTier: 3, Status: "active", ConnectionFingerprint: fingerprint}
 	if err := application.Store.UpsertEmbyItem(ctx, embyItem); err != nil {
 		t.Fatal(err)
 	}
@@ -187,8 +208,9 @@ func TestUserDeletedEmbyItemBlocksLaterReDelivery(t *testing.T) {
 	ctx := context.Background()
 
 	movie := seedSubscriptionMovie(t, application, "SSIS-003")
+	fingerprint := configureSubscriptionEmby(t, application)
 	embyItem := &domain.EmbyItem{EmbyID: "emby-ssis-003", Name: "SSIS-003", Code: "SSIS-003",
-		MovieID: movie.ID, VersionTier: 2, Status: "active"}
+		MovieID: movie.ID, VersionTier: 2, Status: "active", ConnectionFingerprint: fingerprint}
 	if err := application.Store.UpsertEmbyItem(ctx, embyItem); err != nil {
 		t.Fatal(err)
 	}

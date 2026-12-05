@@ -423,3 +423,137 @@ func TestEmbyStalePageNeverResurrectsWebhookRemoval(t *testing.T) {
 		t.Fatalf("a stale scan page resurrected a webhook removal: %#v", stored)
 	}
 }
+
+func TestEmbyConfigChangeDuringScanIsNeverABaseline(t *testing.T) {
+	fixture := newEmbyScanFixture()
+	fixture.libraries["lib-a"] = []emby.Item{
+		{ID: "emby-change-1", Name: "CHG-001", Type: "Movie", Path: "/media/CHG-001.mkv"},
+	}
+	application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
+	ctx := context.Background()
+	if result, err := application.SyncEmby(ctx); err != nil || result.Run.Status != "completed" {
+		t.Fatalf("baseline sync = %#v err=%v", result, err)
+	}
+	fixture.mu.Lock()
+	fixture.fired = map[string]bool{}
+	fixture.onFirst = func(libraryID string) {
+		disabled := false
+		if _, err := application.Integrations.Update(ctx, integrations.Update{
+			EmbyEnabled: &disabled,
+		}); err != nil {
+			t.Errorf("disable Emby during scan: %v", err)
+		}
+	}
+	fixture.mu.Unlock()
+	result, err := application.SyncEmby(ctx)
+	if err == nil {
+		t.Fatal("a scan whose configuration changed was reported as a clean success")
+	}
+	if result == nil || result.Run.Status != "partial" {
+		t.Fatalf("changed-config run = %#v", result)
+	}
+	latest, err := application.Store.LatestEmbySync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.ID != result.Run.ID || latest.Status == "completed" || latest.Error == "" {
+		t.Fatalf("changed-config run was persisted as a baseline: %#v", latest)
+	}
+}
+
+// A same-ID item seen by a new server must not inherit the previous server's
+// movie link, tier or media sources, and operational reads must only use the
+// current connection inside the monitored scope.
+func TestEmbySameItemIDAcrossConnectionsDoesNotInheritEvidence(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	ctx := context.Background()
+	movie := &domain.Movie{NormalizedCode: "OLD-001", Title: "old link"}
+	if err := application.Store.UpsertMovie(ctx, movie); err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	if _, err := application.Integrations.Update(ctx, integrations.Update{
+		EmbyEnabled:    &enabled,
+		EmbyURL:        "http://emby-a.invalid",
+		EmbyAPIKey:     "{{SECRET_oldserver1}}",
+		EmbyLibraryIDs: []string{"lib-a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fingerprintA := application.EmbyConnectionFingerprint()
+	if fingerprintA == "" {
+		t.Fatal("connection A has no fingerprint")
+	}
+	old := &domain.EmbyItem{
+		EmbyID: "shared-item-1", Name: "OLD-001", Code: "OLD-001", MovieID: movie.ID,
+		LibraryID: "lib-a", VersionTier: 4, Status: "active",
+		MediaSources:          []domain.EmbyMediaSource{{Path: "/media/OLD-001-4k.mkv", Size: 9}},
+		ConnectionFingerprint: fingerprintA,
+	}
+	if err := application.Store.UpsertEmbyItem(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	items, err := application.ActiveEmbyItemsForMovie(ctx, movie.ID)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("connection A operational items = %#v err=%v", items, err)
+	}
+
+	if _, err := application.Integrations.Update(ctx, integrations.Update{
+		EmbyURL:    "http://emby-b.invalid",
+		EmbyAPIKey: "{{SECRET_newserver2}}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fingerprintB := application.EmbyConnectionFingerprint()
+	if fingerprintB == "" || fingerprintB == fingerprintA {
+		t.Fatalf("connection B fingerprint = %q (A = %q)", fingerprintB, fingerprintA)
+	}
+	// B happens to reuse the same Emby item id, but its payload has no code and
+	// no rich media. It must replace A's actionable fields, not merge them.
+	if err := application.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
+		EmbyID: "shared-item-1", Name: "unknown", Status: "active",
+		ConnectionFingerprint: fingerprintB,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := application.Store.EmbyItemByEmbyID(ctx, "shared-item-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ConnectionFingerprint != fingerprintB {
+		t.Fatalf("stored fingerprint = %q, want B", stored.ConnectionFingerprint)
+	}
+	if stored.MovieID != "" || stored.LibraryID != "" || stored.VersionTier != 0 ||
+		len(stored.MediaSources) != 0 || stored.Code != "" {
+		t.Fatalf("connection B inherited connection A evidence: %#v", stored)
+	}
+	items, err = application.ActiveEmbyItemsForMovie(ctx, movie.ID)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("connection B operational items = %#v err=%v", items, err)
+	}
+	if inLibrary, err := application.EmbyMovieInLibrary(ctx, movie.ID); err != nil || inLibrary {
+		t.Fatalf("connection A history reported in-library for B: %v err=%v", inLibrary, err)
+	}
+
+	// Even a current-connection row is invisible outside the monitored scope.
+	if err := application.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
+		EmbyID: "b-outside-scope", Name: "OUT-001", Code: "OUT-001", MovieID: movie.ID,
+		LibraryID: "lib-b", Status: "active", ConnectionFingerprint: fingerprintB,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if inLibrary, err := application.EmbyMovieInLibrary(ctx, movie.ID); err != nil || inLibrary {
+		t.Fatalf("out-of-scope item reported in-library: %v err=%v", inLibrary, err)
+	}
+
+	// Disabling Emby removes all operational evidence, even for current rows.
+	disabled := false
+	if _, err := application.Integrations.Update(ctx, integrations.Update{
+		EmbyEnabled: &disabled,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := application.ActiveEmbyItemsForMovie(ctx, movie.ID); err != nil || len(items) != 0 {
+		t.Fatalf("disabled Emby operational items = %#v err=%v", items, err)
+	}
+}

@@ -301,10 +301,8 @@ func (s *Server) movieResources(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	inLibrary := false
-	if s.App.EffectiveEmbySettings().Enabled {
-		if value, err := s.App.Store.EmbyInLibrary(r.Context(), movie.ID); err == nil {
-			inLibrary = value
-		}
+	if value, err := s.App.EmbyMovieInLibrary(r.Context(), movie.ID); err == nil {
+		inLibrary = value
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"movie":           movie,

@@ -84,6 +84,94 @@ func (s *Store) SaveSubscription(ctx context.Context, item *subscription.Subscri
 	return mapError(err)
 }
 
+// UpdateSubscriptionForm writes only the operator-editable columns of an
+// existing subscription. Scheduler-owned fields (state, cursor, last_run_at,
+// next_run_at, created_at) are left untouched in the database, so a form save
+// and a concurrent scheduler run can be applied in either order without
+// overwriting each other. Callers that create a subscription use
+// SaveSubscription instead.
+func (s *Store) UpdateSubscriptionForm(ctx context.Context, item *subscription.Subscription) error {
+	if item == nil {
+		return errors.New("subscription is required")
+	}
+	item.Normalize()
+	if err := item.Validate(); err != nil {
+		return err
+	}
+	conditions, _ := json.Marshal(item.Conditions)
+	includeKeywords, _ := json.Marshal(nonNilStrings(item.IncludeKeywords))
+	excludeKeywords, _ := json.Marshal(nonNilStrings(item.ExcludeKeywords))
+	forums, _ := json.Marshal(nonNilStrings(item.Forums))
+	sources, _ := json.Marshal(nonNilStrings(item.Sources))
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE subscriptions SET name=$2, enabled=$3, kind=$4, source_id=$5, query=$6,
+			conditions_json=$7::jsonb, interval_minutes=$8, initial_mode=$9, max_pages=$10,
+			auto_push=$11, notify_telegram=$12, target_type=$13, target_value=$14,
+			delivery_target=$15, save_path=$16, skip_emby_existing=$17,
+			include_keywords_json=$18::jsonb, exclude_keywords_json=$19::jsonb,
+			forums_json=$20::jsonb, sources_json=$21::jsonb, min_size_bytes=$22,
+			max_size_bytes=$23, required_tier=$24, upgrade_enabled=$25,
+			upgrade_cutoff_tier=$26, upgrade_cleanup_mode=$27, delay_hours=$28,
+			updated_at=$29
+		WHERE id=$1
+	`, item.ID, item.Name, item.Enabled, item.Kind, item.SourceID, item.Query,
+		string(conditions), item.IntervalMinutes, item.InitialMode, item.MaxPages,
+		item.AutoPush, item.Notify, item.TargetType, item.TargetValue,
+		item.DeliveryTarget, item.SavePath, item.SkipEmbyExisting,
+		string(includeKeywords), string(excludeKeywords), string(forums), string(sources),
+		item.MinSizeBytes, item.MaxSizeBytes, item.RequiredTier, item.UpgradeEnabled,
+		item.UpgradeCutoffTier, item.UpgradeCleanupMode, item.DelayHours, now())
+	if err != nil {
+		return mapError(err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return mapError(err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	item.UpdatedAt = now()
+	return nil
+}
+
+// UpdateSubscriptionSchedule writes only the scheduler-owned columns. It never
+// touches the form fields, so editing a subscription while a run completes
+// cannot be undone by the run's stale in-memory copy.
+func (s *Store) UpdateSubscriptionSchedule(ctx context.Context, id, state string, cursor map[string]any, lastRunAt, nextRunAt time.Time) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("subscription id is required")
+	}
+	encoded, _ := json.Marshal(nonNilMetadata(cursor))
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE subscriptions SET state=$2, cursor_json=$3::jsonb, last_run_at=$4,
+			next_run_at=$5, updated_at=$6 WHERE id=$1
+	`, id, state, string(encoded), lastRunAt.UTC(), nextRunAt.UTC(), now())
+	if err != nil {
+		return mapError(err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return mapError(err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateSubscriptionNextRun re-arms only the scheduler cursor after a failed
+// run, leaving any concurrent form edit intact.
+func (s *Store) UpdateSubscriptionNextRun(ctx context.Context, id string, nextRunAt time.Time) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("subscription id is required")
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE subscriptions SET next_run_at=$2, updated_at=$3 WHERE id=$1`,
+		id, nextRunAt.UTC(), now())
+	return mapError(err)
+}
+
 func (s *Store) ListSubscriptions(ctx context.Context) ([]subscription.Subscription, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+subscriptionColumns+` FROM subscriptions ORDER BY name, id`)
 	if err != nil {

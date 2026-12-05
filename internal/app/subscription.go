@@ -66,7 +66,7 @@ func (a *App) runSubscription(ctx context.Context, id string, progress func(int,
 		if resourceErr != nil {
 			return finish(resourceErr)
 		}
-		activeEmby, _ := a.Store.EmbyItemsForMovie(ctx, movie.ID)
+		activeEmby, _ := a.ActiveEmbyItemsForMovie(ctx, movie.ID)
 		evaluation, evalErr := a.evaluateSubscriptionMovie(ctx, *item, movie, resources, activeEmby, baseline, item.Notify)
 		if evalErr != nil {
 			return finish(evalErr)
@@ -86,10 +86,17 @@ func (a *App) runSubscription(ctx context.Context, id string, progress func(int,
 	item.LastRunAt = &completed
 	item.NextRunAt = completed.Add(time.Duration(item.IntervalMinutes) * time.Minute)
 	item.State = subscription.StateWatch
+	if item.Cursor == nil {
+		item.Cursor = map[string]any{}
+	}
 	item.Cursor["last_scanned"] = run.Scanned
 	item.Cursor["last_matched"] = run.Matched
 	item.Cursor["last_finished_at"] = completed.Format(time.RFC3339)
-	if err := a.Store.SaveSubscription(ctx, item); err != nil {
+	// Persist only scheduler-owned columns: the operator may have edited the
+	// form while this run was executing, and this stale snapshot must not
+	// overwrite that save.
+	if err := a.Store.UpdateSubscriptionSchedule(ctx, item.ID, item.State, item.Cursor,
+		completed, item.NextRunAt); err != nil {
 		return finish(err)
 	}
 	progress(98, fmt.Sprintf("匹配 %d 部影片，新增 %d 项，推送 %d 项", run.Matched, run.NewItems, run.Pushed))
@@ -147,7 +154,9 @@ func (a *App) RunDueSubscriptions(ctx context.Context) ([]subscription.Run, erro
 			a.Logger.Warn("subscription run failed", "subscription_id", item.ID,
 				"error", proxy.RedactText(runErr.Error()))
 			item.NextRunAt = time.Now().UTC().Add(15 * time.Minute)
-			_ = a.Store.SaveSubscription(context.WithoutCancel(ctx), &item)
+			// Only re-arm the schedule. Saving the whole old snapshot here would
+			// overwrite a form edit made while the run was in flight.
+			_ = a.Store.UpdateSubscriptionNextRun(context.WithoutCancel(ctx), item.ID, item.NextRunAt)
 		}
 	}
 	return out, nil

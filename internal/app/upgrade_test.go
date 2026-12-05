@@ -347,7 +347,8 @@ func seedUpgradeEmbyItem(t *testing.T, application *App, movie *domain.Movie, em
 	item := &domain.EmbyItem{
 		EmbyID: embyID, Name: movie.NormalizedCode, Code: movie.NormalizedCode,
 		MovieID: movie.ID, VersionTier: tier, Status: "active",
-		MediaSources: sources,
+		MediaSources:          sources,
+		ConnectionFingerprint: application.EmbyConnectionFingerprint(),
 	}
 	if len(paths) > 0 {
 		item.Path = paths[0]

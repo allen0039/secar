@@ -275,7 +275,7 @@ func (a *App) OnResourcesIngested(ctx context.Context, movieIDs []string, resour
 			continue
 		}
 		resourceMap[movie.ID] = resources
-		if embyItems, embyErr := a.Store.EmbyItemsForMovie(ctx, movie.ID); embyErr == nil {
+		if embyItems, embyErr := a.ActiveEmbyItemsForMovie(ctx, movie.ID); embyErr == nil {
 			embyMap[movie.ID] = embyItems
 		}
 	}
@@ -640,7 +640,7 @@ func (a *App) ProcessDueDelayedSubscriptionItems(ctx context.Context) error {
 		if resourceErr != nil {
 			continue
 		}
-		activeEmby, _ := a.Store.EmbyItemsForMovie(ctx, movie.ID)
+		activeEmby, _ := a.ActiveEmbyItemsForMovie(ctx, movie.ID)
 		if _, evalErr := a.evaluateSubscriptionMovie(ctx, *sub, *movie, resources, activeEmby, false, sub.Notify); evalErr != nil {
 			a.Logger.Warn("due delayed item evaluation failed", "subscription_id", sub.ID,
 				"movie_id", movie.ID, "error", proxy.RedactText(evalErr.Error()))
@@ -710,7 +710,7 @@ func (a *App) handleEmbyRemovalForSubscriptions(ctx context.Context, item *domai
 		return
 	}
 	if item.MovieID != "" {
-		active, err := a.Store.EmbyItemsForMovie(ctx, item.MovieID)
+		active, err := a.ActiveEmbyItemsForMovie(ctx, item.MovieID)
 		if err != nil {
 			a.Logger.Warn("Emby removal subscription check failed", "error", proxy.RedactText(err.Error()))
 			return
@@ -719,11 +719,9 @@ func (a *App) handleEmbyRemovalForSubscriptions(ctx context.Context, item *domai
 			return
 		}
 	} else if strings.TrimSpace(item.Code) != "" {
-		if active, err := a.Store.ListEmbyItems(ctx, 1000); err == nil {
-			for _, candidate := range active {
-				if strings.EqualFold(strings.TrimSpace(candidate.Code), strings.TrimSpace(item.Code)) {
-					return
-				}
+		if active, err := a.ActiveEmbyItemsByCode(ctx, item.Code); err == nil {
+			if len(active) > 0 {
+				return
 			}
 		}
 	}
@@ -786,7 +784,7 @@ func (a *App) ActOnSubscriptionItem(ctx context.Context, subscriptionID, itemKey
 		if err != nil {
 			return nil, err
 		}
-		activeEmby, _ := a.Store.EmbyItemsForMovie(ctx, movie.ID)
+		activeEmby, _ := a.ActiveEmbyItemsForMovie(ctx, movie.ID)
 		if _, err := a.evaluateSubscriptionMovie(ctx, *sub, *movie, resources, activeEmby, false, sub.Notify); err != nil {
 			return nil, err
 		}
@@ -816,7 +814,7 @@ func (a *App) ActOnSubscriptionItem(ctx context.Context, subscriptionID, itemKey
 		// A console-confirmed upgrade must go through the snapshotted upgrade
 		// path, never a plain delivery that would lose the old-version record.
 		if upgradePending, _ := item.Metadata["upgrade_pending"].(bool); upgradePending && sub.UpgradeEnabled {
-			activeEmby, _ := a.Store.EmbyItemsForMovie(ctx, movie.ID)
+			activeEmby, _ := a.ActiveEmbyItemsForMovie(ctx, movie.ID)
 			profile := quality.ClassifyResource(*movie, *resource)
 			if item.Metadata == nil {
 				item.Metadata = map[string]any{}

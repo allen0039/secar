@@ -69,27 +69,76 @@ func (s *Store) upsertEmbyItem(ctx context.Context, item *domain.EmbyItem, scanS
 			$13::jsonb, $14::jsonb, $15, $16::jsonb, $17, $18, $19, 'active', NULL, '',
 			$20, $21, $22, $23)
 		ON CONFLICT(emby_id) DO UPDATE SET name=excluded.name, path=excluded.path,
-			code=COALESCE(NULLIF(excluded.code,''), emby_items.code),
-			movie_id=COALESCE(NULLIF(excluded.movie_id,''), emby_items.movie_id),
-			library_id=COALESCE(NULLIF(excluded.library_id,''), emby_items.library_id),
+			-- A row recorded by a different connection must not merge the other
+			-- server's actionable data (movie link, library, version, media
+			-- sources) into this observation. Overwrite those fields with this
+			-- connection's values instead. Rows written by older builds have an
+			-- empty connection_fingerprint; they are treated the same way on the
+			-- first observation by the current connection, then re-linked from
+			-- this payload.
+			code=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.code
+				ELSE COALESCE(NULLIF(excluded.code,''), emby_items.code) END,
+			movie_id=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.movie_id
+				ELSE COALESCE(NULLIF(excluded.movie_id,''), emby_items.movie_id) END,
+			library_id=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.library_id
+				ELSE COALESCE(NULLIF(excluded.library_id,''), emby_items.library_id) END,
 			provider_ids_json=excluded.provider_ids_json,
-			production_year=COALESCE(excluded.production_year, emby_items.production_year),
-			premiere_date=COALESCE(NULLIF(excluded.premiere_date,''), emby_items.premiere_date),
-			date_created=COALESCE(NULLIF(excluded.date_created,''), emby_items.date_created),
-			media_sources_json=CASE WHEN excluded.media_sources_json = '[]'::jsonb
+			production_year=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.production_year
+				ELSE COALESCE(excluded.production_year, emby_items.production_year) END,
+			premiere_date=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.premiere_date
+				ELSE COALESCE(NULLIF(excluded.premiere_date,''), emby_items.premiere_date) END,
+			date_created=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.date_created
+				ELSE COALESCE(NULLIF(excluded.date_created,''), emby_items.date_created) END,
+			media_sources_json=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.media_sources_json
+				WHEN excluded.media_sources_json = '[]'::jsonb
 				THEN emby_items.media_sources_json ELSE excluded.media_sources_json END,
-			tags_json=CASE WHEN excluded.tags_json = '[]'::jsonb
+			tags_json=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.tags_json
+				WHEN excluded.tags_json = '[]'::jsonb
 				THEN emby_items.tags_json ELSE excluded.tags_json END,
-			genres_json=CASE WHEN excluded.genres_json = '[]'::jsonb
+			genres_json=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.genres_json
+				WHEN excluded.genres_json = '[]'::jsonb
 				THEN emby_items.genres_json ELSE excluded.genres_json END,
-			version_tier=CASE WHEN excluded.version_tier > 0
+			version_tier=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.version_tier
+				WHEN excluded.version_tier > 0
 				THEN excluded.version_tier ELSE emby_items.version_tier END,
-			version_profile_json=CASE WHEN excluded.version_profile_json = '{}'::jsonb
+			version_profile_json=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.version_profile_json
+				WHEN excluded.version_profile_json = '{}'::jsonb
 				THEN emby_items.version_profile_json ELSE excluded.version_profile_json END,
-			is_strm=excluded.is_strm OR emby_items.is_strm,
-			file_size=CASE WHEN excluded.file_size > 0
+			is_strm=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.is_strm
+				ELSE excluded.is_strm OR emby_items.is_strm END,
+			file_size=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.file_size
+				WHEN excluded.file_size > 0
 				THEN excluded.file_size ELSE emby_items.file_size END,
-			content_fingerprint=COALESCE(NULLIF(excluded.content_fingerprint,''), emby_items.content_fingerprint),
+			content_fingerprint=CASE WHEN excluded.connection_fingerprint <> ''
+					AND excluded.connection_fingerprint IS DISTINCT FROM emby_items.connection_fingerprint
+				THEN excluded.content_fingerprint
+				ELSE COALESCE(NULLIF(excluded.content_fingerprint,''), emby_items.content_fingerprint) END,
 			connection_fingerprint=COALESCE(NULLIF(excluded.connection_fingerprint,''), emby_items.connection_fingerprint),
 			status='active', removed_at=NULL, removal_cause='',
 			last_sync_run_id=COALESCE(NULLIF(excluded.last_sync_run_id,''), emby_items.last_sync_run_id),
@@ -131,10 +180,96 @@ func (s *Store) EmbyInLibrary(ctx context.Context, movieID string) (bool, error)
 	return inLibrary, nil
 }
 
+// EmbyItemsForMovie returns every active snapshot for a movie regardless of
+// which Emby connection observed it. This is the historical/console view only;
+// operational decisions must use EmbyItemsForMovieInScope so a previous
+// server's library cannot suppress a download or authorize a cleanup.
 func (s *Store) EmbyItemsForMovie(ctx context.Context, movieID string) ([]domain.EmbyItem, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+embyItemColumns+` FROM emby_items
 		WHERE movie_id = $1 AND status = 'active' ORDER BY name, emby_id`, movieID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.EmbyItem{}
+	for rows.Next() {
+		item, err := scanEmbyItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
+}
+
+// EmbyItemsForMovieInScope returns active items linked to the movie that were
+// observed by the given connection and live inside the monitored library scope.
+// An empty fingerprint returns no rows: rows from a legacy build without a
+// fingerprint are not attributable to the current connection until a scan or
+// webhook re-observes them. An empty library list means the whole server is in
+// scope.
+func (s *Store) EmbyItemsForMovieInScope(ctx context.Context, movieID, connectionFingerprint string, libraryIDs []string) ([]domain.EmbyItem, error) {
+	connectionFingerprint = strings.TrimSpace(connectionFingerprint)
+	if connectionFingerprint == "" {
+		return nil, nil
+	}
+	scope, scopeArgs := embyScopePredicate(libraryIDs, 3)
+	args := append([]any{movieID, connectionFingerprint}, scopeArgs...)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+embyItemColumns+` FROM emby_items
+		WHERE movie_id = $1 AND status = 'active' AND connection_fingerprint = $2 AND `+scope+`
+		ORDER BY name, emby_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.EmbyItem{}
+	for rows.Next() {
+		item, err := scanEmbyItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
+}
+
+// EmbyInLibraryInScope is the connection-aware membership check.
+func (s *Store) EmbyInLibraryInScope(ctx context.Context, movieID, connectionFingerprint string, libraryIDs []string) (bool, error) {
+	connectionFingerprint = strings.TrimSpace(connectionFingerprint)
+	if connectionFingerprint == "" {
+		return false, nil
+	}
+	scope, scopeArgs := embyScopePredicate(libraryIDs, 3)
+	args := append([]any{movieID, connectionFingerprint}, scopeArgs...)
+	var inLibrary bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM emby_items WHERE movie_id = $1 AND status = 'active'
+			AND connection_fingerprint = $2 AND `+scope+`)`, args...).Scan(&inLibrary)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return inLibrary, nil
+}
+
+// ListEmbyItemsInScope lists active items for the given connection and library
+// scope. Like the movie reads, an empty fingerprint yields nothing.
+func (s *Store) ListEmbyItemsInScope(ctx context.Context, connectionFingerprint string, libraryIDs []string, limit int) ([]domain.EmbyItem, error) {
+	connectionFingerprint = strings.TrimSpace(connectionFingerprint)
+	if connectionFingerprint == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	scope, scopeArgs := embyScopePredicate(libraryIDs, 2)
+	args := append([]any{connectionFingerprint}, scopeArgs...)
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+embyItemColumns+` FROM emby_items
+		WHERE status = 'active' AND connection_fingerprint = $1 AND `+scope+`
+		ORDER BY updated_at DESC, emby_id LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return nil, err
 	}

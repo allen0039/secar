@@ -120,11 +120,17 @@ func TestMovieResourcesEmbyInLibrary(t *testing.T) {
 	})
 
 	t.Run("enabled reports linked movie", func(t *testing.T) {
-		env := newEnvironment(t, func(cfg *config.Config) { cfg.Emby.Enabled = true })
+		env := newEnvironment(t, func(cfg *config.Config) {
+			cfg.Emby.Enabled = true
+			cfg.Emby.BaseURL = "http://emby.invalid"
+			cfg.Emby.APIKey = "{{SECRET_xnjr5t4m}}"
+		})
+		fingerprint := env.app.EmbyConnectionFingerprint()
 		linked := newMovie(t, env, "EMBY-ON-1")
 		unlinked := newMovie(t, env, "EMBY-ON-2")
 		if err := env.app.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
 			EmbyID: "emby-on", Name: "linked", MovieID: linked.ID,
+			ConnectionFingerprint: fingerprint,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -137,6 +143,25 @@ func TestMovieResourcesEmbyInLibrary(t *testing.T) {
 			t.Fatalf("unlinked movie status=%d body=%#v", status, body)
 		}
 	})
+
+	t.Run("other connection does not report in-library", func(t *testing.T) {
+		env := newEnvironment(t, func(cfg *config.Config) {
+			cfg.Emby.Enabled = true
+			cfg.Emby.BaseURL = "http://emby-current.invalid"
+			cfg.Emby.APIKey = "{{SECRET_xnjr5t4m}}"
+		})
+		movie := newMovie(t, env, "EMBY-OLD-1")
+		if err := env.app.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
+			EmbyID: "emby-old-server", Name: "old", MovieID: movie.ID,
+			ConnectionFingerprint: "fingerprint-from-a-previous-server",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		status, body, _ := env.request(t, http.MethodGet, "/api/movies/"+movie.ID+"/resources", nil, "")
+		if status != http.StatusOK || body["emby_in_library"] != false {
+			t.Fatalf("stale-connection movie status=%d body=%#v", status, body)
+		}
+	})
 }
 
 func TestEmbyWebhookVerifiesLibraryScopeOverHTTP(t *testing.T) {
@@ -146,7 +171,17 @@ func TestEmbyWebhookVerifiesLibraryScopeOverHTTP(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/Ancestors"):
 			ancestors.Add(1)
+			if !strings.HasPrefix(r.URL.Path, "/Items/") {
+				t.Errorf("ancestor lookup used a non-official route: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/Items/"), "/Ancestors")
+			if id == "" || strings.Contains(id, "/") {
+				t.Errorf("ancestor lookup path is malformed: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			if strings.Contains(id, "conflict") {
 				_, _ = w.Write([]byte(`[{"Id":"folder-b"},{"Id":"lib-b"}]`))
 				return
@@ -242,6 +277,11 @@ func TestEmbyWebhookRotationMidRequestDoesNotVerifyNewToken(t *testing.T) {
 	embyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/Ancestors") {
+			if !strings.HasPrefix(r.URL.Path, "/Items/") {
+				t.Errorf("ancestor lookup used a non-official route: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			_, _ = w.Write([]byte(`[{"Id":"lib-a"}]`))
 			return
 		}
@@ -284,5 +324,57 @@ func TestEmbyWebhookRotationMidRequestDoesNotVerifyNewToken(t *testing.T) {
 	}
 	if status := env.app.EmbyStatus(); status != "awaiting_callback" {
 		t.Fatalf("old-token callback verified the rotated token: status=%q", status)
+	}
+}
+
+// A temporary failure while proving an arrival's library must not be turned
+// into a successful "ignored" response: dropping the event would lose the real
+// arrival with no retry from Emby.
+func TestEmbyWebhookAncestorFailureIsObservable(t *testing.T) {
+	embyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/Ancestors") {
+			http.Error(w, "synthetic rate limit", http.StatusServiceUnavailable)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/Items/") {
+			id := strings.TrimPrefix(r.URL.Path, "/Items/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": id, "Name": "RETRY-001", "Type": "Movie", "Path": "/media/" + id + ".mkv",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(embyServer.Close)
+	env := newEnvironment(t, func(cfg *config.Config) {
+		cfg.Emby.Enabled = true
+		cfg.Emby.BaseURL = embyServer.URL
+		cfg.Emby.APIKey = "{{SECRET_xnjr5t4m}}"
+		cfg.Emby.WebhookToken = "webhook-token-for-test"
+	})
+	ctx := context.Background()
+	if _, err := env.app.Integrations.Update(ctx, integrations.Update{
+		EmbyLibraryIDs: []string{"lib-a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPost,
+		env.http.URL+"/emby/webhook?token=webhook-token-for-test",
+		bytes.NewBufferString(`{"Event":"library.new","Item":{"Id":"emby-retry","Name":"RETRY-001","Type":"Movie","Path":"/media/emby-retry.mkv"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := env.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("transient ancestor failure status = %d, want 500", response.StatusCode)
+	}
+	if _, err := env.app.Store.EmbyItemByEmbyID(ctx, "emby-retry"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("unverified arrival was stored: err=%v", err)
 	}
 }
