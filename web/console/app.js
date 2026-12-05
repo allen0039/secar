@@ -3909,6 +3909,20 @@ function renderSubscriptionItems(items) {
   }
   for (const item of items) {
     const title = item.movie?.title || item.code || item.item_key;
+    const waitingReason = item.metadata?.waiting_reason === "emby_baseline_pending"
+      ? "等待 Emby 首次完整同步（自动推送已暂缓）"
+      : item.metadata?.waiting_reason === "emby_baseline_check_failed"
+        ? "暂时无法确认 Emby 入库状态（自动推送已暂缓）"
+        : "";
+    const meta = [
+      el("div", { className: "meta-item" }, el("span", { text: "当前版本" }), el("b", { text: item.current_tier_label || "未识别" })),
+      el("div", { className: "meta-item" }, el("span", { text: "目标版本" }), el("b", { text: item.desired_tier_label || "未识别" })),
+      el("div", { className: "meta-item" }, el("span", { text: "资源" }), el("b", { text: item.resource?.name || item.resource_id || "—" })),
+      el("div", { className: "meta-item" }, el("span", { text: "更新时间" }), el("b", { text: formatTime(item.updated_at) })),
+    ];
+    if (waitingReason) {
+      meta.push(el("div", { className: "meta-item" }, el("span", { text: "暂缓原因" }), el("b", { text: waitingReason })));
+    }
     const buttons = el("div", { className: "rule-card-actions" });
     if (item.state === "pending_review" || item.state === "waiting_resource") {
       const push = el("button", { className: "button primary small-button", type: "button", text: "立即推送" });
@@ -3933,10 +3947,7 @@ function renderSubscriptionItems(items) {
         el("span", { className: "status-badge", text: subscriptionStateLabels[item.state] || item.state }),
         el("h3", { text: `${item.code || item.item_key} · ${title}` })),
       el("div", { className: "meta-grid compact" },
-        el("div", { className: "meta-item" }, el("span", { text: "当前版本" }), el("b", { text: item.current_tier_label || "未识别" })),
-        el("div", { className: "meta-item" }, el("span", { text: "目标版本" }), el("b", { text: item.desired_tier_label || "未识别" })),
-        el("div", { className: "meta-item" }, el("span", { text: "资源" }), el("b", { text: item.resource?.name || item.resource_id || "—" })),
-        el("div", { className: "meta-item" }, el("span", { text: "更新时间" }), el("b", { text: formatTime(item.updated_at) })),
+        ...meta,
       ),
       buttons,
     ));

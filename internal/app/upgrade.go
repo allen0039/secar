@@ -74,24 +74,34 @@ func (a *App) startMovieUpgrade(ctx context.Context, sub subscription.Subscripti
 	if existing == nil {
 		return nil, errors.New("upgrade requires an existing subscription item")
 	}
+	// Bind the old-version snapshot to the exact Emby connection and library
+	// scope that observed it. Verification and every deletion layer later
+	// require the live configuration to still match these values; a snapshot
+	// without them could otherwise act on a same-id item in another server.
+	scope := a.embyScopeSnapshot()
+	if !scope.configured || scope.fingerprint == "" {
+		return nil, errors.New("升级清理需要已启用且可识别的 Emby 连接")
+	}
 	oldTier := existing.CurrentTier
 	if oldTier <= 0 {
 		oldTier = maxEmbyTier(activeEmby)
 	}
 	cleanup := &domain.UpgradeCleanup{
-		SubscriptionID:      sub.ID,
-		SubscriptionItemKey: existing.ItemKey,
-		MovieID:             movie.ID,
-		Code:                movie.NormalizedCode,
-		OldTier:             oldTier,
-		NewTier:             int(profile.Tier),
-		OldResourceID:       existing.ResourceID,
-		NewResourceID:       resource.ID,
-		OldDeliveryJobID:    existing.DeliveryJobID,
-		OldEmbyIDs:          embyItemIDs(activeEmby),
-		OldEmbyPaths:        embyItemPaths(activeEmby),
-		Mode:                strings.ToLower(strings.TrimSpace(sub.UpgradeCleanupMode)),
-		Status:              domain.UpgradeWaitingEmby,
+		SubscriptionID:        sub.ID,
+		SubscriptionItemKey:   existing.ItemKey,
+		MovieID:               movie.ID,
+		Code:                  movie.NormalizedCode,
+		OldTier:               oldTier,
+		NewTier:               int(profile.Tier),
+		OldResourceID:         existing.ResourceID,
+		NewResourceID:         resource.ID,
+		OldDeliveryJobID:      existing.DeliveryJobID,
+		OldEmbyIDs:            embyItemIDs(activeEmby),
+		OldEmbyPaths:          embyItemPaths(activeEmby),
+		ConnectionFingerprint: scope.fingerprint,
+		LibraryIDs:            append([]string(nil), scope.libraryIDs...),
+		Mode:                  strings.ToLower(strings.TrimSpace(sub.UpgradeCleanupMode)),
+		Status:                domain.UpgradeWaitingEmby,
 	}
 	if cleanup.Mode == "" {
 		cleanup.Mode = "default"
@@ -225,7 +235,12 @@ func (a *App) verifyUpgradeCleanup(ctx context.Context, cleanup domain.UpgradeCl
 // the per-cleanup lock. It returns true when the caller should run auto cleanup
 // after releasing the lock (ExecuteUpgradeCleanup takes the same lock).
 func (a *App) verifyUpgradeCleanupLocked(ctx context.Context, cleanup *domain.UpgradeCleanup) bool {
-	active, err := a.activeEmbyItemsForUpgrade(ctx, *cleanup)
+	scope, scopeErr := a.upgradeCleanupScope(*cleanup)
+	if scopeErr != nil {
+		a.markUpgradeCleanupNeedsReverify(ctx, cleanup, scopeErr)
+		return false
+	}
+	active, err := a.activeEmbyItemsForUpgrade(ctx, *cleanup, scope)
 	if err != nil {
 		a.Logger.Warn("upgrade verification could not read Emby items",
 			"upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
@@ -278,6 +293,13 @@ func (a *App) verifyUpgradeCleanupLocked(ctx context.Context, cleanup *domain.Up
 	if len(newIDs) == 0 && len(newPaths) == 0 {
 		// The delivered version has not reached Emby yet; keep waiting rather
 		// than accepting an unrelated version as the new one.
+		return false
+	}
+	if !a.embyScopeStillCurrent(scope) {
+		// The connection or scope changed while this verification read the
+		// database. Do not persist evidence from a snapshot that is no longer
+		// current; park the row for manual re-verification instead.
+		a.markUpgradeCleanupNeedsReverify(ctx, cleanup, errUpgradeCleanupChanged)
 		return false
 	}
 
@@ -373,7 +395,17 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 		return nil, fmt.Errorf("升级清理 %s 当前状态 %s 不可执行", cleanupID, cleanup.Status)
 	}
 
-	state, safetyErr := a.upgradeNewVersionState(ctx, *cleanup)
+	// Every verification request, live lookup and write below uses this one
+	// snapshot. A cleanup whose snapshot was not bound (legacy row) or whose
+	// connection/scope no longer matches is never executed; it becomes a visible
+	// pending-confirm row for manual re-verification instead.
+	scope, scopeErr := a.upgradeCleanupScope(*cleanup)
+	if scopeErr != nil {
+		a.markUpgradeCleanupNeedsReverify(ctx, cleanup, scopeErr)
+		return cleanup, fmt.Errorf("refusing cleanup: %w", scopeErr)
+	}
+
+	state, safetyErr := a.upgradeNewVersionState(ctx, *cleanup, scope)
 	if safetyErr != nil {
 		return nil, safetyErr
 	}
@@ -382,7 +414,7 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	}
 	// Refuse before changing any persisted state when the database still claims
 	// an active new version but live Emby no longer has it.
-	if _, liveErr := a.liveUpgradeNewVersionPaths(ctx, *cleanup, state); liveErr != nil {
+	if _, liveErr := a.liveUpgradeNewVersionPaths(ctx, *cleanup, state, scope); liveErr != nil {
 		return nil, fmt.Errorf("refusing cleanup: %w", liveErr)
 	}
 	// Emby can merge the new media source into an old item after verification.
@@ -416,7 +448,7 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	// destructive step. A 404, an unverifiable item, or any lookup error stops
 	// the run with a retryable status instead of trusting the database snapshot.
 	ensureLive := func(layer string) ([]string, bool) {
-		livePaths, liveErr := a.liveUpgradeNewVersionPaths(ctx, *cleanup, state)
+		livePaths, liveErr := a.liveUpgradeNewVersionPaths(ctx, *cleanup, state, scope)
 		if liveErr == nil {
 			return livePaths, true
 		}
@@ -424,6 +456,22 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 		a.haltUpgradeCleanup(ctx, cleanup, report, fmt.Sprintf(
 			"%s 层删除前无法在 Emby 实时确认新版仍存在：%v", layer, proxy.RedactText(liveErr.Error())))
 		return nil, false
+	}
+	// scopeStillCurrent re-reads the live connection immediately before each
+	// destructive call. A save that lands between layers must stop the run; the
+	// already-captured scope is never used to write against a replacement
+	// configuration.
+	scopeStillCurrent := func(layer string) bool {
+		live := a.embyScopeSnapshot()
+		if live.configured == scope.configured &&
+			live.fingerprint == scope.fingerprint &&
+			sameStringSet(live.libraryIDs, scope.libraryIDs) {
+			return true
+		}
+		report["halted_layer"] = layer
+		a.haltUpgradeCleanup(ctx, cleanup, report,
+			fmt.Sprintf("%s 层删除前检测到 Emby 连接或媒体库范围已变更，已中止", layer))
+		return false
 	}
 
 	// Layer 1: the isolated CloudDrive2 folder of the old version.
@@ -463,6 +511,9 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 			// interrupted after the marker was written.
 			setUpgradeLayerResult(report, "cd2", "skipped_merged_version")
 			break
+		}
+		if !scopeStillCurrent("CloudDrive2") {
+			return cleanup, nil
 		}
 		service, serviceErr := a.CD2Service(ctx)
 		if serviceErr != nil {
@@ -519,13 +570,7 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 		if _, liveOK := ensureLive("Emby"); !liveOK {
 			return cleanup, nil
 		}
-		client, clientErr := a.EmbyClient()
-		if clientErr != nil {
-			failed = true
-			setUpgradeLayerResult(report, "emby", "failed")
-			report["emby_error"] = proxy.RedactText(clientErr.Error())
-			break
-		}
+		client := scope.client(a.Fetcher)
 		setUpgradeLayerResult(report, "emby", "deleting")
 		report["emby_deleting_ids"] = deletable
 		if err := persistProgress(); err != nil {
@@ -586,6 +631,9 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 			if _, liveOK := ensureLive("Emby"); !liveOK {
 				return cleanup, nil
 			}
+			if !scopeStillCurrent("Emby") {
+				return cleanup, nil
+			}
 			a.RegisterEmbyDeleteExpectation(oldID)
 			if err := client.DeleteItem(ctx, oldID); err != nil {
 				layerFailed = true
@@ -593,7 +641,8 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 				break
 			}
 			deleted = append(deleted, oldID)
-			removed, err := a.Store.MarkEmbyItemRemoved(ctx, oldID, "upgrade_cleanup", time.Now().UTC())
+			removed, err := a.Store.MarkEmbyItemRemovedForConnection(ctx, oldID,
+				scope.fingerprint, "upgrade_cleanup", time.Now().UTC())
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
@@ -708,6 +757,9 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 			report["qb_error"] = unverifiable
 		} else {
 			if _, liveOK := ensureLive("qB"); !liveOK {
+				return cleanup, nil
+			}
+			if !scopeStillCurrent("qB") {
 				return cleanup, nil
 			}
 			service, serviceErr := a.QBittorrentService()
@@ -976,11 +1028,14 @@ func (a *App) reconcileUpgradeEmbyDeletionMarker(ctx context.Context, cleanup do
 	if len(cleanup.OldEmbyIDs) == 0 {
 		return true, nil
 	}
-	client, err := a.EmbyClient()
-	if err != nil {
-		return false, err
+	scope, scopeErr := a.upgradeCleanupScope(cleanup)
+	if scopeErr != nil {
+		// A 404 from a different connection proves nothing about the items this
+		// cleanup deleted; leave the layer unconfirmed for manual review.
+		return false, scopeErr
 	}
-	state, stateErr := a.upgradeNewVersionState(ctx, cleanup)
+	client := scope.client(a.Fetcher)
+	state, stateErr := a.upgradeNewVersionState(ctx, cleanup, scope)
 	if stateErr != nil {
 		return false, stateErr
 	}
@@ -1076,14 +1131,84 @@ func (a *App) DismissUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	return cleanup, nil
 }
 
-func (a *App) activeEmbyItemsForUpgrade(ctx context.Context, cleanup domain.UpgradeCleanup) ([]domain.EmbyItem, error) {
-	// Cleanup decisions may only use evidence the current connection observed
-	// inside the monitored scope. A pending-cleanup snapshot from an older
-	// server or from a disabled integration must never authorize a delete.
-	if cleanup.MovieID != "" {
-		return a.ActiveEmbyItemsForMovie(ctx, cleanup.MovieID)
+var (
+	errUpgradeCleanupUnattributed = errors.New("该历史升级清理记录未绑定 Emby 连接")
+	errUpgradeCleanupUnavailable  = errors.New("当前 Emby 连接不可用")
+	errUpgradeCleanupChanged      = errors.New("当前 Emby 连接已变更")
+	errUpgradeCleanupScopeChanged = errors.New("当前 Emby 媒体库范围已变更")
+)
+
+// upgradeCleanupScope returns the live scope only when it is exactly the
+// connection and library scope bound to the cleanup. An empty fingerprint is a
+// legacy row and can never prove which server its old-version snapshot came
+// from; a mismatch means the old ids/paths may describe another server.
+func (a *App) upgradeCleanupScope(cleanup domain.UpgradeCleanup) (embyScopeSnapshot, error) {
+	if strings.TrimSpace(cleanup.ConnectionFingerprint) == "" {
+		return embyScopeSnapshot{}, errUpgradeCleanupUnattributed
 	}
-	return a.ActiveEmbyItemsByCode(ctx, cleanup.Code)
+	live := a.embyScopeSnapshot()
+	if !live.configured || live.fingerprint == "" {
+		return embyScopeSnapshot{}, errUpgradeCleanupUnavailable
+	}
+	if live.fingerprint != cleanup.ConnectionFingerprint {
+		return embyScopeSnapshot{}, errUpgradeCleanupChanged
+	}
+	if !sameStringSet(live.libraryIDs, cleanup.LibraryIDs) {
+		return embyScopeSnapshot{}, errUpgradeCleanupScopeChanged
+	}
+	return live, nil
+}
+
+// markUpgradeCleanupNeedsReverify parks an unverifiable cleanup in a visible
+// pending-confirm state with the reason. It never deletes anything, so a human
+// can re-check the connection/scope and dismiss or execute it later.
+func (a *App) markUpgradeCleanupNeedsReverify(ctx context.Context, cleanup *domain.UpgradeCleanup, cause error) {
+	finalCtx := context.WithoutCancel(ctx)
+	if cleanup.CleanupReport == nil {
+		cleanup.CleanupReport = map[string]any{}
+	}
+	status := "needs_reverify"
+	if errors.Is(cause, errUpgradeCleanupUnattributed) {
+		status = "unattributed_legacy"
+	}
+	cleanup.CleanupReport["connection_verification"] = status
+	cleanup.CleanupReport["connection_error"] = proxy.RedactText(cause.Error())
+	cleanup.CleanupReport["result"] = "needs_reverify"
+	cleanup.Status = domain.UpgradePendingConfirm
+	cleanup.Error = "未执行清理：" + proxy.RedactText(cause.Error()) + "；请重新核验当前 Emby 连接与媒体库范围后再确认"
+	if err := a.Store.UpdateUpgradeCleanup(finalCtx, cleanup); err != nil {
+		a.Logger.Warn("upgrade reverify marker failed", "upgrade_id", cleanup.ID,
+			"error", proxy.RedactText(err.Error()))
+	}
+}
+
+func (a *App) activeEmbyItemsForUpgrade(ctx context.Context, cleanup domain.UpgradeCleanup, scope embyScopeSnapshot) ([]domain.EmbyItem, error) {
+	// Only evidence observed by the bound connection inside the bound scope may
+	// authorize a cleanup. The scope the caller captured is used for every read
+	// in this decision, never a fresh settings read.
+	if strings.TrimSpace(cleanup.ConnectionFingerprint) == "" ||
+		scope.fingerprint != cleanup.ConnectionFingerprint {
+		return nil, errUpgradeCleanupUnattributed
+	}
+	if cleanup.MovieID != "" {
+		return a.Store.EmbyItemsForMovieInScope(ctx, cleanup.MovieID,
+			cleanup.ConnectionFingerprint, cleanup.LibraryIDs)
+	}
+	code := strings.TrimSpace(cleanup.Code)
+	if code == "" {
+		return nil, nil
+	}
+	items, err := a.Store.ListEmbyItemsInScope(ctx, cleanup.ConnectionFingerprint, cleanup.LibraryIDs, 1000)
+	if err != nil {
+		return nil, err
+	}
+	out := []domain.EmbyItem{}
+	for _, item := range items {
+		if strings.EqualFold(strings.TrimSpace(item.Code), code) {
+			out = append(out, item)
+		}
+	}
+	return out, nil
 }
 
 // upgradeNewVersionState is the pre-delete hard guard. It re-derives which
@@ -1099,8 +1224,8 @@ type upgradeNewVersionState struct {
 	Target       upgradeVersionTarget
 }
 
-func (a *App) upgradeNewVersionState(ctx context.Context, cleanup domain.UpgradeCleanup) (upgradeNewVersionState, error) {
-	active, err := a.activeEmbyItemsForUpgrade(ctx, cleanup)
+func (a *App) upgradeNewVersionState(ctx context.Context, cleanup domain.UpgradeCleanup, scope embyScopeSnapshot) (upgradeNewVersionState, error) {
+	active, err := a.activeEmbyItemsForUpgrade(ctx, cleanup, scope)
 	if err != nil {
 		return upgradeNewVersionState{}, err
 	}
@@ -1155,7 +1280,7 @@ var errUpgradeNewVersionNotLive = errors.New("new version is not present in live
 // merged the new media source into one of them. A 404, a moved item, or any
 // lookup error means the new version cannot be proven live; the PostgreSQL
 // snapshot is never accepted as a substitute.
-func (a *App) liveUpgradeNewVersionPaths(ctx context.Context, cleanup domain.UpgradeCleanup, state upgradeNewVersionState) ([]string, error) {
+func (a *App) liveUpgradeNewVersionPaths(ctx context.Context, cleanup domain.UpgradeCleanup, state upgradeNewVersionState, scope embyScopeSnapshot) ([]string, error) {
 	if !state.Target.ok {
 		return nil, fmt.Errorf("cannot confirm the new version in live Emby: %w", errUpgradeNewVersionNotLive)
 	}
@@ -1163,10 +1288,10 @@ func (a *App) liveUpgradeNewVersionPaths(ctx context.Context, cleanup domain.Upg
 	if len(candidates) == 0 {
 		return nil, errUpgradeNewVersionNotLive
 	}
-	client, err := a.EmbyClient()
-	if err != nil {
-		return nil, fmt.Errorf("cannot confirm the new version in live Emby: %w", err)
+	if !scope.configured || scope.fingerprint == "" || scope.fingerprint != cleanup.ConnectionFingerprint {
+		return nil, fmt.Errorf("cannot confirm the new version in live Emby: %w", errUpgradeCleanupUnattributed)
 	}
+	client := scope.client(a.Fetcher)
 	oldPaths := upgradePathSet(cleanup.OldEmbyPaths)
 	livePaths := []string{}
 	for _, id := range candidates {

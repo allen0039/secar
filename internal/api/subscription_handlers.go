@@ -68,6 +68,11 @@ func (s *Server) saveSubscription(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, store.ErrNotFound) {
 			// Preserve the historical PUT-create behavior for an unknown id.
 			err = s.App.Store.SaveSubscription(r.Context(), &item)
+			if err == nil {
+				if saved, loadErr := s.App.Store.SubscriptionByID(r.Context(), item.ID); loadErr == nil {
+					item = *saved
+				}
+			}
 		}
 		if err != nil {
 			writeError(w, http.StatusUnprocessableEntity, "invalid_subscription", err.Error())

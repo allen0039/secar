@@ -29,6 +29,13 @@ func seedUpgradeCleanupAPI(t *testing.T, env *testEnvironment, code string, stat
 		NewPathToken: "apitok",
 		Mode:         "confirm", Status: status,
 	}
+	// Fixtures model a cleanup created by the current code: it binds the Emby
+	// connection and library scope that observed the old version. Tests that
+	// need a legacy row create it through the store directly.
+	if fingerprint := env.app.EmbyConnectionFingerprint(); fingerprint != "" {
+		cleanup.ConnectionFingerprint = fingerprint
+		cleanup.LibraryIDs = env.app.EmbyLibraryScope()
+	}
 	if mutate != nil {
 		mutate(cleanup)
 	}
@@ -193,9 +200,25 @@ func TestUpgradeAPIConfirmDismissRetry(t *testing.T) {
 		t.Fatalf("unsafe confirm status=%d", status)
 	}
 
-	// A row without a connection fingerprint cannot be attributed to the
-	// current Emby, so it must not authorize cleanup either.
-	unattributed := seedUpgradeCleanupAPI(t, env, "SSIS-117", domain.UpgradePendingConfirm, nil)
+	// A legacy row without a connection fingerprint cannot be attributed to the
+	// current Emby, so it must not authorize cleanup even when the current
+	// connection can see a qualified new version.
+	legacyMovie := &domain.Movie{NormalizedCode: "SSIS-117", Title: "SSIS-117 fixture"}
+	if err := env.app.Store.UpsertMovie(context.Background(), legacyMovie); err != nil {
+		t.Fatal(err)
+	}
+	unattributed := &domain.UpgradeCleanup{
+		MovieID: legacyMovie.ID, Code: "SSIS-117", OldTier: 1, NewTier: 2,
+		OldEmbyIDs:   []string{"emby-old-SSIS-117"},
+		NewEmbyIDs:   []string{"emby-new-SSIS-117"},
+		OldEmbyPaths: []string{"/mnt/SSIS-117/v1_base/a.strm"},
+		NewEmbyPaths: []string{"/mnt/SSIS-117/v2_zh_sub_apitok/a.strm"},
+		NewCD2Path:   "/AV/SSIS-117/v2_zh_sub_apitok",
+		NewPathToken: "apitok", Mode: "confirm", Status: domain.UpgradePendingConfirm,
+	}
+	if err := env.app.Store.CreateUpgradeCleanup(context.Background(), unattributed); err != nil {
+		t.Fatal(err)
+	}
 	if err := env.app.Store.UpsertEmbyItem(context.Background(), &domain.EmbyItem{
 		EmbyID: "emby-new-SSIS-117", Name: "SSIS-117", Code: "SSIS-117",
 		MovieID: unattributed.MovieID, VersionTier: 2, Status: "active",

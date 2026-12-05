@@ -264,6 +264,13 @@ func (a *App) EmbyConnectionFingerprint() string {
 	return a.embyScopeSnapshot().fingerprint
 }
 
+// EmbyLibraryScope returns a copy of the currently monitored library ids. It is
+// exported so API-level fixtures can bind cleanup snapshots the same way the
+// app does, without reading settings twice.
+func (a *App) EmbyLibraryScope() []string {
+	return append([]string(nil), a.embyScopeSnapshot().libraryIDs...)
+}
+
 // ActiveEmbyItemsForMovie returns the active Emby snapshots that belong to the
 // current connection and monitored scope. Operational decisions (subscriptions,
 // upgrade cleanup) must use this instead of the historical, unfiltered store
@@ -276,6 +283,34 @@ func (a *App) ActiveEmbyItemsForMovie(ctx context.Context, movieID string) ([]do
 		return nil, nil
 	}
 	return a.Store.EmbyItemsForMovieInScope(ctx, movieID, snapshot.fingerprint, snapshot.libraryIDs)
+}
+
+// EmbyScopeBaselineReady reports whether the enabled Emby connection has a
+// completed, scope-known scan for exactly its current library scope. Until one
+// exists, an empty scoped lookup only means "not observed yet": subscriptions
+// must not treat it as proof that the movie is absent. A disabled integration
+// is always ready because it imposes no Emby-based decision.
+func (a *App) EmbyScopeBaselineReady(ctx context.Context) (bool, string) {
+	if a == nil {
+		return true, ""
+	}
+	snapshot := a.embyScopeSnapshot()
+	if !snapshot.configured {
+		return true, ""
+	}
+	if snapshot.fingerprint == "" {
+		return false, "emby_baseline_pending"
+	}
+	ready, err := a.Store.HasCompletedEmbySyncBaseline(ctx, snapshot.fingerprint, snapshot.libraryIDs)
+	if err != nil {
+		// A failed check is not proof of absence; hold the automatic action.
+		a.Logger.Warn("Emby baseline check failed", "error", proxy.RedactText(err.Error()))
+		return false, "emby_baseline_check_failed"
+	}
+	if !ready {
+		return false, "emby_baseline_pending"
+	}
+	return true, ""
 }
 
 // EmbyMovieInLibrary reports whether the current connection has an active item
@@ -533,6 +568,16 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 				"reason", reason, "active_items", activeBefore,
 				"candidates", candidates, "run", run.ID)
 		} else {
+			// The count queries above can run long enough for a settings save to
+			// land. Confirm one last time immediately before the batch mutation so
+			// rows are never marked removed under a scope that no longer exists.
+			live := a.embyScopeSnapshot()
+			if !live.configured || live.fingerprint != snapshot.fingerprint ||
+				!sameStringSet(live.libraryIDs, snapshot.libraryIDs) {
+				run.Status = "partial"
+				finalErr = errors.New("Emby configuration changed during sync; removal detection skipped and the run is not a baseline")
+				break
+			}
 			removed, removeErr := a.Store.MarkEmbyItemsRemovedExceptForConnection(ctx, run.ID,
 				successfulLibraries, snapshot.fingerprint, run.StartedAt,
 				time.Now().UTC(), "user_deleted")
@@ -607,6 +652,16 @@ func embyRemovalDeferralReason(scanned, activeBefore, candidates int, previousSc
 		return "anomalous_decrease"
 	}
 	return ""
+}
+
+// embyScopeStillCurrent reports whether the live settings still describe the
+// captured connection and library scope. Callback handlers use it again after
+// any outbound lookup and immediately before persisting effects.
+func (a *App) embyScopeStillCurrent(snapshot embyScopeSnapshot) bool {
+	live := a.embyScopeSnapshot()
+	return live.configured == snapshot.configured &&
+		live.fingerprint == snapshot.fingerprint &&
+		sameStringSet(live.libraryIDs, snapshot.libraryIDs)
 }
 
 func sameStringSet(a, b []string) bool {
@@ -707,11 +762,10 @@ func (a *App) ingestEmbyWebhook(ctx context.Context, event *emby.WebhookEvent, a
 	// Re-confirm immediately before any effect that the live configuration is
 	// still the one this callback authenticated against. A changed connection
 	// or scope means the event belongs to a configuration that is already gone;
-	// acknowledging it is safer than applying it to the replacement.
-	live := a.embyScopeSnapshot()
-	if live.configured != auth.scope.configured ||
-		live.fingerprint != auth.scope.fingerprint ||
-		!sameStringSet(live.libraryIDs, auth.scope.libraryIDs) {
+	// acknowledging it is safer than applying it to the replacement. The check is
+	// repeated after outbound enrichment and after the item stripe below,
+	// because either can take long enough for an operator to save new settings.
+	if !a.embyScopeStillCurrent(auth.scope) {
 		return nil, fmt.Errorf("%w: Emby configuration changed during the callback", ErrEmbyWebhookIgnored)
 	}
 	snapshot := auth.scope
@@ -767,6 +821,12 @@ func (a *App) handleEmbyItemRemoved(ctx context.Context, event *emby.WebhookEven
 	}
 	if !snapshot.libraryAllowed(libraryID) {
 		return nil, fmt.Errorf("%w: library %q is not monitored or unknown", ErrEmbyWebhookIgnored, libraryID)
+	}
+	// The stripe wait above can outlast a settings save. Re-check at the point of
+	// preparation so a callback authenticated by the old connection never marks
+	// a row under the replacement configuration.
+	if !a.embyScopeStillCurrent(snapshot) {
+		return nil, fmt.Errorf("%w: Emby configuration changed during the callback", ErrEmbyWebhookIgnored)
 	}
 	cause := "user_deleted"
 	if a.ConsumeEmbyDeleteExpectation(item.ID) {
@@ -848,6 +908,11 @@ func (a *App) handleEmbyItemArrived(ctx context.Context, event *emby.WebhookEven
 	}
 	if !allowed {
 		return nil, fmt.Errorf("%w: library could not be verified against the monitored scope", ErrEmbyWebhookIgnored)
+	}
+	// The detail and ancestor requests above are outbound calls; a settings save
+	// can land while they run. Re-check before the write and its side effects.
+	if !a.embyScopeStillCurrent(snapshot) {
+		return nil, fmt.Errorf("%w: Emby configuration changed during the callback", ErrEmbyWebhookIgnored)
 	}
 	item.LibraryID = libraryID
 	linked, err := a.recordEmbyItem(ctx, item, embyRecordOptions{

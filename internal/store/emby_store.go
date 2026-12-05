@@ -381,6 +381,25 @@ func (s *Store) MarkEmbyItemRemoved(ctx context.Context, embyID, cause string, a
 	return scanEmbyItem(row)
 }
 
+// MarkEmbyItemRemovedForConnection marks an item removed only when it still
+// belongs to the connection that observed it. Callers that operate from a bound
+// snapshot (upgrade cleanup) must not be able to affect a same-id row that a
+// different server/account has since claimed.
+func (s *Store) MarkEmbyItemRemovedForConnection(ctx context.Context, embyID, connectionFingerprint, cause string, at time.Time) (*domain.EmbyItem, error) {
+	if strings.TrimSpace(connectionFingerprint) == "" {
+		return nil, ErrNotFound
+	}
+	if strings.TrimSpace(cause) == "" {
+		cause = "user_deleted"
+	}
+	row := s.db.QueryRowContext(ctx, `
+		UPDATE emby_items SET status='removed', removed_at=$2, removal_cause=$3, updated_at=$2
+		WHERE emby_id = $1 AND status = 'active' AND connection_fingerprint = $4
+		RETURNING `+embyItemColumns, embyID, at.UTC(), cause,
+		strings.TrimSpace(connectionFingerprint))
+	return scanEmbyItem(row)
+}
+
 // SetEmbyItemRemovalCause refines the cause recorded by the bulk removal path
 // when the caller later recognizes an expected upgrade cleanup.
 func (s *Store) SetEmbyItemRemovalCause(ctx context.Context, embyID, cause string) error {
@@ -537,6 +556,61 @@ func (s *Store) FinishEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 		finished, string(libraryIDs), run.ScopeKnown,
 		strings.TrimSpace(run.ConnectionFingerprint))
 	return mapError(err)
+}
+
+// HasCompletedEmbySyncBaseline reports whether a completed, scope-known scan of
+// exactly this connection and library scope exists. Until it does, an empty
+// scoped read means "not yet observed", not "confirmed absent", so callers must
+// not use it as evidence that a movie is missing from Emby.
+func (s *Store) HasCompletedEmbySyncBaseline(ctx context.Context, connectionFingerprint string, libraryIDs []string) (bool, error) {
+	connectionFingerprint = strings.TrimSpace(connectionFingerprint)
+	if connectionFingerprint == "" {
+		return false, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT library_ids_json::text FROM emby_sync_runs
+		WHERE status = 'completed' AND library_scope_known
+			AND connection_fingerprint = $1
+		ORDER BY started_at DESC LIMIT 200`, connectionFingerprint)
+	if err != nil {
+		return false, mapError(err)
+	}
+	defer rows.Close()
+	want := normalizedStringSet(libraryIDs)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return false, mapError(err)
+		}
+		var scanned []string
+		_ = json.Unmarshal([]byte(raw), &scanned)
+		if equalStringSets(normalizedStringSet(scanned), want) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func normalizedStringSet(values []string) map[string]bool {
+	out := make(map[string]bool, len(values))
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			out[trimmed] = true
+		}
+	}
+	return out
+}
+
+func equalStringSets(left, right map[string]bool) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for value := range left {
+		if !right[value] {
+			return false
+		}
+	}
+	return true
 }
 
 // PreviousCompletedEmbySyncRun returns the latest completed run other than

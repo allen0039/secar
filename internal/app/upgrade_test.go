@@ -20,6 +20,7 @@ import (
 	"mgb-light/internal/domain"
 	"mgb-light/internal/integrations"
 	"mgb-light/internal/quality"
+	"mgb-light/internal/store"
 	"mgb-light/internal/subscription"
 )
 
@@ -299,6 +300,17 @@ func newUpgradeTestEnv(t *testing.T) *upgradeTestEnv {
 		EmbyAPIKey:                "test-api-key",
 		EmbyAllowDelete:           &allowDelete,
 		UpgradeCleanupDefaultMode: &defaultMode,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Model an established connection: an upgrade decision is only allowed to
+	// rely on Emby after one trusted completed scan. Tests that need the
+	// pre-baseline behavior use newJavDBTestApp and configure Emby directly.
+	baselineAt := time.Now().UTC()
+	if err := application.Store.CreateEmbySyncRun(context.Background(), &store.EmbySyncRun{
+		Status: "completed", ScopeKnown: true,
+		ConnectionFingerprint: application.EmbyConnectionFingerprint(),
+		StartedAt:             baselineAt, FinishedAt: &baselineAt,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -628,6 +640,16 @@ func TestUpgradeAutoModeCleansImmediately(t *testing.T) {
 
 func refusedCleanup(t *testing.T, application *App, cleanup *domain.UpgradeCleanup) *domain.UpgradeCleanup {
 	t.Helper()
+	if cleanup.ConnectionFingerprint == "" {
+		snapshot := application.embyScopeSnapshot()
+		if snapshot.fingerprint == "" {
+			t.Fatal("upgrade fixture needs an enabled Emby connection")
+		}
+		// Fixtures model a cleanup created by the current code, which always
+		// binds the connection and scope that observed the old version.
+		cleanup.ConnectionFingerprint = snapshot.fingerprint
+		cleanup.LibraryIDs = append([]string(nil), snapshot.libraryIDs...)
+	}
 	if err := application.Store.CreateUpgradeCleanup(context.Background(), cleanup); err != nil {
 		t.Fatal(err)
 	}
@@ -2582,5 +2604,157 @@ func TestEffectiveCD2SaveRootMatchesServiceDefaults(t *testing.T) {
 		if got := effectiveCD2SaveRoot(input); got != want {
 			t.Fatalf("effectiveCD2SaveRoot(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+// A cleanup snapshot is bound to the Emby connection that produced it. After an
+// A→B switch, even when B reports the same item id and media paths (including a
+// delivery-attributable new version), neither verification nor execution may
+// touch B using A's snapshot.
+func TestUpgradeCleanupNeverActsOnAnotherConnection(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	code := "SSIS-210"
+	movie := seedUpgradeMovie(t, env.app, code)
+	oldPath := "/mnt/nas/" + code + "/v1_base/a.strm"
+	token := "tok210"
+	newPath := "/mnt/nas/" + code + "/v2_zh_sub_" + token + "/a.strm"
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldEmbyIDs:   []string{"shared-210"},
+		OldEmbyPaths: []string{oldPath},
+		NewCD2Path:   "/AV/2026/" + code + "/v2_zh_sub_" + token,
+		NewPathToken: token,
+		Mode:         "confirm", Status: domain.UpgradeWaitingEmby,
+	})
+	if cleanup.ConnectionFingerprint == "" {
+		t.Fatal("new cleanup did not bind the Emby connection")
+	}
+
+	// Switch to connection B. A different key changes the connection identity
+	// while the fixture still serves the same item ids and media paths.
+	if _, err := env.app.Integrations.Update(ctx, integrations.Update{
+		EmbyAPIKey: "{{SECRET_connectionB1}}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedUpgradeEmbyItem(t, env.app, movie, "shared-210", 2, oldPath, newPath)
+
+	env.app.verifyUpgradeCleanup(ctx, *cleanup)
+	verified, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.Status != domain.UpgradePendingConfirm {
+		t.Fatalf("verification under another connection status = %q", verified.Status)
+	}
+	if verified.CleanupReport["connection_verification"] != "needs_reverify" {
+		t.Fatalf("connection verification = %#v", verified.CleanupReport["connection_verification"])
+	}
+	if verified.Error == "" {
+		t.Fatal("connection mismatch was not surfaced to the operator")
+	}
+	if _, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID); err == nil {
+		t.Fatal("cleanup executed against a different Emby connection")
+	}
+	if calls := env.emby.deleteCalls(); len(calls) != 0 {
+		t.Fatalf("cross-connection cleanup deleted Emby items: %v", calls)
+	}
+	if deleted := env.cd2.deletedPaths(); len(deleted) != 0 {
+		t.Fatalf("cross-connection cleanup deleted CD2 paths: %v", deleted)
+	}
+	stored, err := env.app.Store.EmbyItemByEmbyID(ctx, "shared-210")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != "active" || stored.ConnectionFingerprint != env.app.EmbyConnectionFingerprint() {
+		t.Fatalf("connection B item was changed: %#v", stored)
+	}
+}
+
+// A cleanup row created before connection binding existed can never prove which
+// server its old snapshot came from. It stays visible for manual re-verification
+// and is never auto-deleted, even when the current connection can see a
+// qualified new version.
+func TestLegacyUnattributedUpgradeCleanupIsNeverAutoDeleted(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	code := "SSIS-211"
+	movie := seedUpgradeMovie(t, env.app, code)
+	token := "tok211"
+	cleanup := &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldEmbyIDs:   []string{"legacy-old-211"},
+		OldEmbyPaths: []string{"/mnt/nas/" + code + "/v1_base/a.strm"},
+		NewCD2Path:   "/AV/2026/" + code + "/v2_zh_sub_" + token,
+		NewPathToken: token,
+		Mode:         "confirm", Status: domain.UpgradeWaitingEmby,
+	}
+	if err := env.app.Store.CreateUpgradeCleanup(ctx, cleanup); err != nil {
+		t.Fatal(err)
+	}
+	seedUpgradeEmbyItem(t, env.app, movie, "legacy-new-211", 2,
+		"/mnt/nas/"+code+"/v2_zh_sub_"+token+"/a.strm")
+
+	env.app.verifyUpgradeCleanup(ctx, *cleanup)
+	verified, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.Status != domain.UpgradePendingConfirm {
+		t.Fatalf("legacy verification status = %q", verified.Status)
+	}
+	if verified.CleanupReport["connection_verification"] != "unattributed_legacy" {
+		t.Fatalf("legacy connection verification = %#v", verified.CleanupReport["connection_verification"])
+	}
+	if _, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID); err == nil {
+		t.Fatal("legacy unattributed cleanup was executed")
+	}
+	if calls := env.emby.deleteCalls(); len(calls) != 0 {
+		t.Fatalf("legacy cleanup deleted Emby items: %v", calls)
+	}
+	if deleted := env.cd2.deletedPaths(); len(deleted) != 0 {
+		t.Fatalf("legacy cleanup deleted CD2 paths: %v", deleted)
+	}
+}
+
+// Recovery after a crash must not let a 404 from the wrong connection finalize
+// a layer that may never have been deleted on the bound connection.
+func TestUpgradeRecoveryDoesNotTrustAnotherConnections404(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	code := "SSIS-212"
+	movie := seedUpgradeMovie(t, env.app, code)
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldEmbyIDs:   []string{"gone-on-b-212"},
+		OldEmbyPaths: []string{"/mnt/nas/" + code + "/v1_base/a.strm"},
+		Mode:         "confirm", Status: domain.UpgradeCleaning,
+		CleanupReport: map[string]any{
+			"emby": "deleting",
+		},
+	})
+	// A different key is a different connection identity. B does not know the
+	// old item, so a lookup against B returns 404.
+	if _, err := env.app.Integrations.Update(ctx, integrations.Update{
+		EmbyAPIKey: "{{SECRET_connectionB2}}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.RecoverUpgradeCleanups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.Status == domain.UpgradeCompleted {
+		t.Fatalf("wrong-connection 404 finalized the cleanup: %#v", recovered)
+	}
+	if recovered.Status != domain.UpgradePartialFailed {
+		t.Fatalf("recovered status = %q", recovered.Status)
+	}
+	if calls := env.emby.deleteCalls(); len(calls) != 0 {
+		t.Fatalf("recovery deleted Emby items: %v", calls)
 	}
 }

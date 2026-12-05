@@ -20,24 +20,27 @@ const upgradeCleanupColumns = `uc.id, coalesce(uc.subscription_id,''),
 	uc.old_emby_ids_json::text, uc.new_emby_ids_json::text,
 	uc.old_emby_paths_json::text, uc.new_emby_paths_json::text,
 	coalesce(uc.old_cd2_path,''), coalesce(uc.new_cd2_path,''), coalesce(uc.new_path_token,''),
-	coalesce(uc.old_qb_hash,''),
+	coalesce(uc.old_qb_hash,''), coalesce(uc.connection_fingerprint,''),
+	uc.library_ids_json::text,
 	uc.mode, uc.status, uc.cleanup_report_json::text, coalesce(uc.error_text,''),
 	uc.created_at, uc.verified_at, uc.executed_at, uc.updated_at,
 	coalesce(m.title,''), coalesce(s.name,'')`
 
 func scanUpgradeCleanup(row rowScanner) (*domain.UpgradeCleanup, error) {
 	var item domain.UpgradeCleanup
-	var oldEmbyIDs, newEmbyIDs, oldPaths, newPaths, report string
+	var oldEmbyIDs, newEmbyIDs, oldPaths, newPaths, report, libraryIDs string
 	var verifiedAt, executedAt sql.NullTime
 	if err := row.Scan(&item.ID, &item.SubscriptionID, &item.SubscriptionItemKey,
 		&item.MovieID, &item.Code, &item.OldTier, &item.NewTier,
 		&item.OldResourceID, &item.NewResourceID, &item.OldDeliveryJobID,
 		&item.NewDeliveryJobID, &oldEmbyIDs, &newEmbyIDs, &oldPaths, &newPaths,
-		&item.OldCD2Path, &item.NewCD2Path, &item.NewPathToken, &item.OldQBHash, &item.Mode,
+		&item.OldCD2Path, &item.NewCD2Path, &item.NewPathToken, &item.OldQBHash,
+		&item.ConnectionFingerprint, &libraryIDs, &item.Mode,
 		&item.Status, &report, &item.Error, &item.CreatedAt, &verifiedAt,
 		&executedAt, &item.UpdatedAt, &item.MovieTitle, &item.SubscriptionName); err != nil {
 		return nil, mapError(err)
 	}
+	_ = json.Unmarshal([]byte(libraryIDs), &item.LibraryIDs)
 	if verifiedAt.Valid {
 		value := verifiedAt.Time
 		item.VerifiedAt = &value
@@ -93,20 +96,23 @@ func (s *Store) CreateUpgradeCleanup(ctx context.Context, item *domain.UpgradeCl
 	newEmbyIDs, _ := json.Marshal(nonNilStrings(item.NewEmbyIDs))
 	oldPaths, _ := json.Marshal(nonNilStrings(item.OldEmbyPaths))
 	newPaths, _ := json.Marshal(nonNilStrings(item.NewEmbyPaths))
+	libraryIDs, _ := json.Marshal(nonNilStrings(item.LibraryIDs))
 	report, _ := json.Marshal(nonNilMap(item.CleanupReport))
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO upgrade_cleanups(id, subscription_id, subscription_item_key, movie_id,
 			code, old_tier, new_tier, old_resource_id, new_resource_id, old_delivery_job_id,
 			new_delivery_job_id, old_emby_ids_json, new_emby_ids_json, old_emby_paths_json,
-			new_emby_paths_json, old_cd2_path, new_cd2_path, new_path_token, old_qb_hash, mode, status,
+			new_emby_paths_json, old_cd2_path, new_cd2_path, new_path_token, old_qb_hash,
+			connection_fingerprint, library_ids_json, mode, status,
 			cleanup_report_json, error_text, created_at, verified_at, executed_at, updated_at)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb,
-			$15::jsonb,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25,$26,$27)
+			$15::jsonb,$16,$17,$18,$19,$20,$21::jsonb,$22,$23,$24::jsonb,$25,$26,$27,$28,$29)
 	`, item.ID, nullable(item.SubscriptionID), item.SubscriptionItemKey, nullable(item.MovieID),
 		item.Code, item.OldTier, item.NewTier, nullable(item.OldResourceID),
 		nullable(item.NewResourceID), nullable(item.OldDeliveryJobID), nullable(item.NewDeliveryJobID),
 		string(oldEmbyIDs), string(newEmbyIDs), string(oldPaths), string(newPaths),
-		item.OldCD2Path, item.NewCD2Path, item.NewPathToken, item.OldQBHash, item.Mode, item.Status,
+		item.OldCD2Path, item.NewCD2Path, item.NewPathToken, item.OldQBHash,
+		strings.TrimSpace(item.ConnectionFingerprint), string(libraryIDs), item.Mode, item.Status,
 		string(report), item.Error, item.CreatedAt.UTC(), upgradeTimeValue(item.VerifiedAt),
 		upgradeTimeValue(item.ExecutedAt), item.UpdatedAt.UTC())
 	return mapError(err)

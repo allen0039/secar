@@ -460,3 +460,58 @@ func TestEmbyWebhookRejectsConfigChangeAfterAuthentication(t *testing.T) {
 		t.Fatalf("callback applied effects to a replaced connection: %#v err=%v", nil, err)
 	}
 }
+
+// A settings save that lands while the detail request is in flight must stop the
+// callback before it writes. The check before that request is not enough.
+func TestEmbyWebhookRechecksConfigAfterDetailFetch(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	ctx := context.Background()
+	var mu sync.Mutex
+	changed := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Items/emby-detail-change" {
+			mu.Lock()
+			first := !changed
+			changed = true
+			mu.Unlock()
+			if first {
+				if _, err := application.Integrations.Update(ctx, integrations.Update{
+					EmbyURL: "http://emby-replacement.invalid",
+				}); err != nil {
+					t.Errorf("change Emby during detail fetch: %v", err)
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"emby-detail-change","Name":"DET-001","Type":"Movie","Path":"/media/DET-001.mkv"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(server.Close)
+	enabled := true
+	if _, err := application.Integrations.Update(ctx, integrations.Update{
+		EmbyEnabled:      &enabled,
+		EmbyURL:          server.URL,
+		EmbyAPIKey:       "{{SECRET_detailchange1}}",
+		EmbyWebhookToken: "{{SECRET_detailchange2}}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	auth := application.EmbyWebhookAuthSnapshot()
+	if !auth.Ready() {
+		t.Fatal("webhook auth is not ready")
+	}
+	_, err := application.IngestEmbyWebhookAuthenticated(ctx, &emby.WebhookEvent{
+		Event: "library.new",
+		Item: emby.Item{
+			ID: "emby-detail-change", Name: "DET-001", Type: "Movie",
+			Code: "DET-001", Path: "/media/DET-001.mkv",
+		},
+	}, auth)
+	if !errors.Is(err, ErrEmbyWebhookIgnored) {
+		t.Fatalf("config-changed-after-detail error = %v, want ignored", err)
+	}
+	if _, err := application.Store.EmbyItemByEmbyID(ctx, "emby-detail-change"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("callback wrote an item after the configuration changed: err=%v", err)
+	}
+}

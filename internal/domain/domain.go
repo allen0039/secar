@@ -327,16 +327,22 @@ type UpgradeCleanup struct {
 	// version folder carries this token; an empty token means the delivery
 	// could not supply an identity (push rules, reused job, legacy row) and the
 	// old version is kept until a human resolves it.
-	NewPathToken  string         `json:"new_path_token,omitempty"`
-	OldQBHash     string         `json:"old_qb_hash,omitempty"`
-	Mode          string         `json:"mode"`
-	Status        string         `json:"status"`
-	CleanupReport map[string]any `json:"cleanup_report,omitempty"`
-	Error         string         `json:"error,omitempty"`
-	CreatedAt     time.Time      `json:"created_at,omitempty"`
-	VerifiedAt    *time.Time     `json:"verified_at,omitempty"`
-	ExecutedAt    *time.Time     `json:"executed_at,omitempty"`
-	UpdatedAt     time.Time      `json:"updated_at,omitempty"`
+	NewPathToken string `json:"new_path_token,omitempty"`
+	OldQBHash    string `json:"old_qb_hash,omitempty"`
+	// ConnectionFingerprint and LibraryIDs are the Emby connection and scope the
+	// old-version snapshot was observed on. A cleanup may only be verified or
+	// executed while the live connection still matches both; legacy rows with an
+	// empty fingerprint are never executed automatically.
+	ConnectionFingerprint string         `json:"-"`
+	LibraryIDs            []string       `json:"library_ids,omitempty"`
+	Mode                  string         `json:"mode"`
+	Status                string         `json:"status"`
+	CleanupReport         map[string]any `json:"cleanup_report,omitempty"`
+	Error                 string         `json:"error,omitempty"`
+	CreatedAt             time.Time      `json:"created_at,omitempty"`
+	VerifiedAt            *time.Time     `json:"verified_at,omitempty"`
+	ExecutedAt            *time.Time     `json:"executed_at,omitempty"`
+	UpdatedAt             time.Time      `json:"updated_at,omitempty"`
 
 	// Read-only display enrichment filled by the store.
 	MovieTitle       string `json:"movie_title,omitempty"`

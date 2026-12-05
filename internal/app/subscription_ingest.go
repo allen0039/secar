@@ -391,6 +391,14 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 		subscription.ItemSkippedEmby: true,
 	}
 	settled := existing != nil && settledStates[existing.State]
+	if existing != nil && existing.State == subscription.ItemPendingReview {
+		if deferred, _ := existing.Metadata["upgrade_pending"].(bool); deferred {
+			// A pending-review row created while waiting for the first trusted
+			// Emby baseline still owns the old version and must resume as an
+			// upgrade, not fall back to a first delivery.
+			settled = true
+		}
+	}
 	evaluation.NewItem = existing == nil
 
 	item := &subscription.Item{
@@ -461,6 +469,16 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 		return evaluation, save(subscription.ItemWaitingResource)
 	}
 	desiredTier := int(profile.Tier)
+	// An empty scoped Emby read is only proof of absence after a trusted
+	// completed baseline for this exact connection and library scope. Until then,
+	// Emby-dependent automatic decisions (dedupe and upgrades) wait in visible
+	// pending review instead of downloading a movie the library may already hold.
+	embyPendingReason := ""
+	if len(activeEmby) == 0 && (sub.SkipEmbyExisting || sub.UpgradeEnabled) {
+		if ready, reason := a.EmbyScopeBaselineReady(ctx); !ready {
+			embyPendingReason = reason
+		}
+	}
 
 	if !sub.UpgradeEnabled {
 		// The settled item is left untouched: an already completed version is
@@ -480,6 +498,11 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 		if deliveryErr == nil && hasDelivery {
 			item.Metadata["delivery_state"] = "existing_delivery"
 			return evaluation, save(subscription.ItemPushed)
+		}
+		if embyPendingReason != "" {
+			item.Metadata["waiting_reason"] = embyPendingReason
+			item.Metadata["emby_verification"] = "pending"
+			return evaluation, save(subscription.ItemPendingReview)
 		}
 		if !sub.AutoPush {
 			return evaluation, save(subscription.ItemPendingReview)
@@ -529,6 +552,17 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 		if len(reasons) > 0 {
 			item.Metadata["reasons"] = reasons
 		}
+		if embyPendingReason != "" {
+			item.State = subscription.ItemPendingReview
+			item.DesiredTier = desiredTier
+			item.ResourceID = best.ID
+			item.Metadata["waiting_reason"] = embyPendingReason
+			item.Metadata["emby_verification"] = "pending"
+			item.Metadata["upgrade_pending"] = true
+			item.Metadata["upgrade_old_tier"] = currentTier
+			item.Metadata["upgrade_new_tier"] = desiredTier
+			return evaluation, save(subscription.ItemPendingReview)
+		}
 		if !sub.AutoPush {
 			item.State = subscription.ItemPendingReview
 			item.DesiredTier = desiredTier
@@ -576,6 +610,11 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 	if deliveryErr == nil && hasDelivery {
 		item.Metadata["delivery_state"] = "existing_delivery"
 		return evaluation, save(subscription.ItemPushed)
+	}
+	if embyPendingReason != "" {
+		item.Metadata["waiting_reason"] = embyPendingReason
+		item.Metadata["emby_verification"] = "pending"
+		return evaluation, save(subscription.ItemPendingReview)
 	}
 	if !sub.AutoPush {
 		return evaluation, save(subscription.ItemPendingReview)

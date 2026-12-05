@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 
 	"mgb-light/internal/domain"
 	"mgb-light/internal/emby"
 	"mgb-light/internal/integrations"
+	"mgb-light/internal/store"
 	"mgb-light/internal/subscription"
 	"mgb-light/internal/telegram"
 	"mgb-light/internal/testqb"
@@ -547,6 +549,159 @@ func TestEmbyHistoryDoesNotSuppressCurrentSubscription(t *testing.T) {
 		}
 		if item.State != subscription.ItemPushed || fake.AddCount() != 1 {
 			t.Fatalf("state=%q adds=%d, want pushed/1", item.State, fake.AddCount())
+		}
+	})
+}
+
+// recordCompletedEmbyBaseline writes the trusted first-scan marker that makes an
+// empty scoped read mean "confirmed absent" rather than "not observed yet".
+func recordCompletedEmbyBaseline(t *testing.T, application *App, libraryIDs []string) {
+	t.Helper()
+	fingerprint := application.EmbyConnectionFingerprint()
+	if fingerprint == "" {
+		t.Fatal("baseline fixture needs an enabled Emby connection")
+	}
+	now := time.Now().UTC()
+	run := &store.EmbySyncRun{
+		Status: "completed", ScopeKnown: true,
+		ConnectionFingerprint: fingerprint,
+		LibraryIDs:            append([]string(nil), libraryIDs...),
+		StartedAt:             now, FinishedAt: &now,
+	}
+	if err := application.Store.CreateEmbySyncRun(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Before the first trusted baseline for the current connection/scope, an empty
+// scoped Emby read must not be treated as proof the library lacks the movie.
+// Emby-dependent automatic delivery waits in visible pending review instead.
+func TestSubscriptionDefersUntilEmbyBaseline(t *testing.T) {
+	t.Run("legacy upgraded history", func(t *testing.T) {
+		application, _, _ := newJavDBTestApp(t)
+		fake := testqb.New()
+		defer fake.Close()
+		configureSubscriptionQB(t, application, fake)
+		configureSubscriptionEmby(t, application)
+		ctx := context.Background()
+		movie := seedSubscriptionMovie(t, application, "SSIS-201")
+		// A row migrated from the previous build has no fingerprint. It is history
+		// only and must not make the current subscription think it is confirmed.
+		if err := application.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
+			EmbyID: "legacy-ssis-201", Name: "SSIS-201", Code: "SSIS-201",
+			MovieID: movie.ID, VersionTier: 3, Status: "active",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedSubscriptionResource(t, application, movie, "SSIS-201 中文字幕 1080p")
+		sub, created, err := application.QuickSubscribe(ctx, subscription.KindMovie, "SSIS-201",
+			QuickSubscribeOptions{AutoPush: true, DeliveryTarget: subscription.DeliveryQB})
+		if err != nil || !created {
+			t.Fatalf("quick subscribe created=%v err=%v", created, err)
+		}
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemPendingReview {
+			t.Fatalf("pre-baseline state = %q, want pending_review", item.State)
+		}
+		if item.Metadata["waiting_reason"] != "emby_baseline_pending" {
+			t.Fatalf("waiting reason = %#v", item.Metadata["waiting_reason"])
+		}
+		if fake.AddCount() != 0 {
+			t.Fatalf("pre-baseline run submitted %d download(s)", fake.AddCount())
+		}
+
+		recordCompletedEmbyBaseline(t, application, nil)
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemPushed || fake.AddCount() != 1 {
+			t.Fatalf("post-baseline state=%q adds=%d", item.State, fake.AddCount())
+		}
+	})
+
+	t.Run("switched library scope", func(t *testing.T) {
+		application, _, _ := newJavDBTestApp(t)
+		fake := testqb.New()
+		defer fake.Close()
+		configureSubscriptionQB(t, application, fake)
+		configureSubscriptionEmby(t, application)
+		ctx := context.Background()
+		// A baseline exists for the all-libraries scope used before the switch.
+		recordCompletedEmbyBaseline(t, application, nil)
+		if _, err := application.Integrations.Update(ctx, integrations.Update{
+			EmbyLibraryIDs: []string{"lib-a"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		movie := seedSubscriptionMovie(t, application, "SSIS-202")
+		seedSubscriptionResource(t, application, movie, "SSIS-202 中文字幕 1080p")
+		sub, _, err := application.QuickSubscribe(ctx, subscription.KindMovie, "SSIS-202",
+			QuickSubscribeOptions{AutoPush: true, DeliveryTarget: subscription.DeliveryQB})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemPendingReview || fake.AddCount() != 0 {
+			t.Fatalf("switched-scope state=%q adds=%d", item.State, fake.AddCount())
+		}
+		recordCompletedEmbyBaseline(t, application, []string{"lib-a"})
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemPushed || fake.AddCount() != 1 {
+			t.Fatalf("restored-scope state=%q adds=%d", item.State, fake.AddCount())
+		}
+	})
+
+	t.Run("automatic upgrade", func(t *testing.T) {
+		application, _, _ := newJavDBTestApp(t)
+		fake := testqb.New()
+		defer fake.Close()
+		configureSubscriptionQB(t, application, fake)
+		configureSubscriptionEmby(t, application)
+		ctx := context.Background()
+		const code = "SSIS-203"
+		movie := seedSubscriptionMovie(t, application, code)
+		seedSubscriptionResource(t, application, movie, code+" 中文字幕 1080p")
+		sub := createUpgradeSubscription(t, application, code, func(sub *subscription.Subscription) {
+			sub.DeliveryTarget = subscription.DeliveryQB
+			sub.SavePath = "/downloads/2026/" + code
+		})
+		existing := &subscription.Item{
+			SubscriptionID: sub.ID, ItemKey: "movie:" + movie.ID, MovieID: movie.ID,
+			Code: movie.NormalizedCode, State: subscription.ItemCompleted, CurrentTier: 1,
+		}
+		if err := application.Store.UpsertSubscriptionItem(ctx, existing); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemPendingReview {
+			t.Fatalf("pre-baseline upgrade state = %q", item.State)
+		}
+		if item.Metadata["waiting_reason"] != "emby_baseline_pending" {
+			t.Fatalf("upgrade waiting reason = %#v", item.Metadata["waiting_reason"])
+		}
+		if fake.AddCount() != 0 {
+			t.Fatalf("pre-baseline upgrade submitted %d download(s)", fake.AddCount())
+		}
+		recordCompletedEmbyBaseline(t, application, nil)
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemUpgrading || fake.AddCount() != 1 {
+			t.Fatalf("post-baseline upgrade state=%q adds=%d", item.State, fake.AddCount())
 		}
 	})
 }

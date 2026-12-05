@@ -103,7 +103,7 @@ func (s *Store) UpdateSubscriptionForm(ctx context.Context, item *subscription.S
 	excludeKeywords, _ := json.Marshal(nonNilStrings(item.ExcludeKeywords))
 	forums, _ := json.Marshal(nonNilStrings(item.Forums))
 	sources, _ := json.Marshal(nonNilStrings(item.Sources))
-	result, err := s.db.ExecContext(ctx, `
+	result, err := s.db.QueryContext(ctx, `
 		UPDATE subscriptions SET name=$2, enabled=$3, kind=$4, source_id=$5, query=$6,
 			conditions_json=$7::jsonb, interval_minutes=$8, initial_mode=$9, max_pages=$10,
 			auto_push=$11, notify_telegram=$12, target_type=$13, target_value=$14,
@@ -114,7 +114,8 @@ func (s *Store) UpdateSubscriptionForm(ctx context.Context, item *subscription.S
 			upgrade_cutoff_tier=$26, upgrade_cleanup_mode=$27, delay_hours=$28,
 			updated_at=$29
 		WHERE id=$1
-	`, item.ID, item.Name, item.Enabled, item.Kind, item.SourceID, item.Query,
+		RETURNING `+subscriptionColumns,
+		item.ID, item.Name, item.Enabled, item.Kind, item.SourceID, item.Query,
 		string(conditions), item.IntervalMinutes, item.InitialMode, item.MaxPages,
 		item.AutoPush, item.Notify, item.TargetType, item.TargetValue,
 		item.DeliveryTarget, item.SavePath, item.SkipEmbyExisting,
@@ -124,14 +125,21 @@ func (s *Store) UpdateSubscriptionForm(ctx context.Context, item *subscription.S
 	if err != nil {
 		return mapError(err)
 	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return mapError(err)
-	}
-	if affected == 0 {
+	defer result.Close()
+	if !result.Next() {
+		if err := result.Err(); err != nil {
+			return mapError(err)
+		}
 		return ErrNotFound
 	}
-	item.UpdatedAt = now()
+	saved, err := scanSubscription(result)
+	if err != nil {
+		return err
+	}
+	// Return the row exactly as stored: scheduler-owned columns (state, cursor,
+	// next_run_at, created_at) are not part of the form payload and must not be
+	// echoed back as if the operator had just written them.
+	*item = *saved
 	return nil
 }
 

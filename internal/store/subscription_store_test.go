@@ -14,7 +14,7 @@ func newOrderedSubscription(t *testing.T, st *Store) *subscription.Subscription 
 		ID: "sub-write-order", Name: "original", Enabled: true,
 		Kind: subscription.KindMovie, TargetValue: "ABC-123",
 		IntervalMinutes: 60, InitialMode: subscription.ModeWatch, MaxPages: 1,
-		State: subscription.StateNew, NextRunAt: time.Now().UTC(),
+		State: subscription.StateNew, NextRunAt: time.Now().UTC().Truncate(time.Microsecond),
 	}
 	if err := st.SaveSubscription(context.Background(), item); err != nil {
 		t.Fatal(err)
@@ -37,6 +37,15 @@ func TestSubscriptionFormUpdateLeavesSchedulerColumns(t *testing.T) {
 	form.LastRunAt = &time.Time{}
 	if err := st.UpdateSubscriptionForm(ctx, &form); err != nil {
 		t.Fatal(err)
+	}
+	// The store must refresh the caller's item from the stored row: the form
+	// payload's stale scheduler values are not what the database holds.
+	if form.State != subscription.StateNew || !form.NextRunAt.Equal(item.NextRunAt) {
+		t.Fatalf("updated item echoed form scheduler values: state=%q next=%v, want %q/%v",
+			form.State, form.NextRunAt, subscription.StateNew, item.NextRunAt)
+	}
+	if form.LastRunAt != nil {
+		t.Fatalf("updated item invented last_run_at = %v", form.LastRunAt)
 	}
 	// A form write must not touch scheduler columns, even when the submitted
 	// payload carries stale values.

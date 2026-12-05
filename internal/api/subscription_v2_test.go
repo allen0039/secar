@@ -136,6 +136,21 @@ func TestSubscriptionNameOnlyUpdateKeepsSavedBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The PUT response must describe the row actually stored, including the
+	// scheduler-owned columns the form payload never carried.
+	if updated["state"] != reloaded.State {
+		t.Fatalf("response state = %v, stored = %q", updated["state"], reloaded.State)
+	}
+	nextText, _ := updated["next_run_at"].(string)
+	nextAt, parseErr := time.Parse(time.RFC3339Nano, nextText)
+	if parseErr != nil || !nextAt.Equal(reloaded.NextRunAt) {
+		t.Fatalf("response next_run_at = %q, stored = %s", nextText, reloaded.NextRunAt)
+	}
+	createdText, _ := updated["created_at"].(string)
+	createdAt, parseErr := time.Parse(time.RFC3339Nano, createdText)
+	if parseErr != nil || !createdAt.Equal(reloaded.CreatedAt) {
+		t.Fatalf("response created_at = %q, stored = %s", createdText, reloaded.CreatedAt)
+	}
 	if reloaded.Name != "new name" || reloaded.Kind != saved.Kind {
 		t.Fatalf("name/kind = %q/%q, want new name/%q", reloaded.Name, reloaded.Kind, saved.Kind)
 	}
