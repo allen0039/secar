@@ -467,3 +467,86 @@ func TestTelegramSubCommandCreatesSubscription(t *testing.T) {
 		t.Fatal("unsupported quick kind must be rejected")
 	}
 }
+
+// Emby history from a previous connection, or from a now-disabled integration,
+// must not make a current subscription believe the movie is already in the
+// library and skip its download.
+func TestEmbyHistoryDoesNotSuppressCurrentSubscription(t *testing.T) {
+	t.Run("previous connection", func(t *testing.T) {
+		application, _, _ := newJavDBTestApp(t)
+		fake := testqb.New()
+		defer fake.Close()
+		configureSubscriptionQB(t, application, fake)
+		ctx := context.Background()
+		fingerprintA := configureSubscriptionEmby(t, application)
+		movie := seedSubscriptionMovie(t, application, "SSIS-004")
+		if err := application.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
+			EmbyID: "emby-old-ssis-004", Name: "SSIS-004", Code: "SSIS-004",
+			MovieID: movie.ID, VersionTier: 3, Status: "active",
+			ConnectionFingerprint: fingerprintA,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := application.Integrations.Update(ctx, integrations.Update{
+			EmbyURL:    "http://emby-b.subscription.test",
+			EmbyAPIKey: "{{SECRET_newserver3}}",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedSubscriptionResource(t, application, movie, "SSIS-004 中文字幕 1080p")
+		sub, created, err := application.QuickSubscribe(ctx, subscription.KindMovie, "SSIS-004",
+			QuickSubscribeOptions{AutoPush: true, DeliveryTarget: subscription.DeliveryQB})
+		if err != nil || !created {
+			t.Fatalf("quick subscribe created=%v err=%v", created, err)
+		}
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State == subscription.ItemSkippedEmby {
+			t.Fatal("previous connection's active item suppressed the current subscription")
+		}
+		if item.State != subscription.ItemPushed || fake.AddCount() != 1 {
+			t.Fatalf("state=%q adds=%d, want pushed/1", item.State, fake.AddCount())
+		}
+	})
+
+	t.Run("disabled integration", func(t *testing.T) {
+		application, _, _ := newJavDBTestApp(t)
+		fake := testqb.New()
+		defer fake.Close()
+		configureSubscriptionQB(t, application, fake)
+		ctx := context.Background()
+		fingerprint := configureSubscriptionEmby(t, application)
+		movie := seedSubscriptionMovie(t, application, "SSIS-005")
+		if err := application.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
+			EmbyID: "emby-disabled-ssis-005", Name: "SSIS-005", Code: "SSIS-005",
+			MovieID: movie.ID, VersionTier: 3, Status: "active",
+			ConnectionFingerprint: fingerprint,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		disabled := false
+		if _, err := application.Integrations.Update(ctx, integrations.Update{
+			EmbyEnabled: &disabled,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedSubscriptionResource(t, application, movie, "SSIS-005 中文字幕 1080p")
+		sub, created, err := application.QuickSubscribe(ctx, subscription.KindMovie, "SSIS-005",
+			QuickSubscribeOptions{AutoPush: true, DeliveryTarget: subscription.DeliveryQB})
+		if err != nil || !created {
+			t.Fatalf("quick subscribe created=%v err=%v", created, err)
+		}
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State == subscription.ItemSkippedEmby {
+			t.Fatal("disabled Emby history suppressed the current subscription")
+		}
+		if item.State != subscription.ItemPushed || fake.AddCount() != 1 {
+			t.Fatalf("state=%q adds=%d, want pushed/1", item.State, fake.AddCount())
+		}
+	})
+}
