@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"mgb-light/internal/domain"
@@ -43,6 +44,114 @@ func TestResourcesForPostIncludesSharedWithoutDuplicates(t *testing.T) {
 	empty, err := st.ResourcesForPost(ctx, "missing-post")
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("missing post resources = %#v, error = %v", empty, err)
+	}
+}
+
+func TestCollectionPostsPageLightweightHasMoreAndExactModes(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for index, externalID := range []string{"light-1", "light-2", "light-3"} {
+		post := domain.ContentPost{
+			SourceID: "sehuatang", ExternalID: externalID, ForumID: "103",
+			Title: externalID, URL: "https://fixture.invalid/" + externalID,
+			BodyText: "fixture body",
+		}
+		resource := domain.Resource{
+			AssetType: "magnet", URI: "magnet:?xt=urn:btih:" + strings.Repeat(string(rune('a'+index)), 40),
+		}
+		if _, err := st.SaveContentBundleWithResult(ctx, &post, []domain.Resource{resource}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := st.CollectionPostsPage(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang"}, Page: 1, PageSize: 2, SkipCount: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Total != -1 || len(first.Posts) != 2 || !first.HasMore {
+		t.Fatalf("lightweight first page = %#v", first)
+	}
+	last, err := st.CollectionPostsPage(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang"}, Page: 2, PageSize: 2, SkipCount: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.Total != -1 || len(last.Posts) != 1 || last.HasMore {
+		t.Fatalf("lightweight last page = %#v", last)
+	}
+	exact, err := st.CollectionPostsPage(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang"}, Page: 1, PageSize: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exact.Total != 3 || len(exact.Posts) != 2 {
+		t.Fatalf("exact page = %#v", exact)
+	}
+}
+
+func TestResourcesForPostsAndMoviesByIDsBatch(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	movie := domain.Movie{NormalizedCode: "BATCH-001", Title: "batch fixture"}
+	if err := st.UpsertMovie(ctx, &movie); err != nil {
+		t.Fatal(err)
+	}
+	first := domain.ContentPost{SourceID: "sehuatang", ExternalID: "batch-1", Title: "batch one"}
+	second := domain.ContentPost{SourceID: "sehuatang", ExternalID: "batch-2", Title: "batch two"}
+	shared := domain.Resource{
+		AssetType: "magnet", MovieID: movie.ID,
+		URI: "magnet:?xt=urn:btih:" + strings.Repeat("d", 40),
+	}
+	if _, err := st.SaveContentBundleWithResult(ctx, &first, []domain.Resource{shared}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveContentBundleWithResult(ctx, &second, []domain.Resource{shared}); err != nil {
+		t.Fatal(err)
+	}
+	resources, err := st.ResourcesForPosts(ctx, []string{first.ID, second.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resources[first.ID]) != 1 || len(resources[second.ID]) != 1 {
+		t.Fatalf("batched resources = %#v", resources)
+	}
+	if resources[first.ID][0].ID != resources[second.ID][0].ID {
+		t.Fatal("shared resource was not de-duplicated per post")
+	}
+	movies, err := st.MoviesByIDs(ctx, []string{movie.ID, "missing-movie"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if movies[movie.ID] == nil || movies[movie.ID].NormalizedCode != "BATCH-001" {
+		t.Fatalf("batched movies = %#v", movies)
+	}
+	if _, ok := movies["missing-movie"]; ok {
+		t.Fatal("missing movie id was returned")
+	}
+}
+
+func TestCollectionVersionAdvancesAfterBundleWrite(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := st.CollectionVersion()
+	post := domain.ContentPost{SourceID: "sehuatang", ExternalID: "version-1", Title: "version"}
+	if _, err := st.SaveContentBundleWithResult(ctx, &post, nil); err != nil {
+		t.Fatal(err)
+	}
+	if after := st.CollectionVersion(); after <= before {
+		t.Fatalf("collection version did not advance: %d -> %d", before, after)
 	}
 }
 

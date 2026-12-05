@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -49,6 +50,17 @@ type Server struct {
 	// uploadSlots is a global concurrency budget for the multipart upload
 	// endpoints. A valid session can otherwise hold many slow connections.
 	uploadSlots chan struct{}
+	// collectionSummary caches the pool aggregate for a short window. The
+	// cache entry carries the store's collection version, so any pool write
+	// invalidates it immediately instead of waiting for the TTL.
+	collectionSummaryMu    sync.Mutex
+	collectionSummaryCache collectionSummaryCacheEntry
+}
+
+type collectionSummaryCacheEntry struct {
+	version uint64
+	at      time.Time
+	value   map[string]any
 }
 
 func NewServer(application *app.App, logger *slog.Logger) *Server {

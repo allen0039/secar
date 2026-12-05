@@ -176,6 +176,7 @@ func (s *Store) ApplyImportRow(ctx context.Context, row domain.ImportRow) (domai
 	if err := tx.Commit(); err != nil {
 		return domain.ImportRowResult{}, err
 	}
+	s.bumpCollectionVersion()
 	return result, nil
 }
 
@@ -199,6 +200,7 @@ func (s *Store) ApplyImportRowsForJob(ctx context.Context, jobID string, rows []
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.bumpCollectionVersion()
 	return results, nil
 }
 

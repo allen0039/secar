@@ -81,5 +81,6 @@ func (s *Store) CleanResourcePool(ctx context.Context, sourceIDs []string, jobID
 	if err := tx.Commit(); err != nil {
 		return PoolCleanupResult{}, err
 	}
+	s.bumpCollectionVersion()
 	return result, nil
 }

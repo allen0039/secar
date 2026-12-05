@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"mgb-light/internal/delivery"
 	"mgb-light/internal/discovery/agaghhh"
@@ -54,7 +55,10 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 	} else {
 		page = parseLimit(values.Get("page"), 1, 1_000_000)
 	}
-	posts, total, err := s.App.Store.CollectionPosts(r.Context(), store.CollectionPostQuery{
+	// The console list only needs to know whether a next page exists. Other
+	// callers keep the exact count and the historical total field.
+	skipCount := values.Get("count") == "0"
+	pageData, err := s.App.Store.CollectionPostsPage(r.Context(), store.CollectionPostQuery{
 		SourceIDs:    sourceIDs,
 		SourceID:     values.Get("source"),
 		ForumID:      values.Get("forum"),
@@ -64,19 +68,38 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		Sort:         values.Get("sort"),
 		Page:         page,
 		PageSize:     pageSize,
+		SkipCount:    skipCount,
 	})
 	if err != nil {
 		s.internalError(w, err)
 		return
 	}
-	items := make([]collectionItemView, 0, len(posts))
-	movies := map[string]*domain.Movie{}
+	posts := pageData.Posts
+	postIDs := make([]string, 0, len(posts))
+	movieIDs := []string{}
 	for _, post := range posts {
-		resources, err := s.App.Store.ResourcesForPost(r.Context(), post.ID)
-		if err != nil {
-			s.internalError(w, err)
-			return
+		postIDs = append(postIDs, post.ID)
+	}
+	resourcesByPost, err := s.App.Store.ResourcesForPosts(r.Context(), postIDs)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	for _, resources := range resourcesByPost {
+		for _, resource := range resources {
+			if resource.MovieID != "" {
+				movieIDs = append(movieIDs, resource.MovieID)
+			}
 		}
+	}
+	moviesByID, err := s.App.Store.MoviesByIDs(r.Context(), movieIDs)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	items := make([]collectionItemView, 0, len(posts))
+	for _, post := range posts {
+		resources := resourcesByPost[post.ID]
 		sourceName := collectionSourceName(post.SourceID)
 		forumName, forumGroup, forumKind := collectionForumMetadata(post, sourceName)
 		item := collectionItemView{
@@ -119,23 +142,20 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if movieID != "" {
-			movie, ok := movies[movieID]
-			if !ok {
-				if loaded, loadErr := s.App.Store.MovieByID(r.Context(), movieID); loadErr == nil {
-					movie = loaded
-					movies[movieID] = loaded
-				} else {
-					movies[movieID] = nil
-				}
-			}
-			item.Movie = movie
+			item.Movie = moviesByID[movieID]
 		}
 		item.MovieStatus = collectionMovieState(item.Movie)
 		items = append(items, item)
 	}
 
+	total := pageData.Total
 	pages := 1
-	if total > 0 {
+	if skipCount {
+		pages = page
+		if pageData.HasMore {
+			pages = page + 1
+		}
+	} else if total > 0 {
 		pages = (total + pageSize - 1) / pageSize
 	}
 	result := map[string]any{
@@ -146,6 +166,7 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		"page_size": pageSize,
 		"pages":     pages,
 		"total":     total,
+		"has_more":  pageData.HasMore,
 	}
 	if values.Get("summary") != "0" {
 		summary, err := s.collectionSummaryData(r)
@@ -169,6 +190,34 @@ func (s *Server) collectionSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) collectionSummaryData(r *http.Request) (map[string]any, error) {
+	version := s.App.Store.CollectionVersion()
+	now := time.Now()
+	s.collectionSummaryMu.Lock()
+	if cached := s.collectionSummaryCache; cached.value != nil &&
+		cached.version == version && now.Sub(cached.at) < collectionSummaryTTL {
+		s.collectionSummaryMu.Unlock()
+		return cached.value, nil
+	}
+	s.collectionSummaryMu.Unlock()
+
+	summary, err := s.computeCollectionSummary(r)
+	if err != nil {
+		return nil, err
+	}
+	s.collectionSummaryMu.Lock()
+	s.collectionSummaryCache = collectionSummaryCacheEntry{
+		version: version, at: now, value: summary,
+	}
+	s.collectionSummaryMu.Unlock()
+	return summary, nil
+}
+
+// collectionSummaryTTL bounds staleness from writes this process did not see
+// (for example a maintenance SQL session). Writes through the store bump the
+// version and bypass the TTL.
+const collectionSummaryTTL = 30 * time.Second
+
+func (s *Server) computeCollectionSummary(r *http.Request) (map[string]any, error) {
 	sourceIDs, sources := collectionSourceCatalog()
 	stats, err := s.App.Store.CollectionStatsForSources(r.Context(), sourceIDs)
 	if err != nil {

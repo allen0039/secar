@@ -209,10 +209,65 @@ func (a *App) OnResourcesIngested(ctx context.Context, movieIDs []string, resour
 		return nil
 	}
 
+	// Resolve the subscriptions and pre-existing items that can possibly react
+	// before loading per-movie resources. When no event-driven subscription and
+	// no waiting/upgradeable item exists, ingestion has nothing to evaluate.
+	active, err := a.Store.ActiveEventDrivenSubscriptions(ctx)
+	if err != nil {
+		a.Logger.Warn("subscription ingest could not list active subscriptions", "error", proxy.RedactText(err.Error()))
+		return nil
+	}
+	waiting, waitErr := a.Store.WaitingSubscriptionItemsForMovies(ctx, movieIDs, codes)
+	if waitErr != nil {
+		a.Logger.Warn("subscription ingest could not list waiting items", "error", proxy.RedactText(waitErr.Error()))
+	}
+	upgradeable, upgradeErr := a.Store.UpgradeableSubscriptionItemsForMovies(ctx, movieIDs, codes)
+	if upgradeErr != nil {
+		a.Logger.Warn("subscription ingest could not list upgradeable items", "error", proxy.RedactText(upgradeErr.Error()))
+	}
+	if len(active) == 0 && len(waiting) == 0 && len(upgradeable) == 0 {
+		return nil
+	}
+
+	// Only the movies that a subscription actually matches (or that already own
+	// a waiting/upgradeable item) need their resource and Emby snapshots read.
+	needed := map[string]bool{}
+	markItemMovie := func(item subscription.Item) {
+		if movie := movieByID[item.MovieID]; movie != nil {
+			needed[movie.ID] = true
+			return
+		}
+		if movie := movieByCode[strings.ToUpper(strings.TrimSpace(item.Code))]; movie != nil {
+			needed[movie.ID] = true
+		}
+	}
+	for _, item := range waiting {
+		markItemMovie(item)
+	}
+	for _, item := range upgradeable {
+		markItemMovie(item)
+	}
+	for _, sub := range active {
+		if !sub.Enabled || sub.State == subscription.StatePaused {
+			continue
+		}
+		for index := range movies {
+			if matched, _ := sub.MatchMovie(movies[index]); matched {
+				needed[movies[index].ID] = true
+			}
+		}
+	}
+	if len(needed) == 0 {
+		return nil
+	}
+
 	resourceMap := map[string][]domain.Resource{}
 	embyMap := map[string][]domain.EmbyItem{}
 	for index := range movies {
 		movie := movies[index]
+		if !needed[movie.ID] {
+			continue
+		}
 		resources, err := a.Store.ResourcesForMovie(ctx, movie.ID)
 		if err != nil {
 			a.Logger.Warn("subscription ingest could not read resources", "movie_id", movie.ID,
@@ -259,57 +314,45 @@ func (a *App) OnResourcesIngested(ctx context.Context, movieIDs []string, resour
 		}
 	}
 
-	waiting, err := a.Store.WaitingSubscriptionItemsForMovies(ctx, movieIDs, codes)
-	if err != nil {
-		a.Logger.Warn("subscription ingest could not list waiting items", "error", proxy.RedactText(err.Error()))
-	} else {
-		for _, item := range waiting {
-			sub := loadSubscription(item.SubscriptionID)
-			if sub == nil {
-				continue
-			}
-			movie := movieByID[item.MovieID]
-			if movie == nil {
-				movie = movieByCode[strings.ToUpper(strings.TrimSpace(item.Code))]
-			}
-			if movie == nil {
-				continue
-			}
-			evaluate(sub, *movie)
+	for _, item := range waiting {
+		sub := loadSubscription(item.SubscriptionID)
+		if sub == nil {
+			continue
 		}
+		movie := movieByID[item.MovieID]
+		if movie == nil {
+			movie = movieByCode[strings.ToUpper(strings.TrimSpace(item.Code))]
+		}
+		if movie == nil {
+			continue
+		}
+		evaluate(sub, *movie)
 	}
 
 	// A title already delivered and settled in Emby can still be upgraded when
 	// a higher-tier resource enters the pool. Evaluate those items too so the
 	// upgrade ladder is driven by ingestion, not only by the scheduler.
-	upgradeable, upgradeErr := a.Store.UpgradeableSubscriptionItemsForMovies(ctx, movieIDs, codes)
-	if upgradeErr != nil {
-		a.Logger.Warn("subscription ingest could not list upgradeable items", "error", proxy.RedactText(upgradeErr.Error()))
-	} else {
-		for _, item := range upgradeable {
-			sub := loadSubscription(item.SubscriptionID)
-			if sub == nil {
-				continue
-			}
-			movie := movieByID[item.MovieID]
-			if movie == nil {
-				movie = movieByCode[strings.ToUpper(strings.TrimSpace(item.Code))]
-			}
-			if movie == nil {
-				continue
-			}
-			evaluate(sub, *movie)
+	for _, item := range upgradeable {
+		sub := loadSubscription(item.SubscriptionID)
+		if sub == nil {
+			continue
 		}
+		movie := movieByID[item.MovieID]
+		if movie == nil {
+			movie = movieByCode[strings.ToUpper(strings.TrimSpace(item.Code))]
+		}
+		if movie == nil {
+			continue
+		}
+		evaluate(sub, *movie)
 	}
 
-	active, err := a.Store.ActiveEventDrivenSubscriptions(ctx)
-	if err != nil {
-		a.Logger.Warn("subscription ingest could not list active subscriptions", "error", proxy.RedactText(err.Error()))
-		return nil
-	}
 	for index := range active {
 		sub := &active[index]
 		for movieIndex := range movies {
+			if !needed[movies[movieIndex].ID] {
+				continue
+			}
 			evaluate(sub, movies[movieIndex])
 		}
 	}

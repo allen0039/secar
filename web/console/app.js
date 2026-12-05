@@ -1168,10 +1168,33 @@ function renderCollectionFilterOptions(items, availableSources = [], facets = {}
   }
 }
 
-function renderCollectionPagination(total, pages) {
+function renderCollectionPagination(total, pages, hasMore = false, totalUnknown = false) {
   const node = q("#collect-pagination");
   if (!node) return;
   clear(node);
+  if (totalUnknown) {
+    const filters = state.collection;
+    node.hidden = filters.page <= 1 && !hasMore;
+    if (node.hidden) return;
+    const previous = el("button", { className: "button ghost small-button", type: "button", text: "上一页" });
+    previous.disabled = filters.page <= 1;
+    previous.addEventListener("click", () => {
+      filters.page = Math.max(1, filters.page - 1);
+      loadCollectionResults().catch(reportError);
+    });
+    const next = el("button", { className: "button ghost small-button", type: "button", text: "下一页" });
+    next.disabled = !hasMore;
+    next.addEventListener("click", () => {
+      if (!filters.hasMore) return;
+      filters.page += 1;
+      loadCollectionResults().catch(reportError);
+    });
+    node.append(previous, next, el("span", {
+      className: "pagination-meta",
+      text: `第 ${filters.page} 页 · ${hasMore ? "还有更多" : "已到末页"}`,
+    }));
+    return;
+  }
   node.hidden = total === 0;
   if (!total) return;
   const filters = state.collection;
@@ -1224,11 +1247,13 @@ function applyCollectionFilters() {
   }
   const summary = q("#collect-filter-summary");
   if (summary) {
-    summary.textContent = filters.total
-      ? `当前筛选共 ${Number(filters.total || 0).toLocaleString("zh-CN")} 帖`
-      : "";
+    summary.textContent = filters.totalUnknown
+      ? `当前第 ${filters.page} 页${filters.hasMore ? "，还有更多结果" : ""}`
+      : filters.total
+        ? `当前筛选共 ${Number(filters.total || 0).toLocaleString("zh-CN")} 帖`
+        : "";
   }
-  renderCollectionPagination(filters.total, filters.pages);
+  renderCollectionPagination(filters.total, filters.pages, filters.hasMore, filters.totalUnknown);
 }
 
 function renderCollectionResults(data) {
@@ -1236,7 +1261,10 @@ function renderCollectionResults(data) {
   state.collection.items = items;
   state.collection.page = Number(data?.page) || 1;
   state.collection.pages = Math.max(1, Number(data?.pages) || 1);
-  state.collection.total = Number(data?.total) || 0;
+  const rawTotal = Number(data?.total);
+  state.collection.totalUnknown = !Number.isFinite(rawTotal) || rawTotal < 0;
+  state.collection.total = rawTotal > 0 ? rawTotal : 0;
+  state.collection.hasMore = Boolean(data?.has_more);
   state.collection.loaded = true;
   if (!state.collection.sources.length) state.collection.sources = data?.sources || [];
   renderCollectionFilterOptions(items, state.collection.sources, state.collection.facets);
@@ -1317,6 +1345,7 @@ async function loadCollectionResults() {
       page_size: String(filters.pageSize),
       sort: filters.sort,
       summary: "0",
+      count: "0",
     });
     if (filters.query.trim()) params.set("q", filters.query.trim());
     let source = filters.source;

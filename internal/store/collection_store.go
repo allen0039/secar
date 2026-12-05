@@ -25,6 +25,19 @@ type CollectionPostQuery struct {
 	Sort         string
 	Page         int
 	PageSize     int
+	// SkipCount switches the page to "fetch pageSize+1 rows and report
+	// HasMore" mode. The console list uses it because pagination needs only
+	// the next-page signal, while callers that need an exact total (exports,
+	// external API consumers) keep the default exact count.
+	SkipCount bool
+}
+
+// CollectionPage is one page of pool posts. Total is -1 when the caller asked
+// to skip the exact count; HasMore is then authoritative for pagination.
+type CollectionPage struct {
+	Posts   []domain.ContentPost
+	Total   int
+	HasMore bool
 }
 
 type CollectionForumFacet struct {
@@ -83,9 +96,18 @@ func (s *Store) RecentContentPostsForSources(ctx context.Context, sourceIDs []st
 }
 
 func (s *Store) CollectionPosts(ctx context.Context, query CollectionPostQuery) ([]domain.ContentPost, int, error) {
+	page, err := s.CollectionPostsPage(ctx, query)
+	if err != nil {
+		return nil, 0, err
+	}
+	return page.Posts, page.Total, nil
+}
+
+func (s *Store) CollectionPostsPage(ctx context.Context, query CollectionPostQuery) (CollectionPage, error) {
+	empty := CollectionPage{Posts: []domain.ContentPost{}, Total: 0}
 	filter, args := collectionSourceFilter(query.SourceIDs)
 	if filter == "" {
-		return []domain.ContentPost{}, 0, nil
+		return empty, nil
 	}
 	where := []string{"p.source_id IN (" + filter + ")"}
 	add := func(value any) string {
@@ -174,15 +196,24 @@ func (s *Store) CollectionPosts(ctx context.Context, query CollectionPostQuery) 
 		fromSQL = "candidates c JOIN content_posts p ON p.id = c.id"
 		whereSQL = "TRUE"
 	}
-	var total int
-	if err := s.db.QueryRowContext(ctx,
-		prefix+`SELECT count(*) FROM `+fromSQL+` WHERE `+whereSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	total := 0
+	if !query.SkipCount {
+		if err := s.db.QueryRowContext(ctx,
+			prefix+`SELECT count(*) FROM `+fromSQL+` WHERE `+whereSQL, args...).Scan(&total); err != nil {
+			return empty, err
+		}
 	}
-	args = append(args, pageSize, (page-1)*pageSize)
+	limit := pageSize
+	if query.SkipCount {
+		// One extra row reveals whether a further page exists without counting
+		// the whole filtered set.
+		limit = pageSize + 1
+	}
+	args = append(args, limit, (page-1)*pageSize)
 	rows, err := s.db.QueryContext(ctx, prefix+`
 		SELECT p.id, p.source_id, p.external_id, coalesce(p.forum_id,''), p.title, p.url,
-			coalesce(p.author,''), coalesce(p.published_at,''), coalesce(p.body_text,''),
+			coalesce(p.author,''), coalesce(p.published_at,''),
+			left(coalesce(p.body_text,''), 1200),
 			p.content_hash, coalesce(p.parse_warnings_json,'[]'::jsonb)::text,
 			coalesce(p.metadata_json,'{}'::jsonb)::text, p.fetched_at
 		FROM `+fromSQL+`
@@ -190,7 +221,7 @@ func (s *Store) CollectionPosts(ctx context.Context, query CollectionPostQuery) 
 		ORDER BY `+orderBy+`
 		LIMIT $`+strconv.Itoa(len(args)-1)+` OFFSET $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
-		return nil, 0, err
+		return empty, err
 	}
 	defer rows.Close()
 	posts := []domain.ContentPost{}
@@ -201,7 +232,7 @@ func (s *Store) CollectionPosts(ctx context.Context, query CollectionPostQuery) 
 			&post.ID, &post.SourceID, &post.ExternalID, &forumID, &post.Title, &post.URL,
 			&author, &published, &body, &post.ContentHash, &warningsJSON, &metadataJSON, &post.FetchedAt,
 		); err != nil {
-			return nil, 0, err
+			return empty, err
 		}
 		post.ForumID = forumID
 		post.Author = author
@@ -211,7 +242,18 @@ func (s *Store) CollectionPosts(ctx context.Context, query CollectionPostQuery) 
 		decodeContentPostMetadata(metadataJSON, &post)
 		posts = append(posts, post)
 	}
-	return posts, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return empty, err
+	}
+	hasMore := false
+	if query.SkipCount {
+		hasMore = len(posts) > pageSize
+		if hasMore {
+			posts = posts[:pageSize]
+		}
+		total = -1
+	}
+	return CollectionPage{Posts: posts, Total: total, HasMore: hasMore}, nil
 }
 
 func (s *Store) CollectionForumFacets(ctx context.Context, sourceIDs []string) ([]CollectionForumFacet, error) {
@@ -240,6 +282,73 @@ func (s *Store) CollectionForumFacets(ctx context.Context, sourceIDs []string) (
 		facets = append(facets, facet)
 	}
 	return facets, rows.Err()
+}
+
+// ResourcesForPosts loads the resources for a whole page in one query instead
+// of one ResourcesForPost call per card. The result is keyed by post id.
+func (s *Store) ResourcesForPosts(ctx context.Context, postIDs []string) (map[string][]domain.Resource, error) {
+	out := map[string][]domain.Resource{}
+	unique := make([]string, 0, len(postIDs))
+	seen := map[string]bool{}
+	for _, id := range postIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(unique))
+	args := make([]any, len(unique))
+	for index, id := range unique {
+		placeholders[index] = "$" + strconv.Itoa(index+1)
+		args[index] = id
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT links.post_id, r.id, r.source_id, coalesce(r.post_id,''), coalesce(r.movie_id,''),
+			r.asset_type, r.uri_hash, coalesce(r.infohash,''), coalesce(r.ed2k_hash,''),
+			coalesce(r.torrent_sha1,''), coalesce(r.name,''), coalesce(r.size_bytes,0),
+			coalesce(r.quality_json,'[]'::jsonb)::text, coalesce(r.subtitle_json,'[]'::jsonb)::text,
+			coalesce(r.published_at,''), coalesce(r.metadata_json,'{}'::jsonb)::text,
+			r.created_at, coalesce(p.body_text,'')
+		FROM (
+			SELECT post_id, id AS resource_id FROM resources
+			WHERE post_id IN (`+strings.Join(placeholders, ",")+`)
+			UNION
+			SELECT link.post_id, link.resource_id FROM resource_posts link
+			WHERE link.post_id IN (`+strings.Join(placeholders, ",")+`)
+		) links
+		JOIN resources r ON r.id = links.resource_id
+		LEFT JOIN content_posts p ON p.id = r.post_id
+		ORDER BY links.post_id, r.created_at, r.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var postID string
+		var resource domain.Resource
+		var qualityJSON, subtitleJSON, metadataJSON, body string
+		if err := rows.Scan(&postID, &resource.ID, &resource.SourceID, &resource.PostID,
+			&resource.MovieID, &resource.AssetType, &resource.URIHash, &resource.Infohash,
+			&resource.ED2KHash, &resource.TorrentSHA1, &resource.Name, &resource.SizeBytes,
+			&qualityJSON, &subtitleJSON, &resource.PublishedAt, &metadataJSON,
+			&resource.CreatedAt, &body); err != nil {
+			return nil, err
+		}
+		resource.BodyText = body
+		resource.Attachment = resource.Name
+		_ = json.Unmarshal([]byte(qualityJSON), &resource.Quality)
+		_ = json.Unmarshal([]byte(subtitleJSON), &resource.Subtitles)
+		if metadataJSON != "" {
+			_ = json.Unmarshal([]byte(metadataJSON), &resource.Metadata)
+		}
+		out[postID] = append(out[postID], resource)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) ResourcesForPost(ctx context.Context, postID string) ([]domain.Resource, error) {
