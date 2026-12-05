@@ -81,11 +81,16 @@ func configureAPIUpgradeEmby(t *testing.T, env *testEnvironment, live map[string
 
 func seedActiveUpgradeEmby(t *testing.T, env *testEnvironment, movieID, embyID, code string) {
 	t.Helper()
+	fingerprint := env.app.EmbyConnectionFingerprint()
+	if fingerprint == "" {
+		t.Fatal("upgrade fixture needs an enabled Emby connection")
+	}
 	item := &domain.EmbyItem{
 		EmbyID: embyID, Name: code, Code: code, MovieID: movieID,
 		VersionTier: 2, Status: "active",
-		Path:         "/mnt/" + code + "/v2_zh_sub_apitok/a.strm",
-		MediaSources: []domain.EmbyMediaSource{{Path: "/mnt/" + code + "/v2_zh_sub_apitok/a.strm"}},
+		Path:                  "/mnt/" + code + "/v2_zh_sub_apitok/a.strm",
+		MediaSources:          []domain.EmbyMediaSource{{Path: "/mnt/" + code + "/v2_zh_sub_apitok/a.strm"}},
+		ConnectionFingerprint: fingerprint,
 	}
 	if err := env.app.Store.UpsertEmbyItem(context.Background(), item); err != nil {
 		t.Fatal(err)
@@ -186,6 +191,22 @@ func TestUpgradeAPIConfirmDismissRetry(t *testing.T) {
 	status, _, _ = env.request(t, http.MethodPost, "/api/upgrades/"+unsafe.ID+"/confirm-cleanup", nil, token)
 	if status != http.StatusUnprocessableEntity {
 		t.Fatalf("unsafe confirm status=%d", status)
+	}
+
+	// A row without a connection fingerprint cannot be attributed to the
+	// current Emby, so it must not authorize cleanup either.
+	unattributed := seedUpgradeCleanupAPI(t, env, "SSIS-117", domain.UpgradePendingConfirm, nil)
+	if err := env.app.Store.UpsertEmbyItem(context.Background(), &domain.EmbyItem{
+		EmbyID: "emby-new-SSIS-117", Name: "SSIS-117", Code: "SSIS-117",
+		MovieID: unattributed.MovieID, VersionTier: 2, Status: "active",
+		Path:         "/mnt/SSIS-117/v2_zh_sub_apitok/a.strm",
+		MediaSources: []domain.EmbyMediaSource{{Path: "/mnt/SSIS-117/v2_zh_sub_apitok/a.strm"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, _, _ = env.request(t, http.MethodPost, "/api/upgrades/"+unattributed.ID+"/confirm-cleanup", nil, token)
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("unattributed confirm status=%d", status)
 	}
 
 	// Dismiss keeps both versions and moves the row to dismissed.
