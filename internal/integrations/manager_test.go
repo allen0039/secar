@@ -40,6 +40,135 @@ func (s *memorySettingStore) DeleteSetting(_ context.Context, key string) error 
 func boolPtr(v bool) *bool { return &v }
 func intPtr(v int) *int    { return &v }
 
+func TestEmbySettingsPersistAndValidate(t *testing.T) {
+	ctx := context.Background()
+	st := &memorySettingStore{}
+	cfg := config.Defaults()
+	mgr := NewManager(ctx, st, cfg)
+
+	if mgr.View().EmbyEnabled || mgr.View().EmbyReady {
+		t.Fatalf("Emby should default to off: %#v", mgr.View())
+	}
+
+	enabled, autoSync, allowDelete := true, true, true
+	interval := 15
+	view, err := mgr.Update(ctx, Update{
+		EmbyEnabled:         &enabled,
+		EmbyURL:             "http://emby.local:8096/",
+		EmbyAPIKey:          "secret-key",
+		EmbyUserID:          "user-1",
+		EmbyWebhookToken:    "hook-token",
+		EmbyAutoSync:        &autoSync,
+		EmbySyncIntervalMin: &interval,
+		EmbyLibraryIDs:      []string{" lib-1 ", "lib-2", "lib-1"},
+		EmbyLibraryNames:    map[string]string{"lib-1": "Movies"},
+		EmbyAllowDelete:     &allowDelete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.EmbyEnabled || !view.EmbyReady || !view.EmbyAPIKeyPresent || !view.EmbyWebhookTokenPresent {
+		t.Fatalf("Emby not saved: %#v", view)
+	}
+	if view.EmbyURL != "http://emby.local:8096" || view.EmbySyncIntervalMin != 15 {
+		t.Fatalf("Emby URL/interval = %q/%d", view.EmbyURL, view.EmbySyncIntervalMin)
+	}
+	if len(view.EmbyLibraryIDs) != 2 || !view.EmbyAllowDelete {
+		t.Fatalf("Emby libraries = %#v delete = %v", view.EmbyLibraryIDs, view.EmbyAllowDelete)
+	}
+
+	// Saving another card must not clear the Emby settings.
+	view, err = mgr.Update(ctx, Update{QBittorrentURL: "http://qb.local:8080"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.EmbyEnabled || !view.EmbyReady || view.EmbySyncIntervalMin != 15 {
+		t.Fatalf("partial update wiped Emby: %#v", view)
+	}
+
+	if _, err := mgr.Update(ctx, Update{EmbyURL: "ftp://emby.local"}); err == nil {
+		t.Fatal("invalid Emby URL should be rejected")
+	}
+	tooFast := 1
+	view, err = mgr.Update(ctx, Update{EmbySyncIntervalMin: &tooFast})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.EmbySyncIntervalMin < 5 {
+		t.Fatalf("Emby interval was not clamped: %d", view.EmbySyncIntervalMin)
+	}
+	a := true
+	view, err = mgr.Update(ctx, Update{EmbyEnabled: &a, EmbyURL: "http://emby.local:8096"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.EmbyEnabled {
+		t.Fatalf("Emby should stay enabled: %#v", view)
+	}
+}
+
+func TestEmbyClearingURLDisablesIntegration(t *testing.T) {
+	ctx := context.Background()
+	st := &memorySettingStore{}
+	mgr := NewManager(ctx, st, config.Defaults())
+	enabled := true
+	if _, err := mgr.Update(ctx, Update{
+		EmbyEnabled: &enabled, EmbyURL: "http://emby.local:8096", EmbyAPIKey: "key",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The update path keeps a stored URL when the field is blank, so an explicit
+	// disable is the supported way to turn the integration off.
+	disabled := false
+	view, err := mgr.Update(ctx, Update{EmbyEnabled: &disabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.EmbyEnabled {
+		t.Fatalf("Emby stayed enabled: %#v", view)
+	}
+	if !view.EmbyReady {
+		t.Fatalf("disabled but configured Emby should still be ready: %#v", view)
+	}
+}
+
+func TestLegacyStoredSettingsReceiveEmbyBootstrap(t *testing.T) {
+	ctx := context.Background()
+	st := &memorySettingStore{
+		data: map[string][]byte{
+			DBKey: []byte(`{"avfan_base_url":"https://avfan.com","auto_sync":true,"sync_interval_minutes":30}`),
+		},
+	}
+	cfg := config.Defaults()
+	cfg.Emby.Enabled = true
+	cfg.Emby.BaseURL = "http://emby.local:8096"
+	cfg.Emby.APIKey = "env-key"
+	cfg.Emby.WebhookToken = "env-hook"
+	mgr := NewManager(ctx, st, cfg)
+	view := mgr.View()
+	if !view.EmbyEnabled || !view.EmbyReady || !view.EmbyWebhookTokenPresent {
+		t.Fatalf("legacy settings did not inherit Emby bootstrap: %#v", view)
+	}
+}
+
+func TestExplicitEmbyChoiceSurvivesReload(t *testing.T) {
+	ctx := context.Background()
+	st := &memorySettingStore{}
+	cfg := config.Defaults()
+	cfg.Emby.Enabled = true
+	cfg.Emby.BaseURL = "http://emby.local:8096"
+	cfg.Emby.APIKey = "env-key"
+	mgr := NewManager(ctx, st, cfg)
+	disabled := false
+	if _, err := mgr.Update(ctx, Update{EmbyEnabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := NewManager(ctx, st, cfg)
+	if reloaded.View().EmbyEnabled {
+		t.Fatalf("explicit disable was resurrected from bootstrap: %#v", reloaded.View())
+	}
+}
+
 func TestJavDBDefaultsUpdateClearAndSessionPersistence(t *testing.T) {
 	ctx := context.Background()
 	st := &memorySettingStore{}

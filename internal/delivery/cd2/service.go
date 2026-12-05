@@ -228,6 +228,63 @@ func (s *Service) validate(movie domain.Movie, resource domain.Resource, savePat
 	return hash, savePath, nil
 }
 
+// DeleteFile removes one file or directory from CloudDrive2. The path is
+// validated defensively before it reaches the RPC: an upgrade cleanup must
+// never be able to delete outside the configured save root or climb with "..".
+func (s *Service) DeleteFile(ctx context.Context, cloudPath string) error {
+	if err := s.validateDeletePath(cloudPath); err != nil {
+		return err
+	}
+	result, err := authorizedCall(s, ctx, func(callCtx context.Context) (*cd2pb.FileOperationResult, error) {
+		return s.client.DeleteFile(callCtx, &cd2pb.FileRequest{Path: cloudPath})
+	})
+	if err != nil {
+		return mapGRPCError(err, "CloudDrive2 delete")
+	}
+	if result == nil || !result.GetSuccess() {
+		message := safeRemoteMessage(result.GetErrorMessage())
+		if message == "" {
+			message = "CloudDrive2 rejected the delete request"
+		}
+		return &Error{Kind: fetch.ParseError, Message: message}
+	}
+	return nil
+}
+
+func (s *Service) validateDeletePath(cloudPath string) error {
+	path := strings.TrimSpace(cloudPath)
+	if path == "" {
+		return errors.New("CloudDrive2 delete path is required")
+	}
+	if !strings.HasPrefix(path, "/") {
+		return errors.New("CloudDrive2 delete path must be absolute")
+	}
+	if path == "/" {
+		return errors.New("CloudDrive2 delete path must not be the filesystem root")
+	}
+	if strings.Contains(path, `\`) {
+		return errors.New("CloudDrive2 delete path must use forward slashes")
+	}
+	for _, char := range path {
+		if char < 0x20 || char == 0x7f {
+			return errors.New("CloudDrive2 delete path contains control characters")
+		}
+	}
+	for _, segment := range strings.Split(path, "/") {
+		if segment == ".." {
+			return errors.New("CloudDrive2 delete path must not contain '..'")
+		}
+	}
+	root := strings.TrimSpace(s.cfg.SaveRoot)
+	if root != "" && root != "/" {
+		root = strings.TrimRight(root, "/")
+		if path == root || !strings.HasPrefix(path, root+"/") {
+			return errors.New("CloudDrive2 delete path must be beneath the configured save root")
+		}
+	}
+	return nil
+}
+
 func (s *Service) apply(ctx context.Context, movie domain.Movie, resource domain.Resource, hash, savePath string) (*ApplyResult, error) {
 	deliveryKey := delivery.DeliveryKey(TargetID, resource)
 	job, _, err := s.cfg.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{

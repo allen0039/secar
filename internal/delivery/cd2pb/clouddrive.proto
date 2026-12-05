@@ -15,6 +15,9 @@ service CloudDriveFileSrv {
   rpc GetToken(GetTokenRequest) returns (JWTToken) {}
   rpc AddOfflineFiles(AddOfflineFileRequest) returns (FileOperationResult) {}
   rpc ListOfflineFilesByPath(FileRequest) returns (OfflineFileListResult) {}
+  // Deletes one file or directory. Used by the upgrade cleanup path; callers
+  // must validate the path before invoking it.
+  rpc DeleteFile(FileRequest) returns (FileOperationResult) {}
 }
 
 // GetTokenRequest mirrors CloudDrive2's public login exchange. Accounts with

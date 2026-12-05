@@ -73,9 +73,11 @@ type ConnectivityResult struct {
 // and Host is reduced to host:port so credentials never reach the browser.
 func (a *App) ConnectivityTargets() []ConnectivityTarget {
 	integrations := a.Integrations.Settings()
+	effectiveEmby := a.EffectiveEmbySettings()
+	embyVisible := !a.Config.Emby.EnabledSet || effectiveEmby.Enabled
 	embyURL := ""
-	if !a.Config.Emby.EnabledSet || a.Config.Emby.Enabled {
-		embyURL = firstNonEmptyURL(a.Config.Emby.BaseURL, sourceBaseURL(a.Config, "emby"))
+	if embyVisible {
+		embyURL = firstNonEmptyURL(effectiveEmby.BaseURL, sourceBaseURL(a.Config, "emby"))
 	}
 	targets := []ConnectivityTarget{
 		{
@@ -137,7 +139,7 @@ func (a *App) ConnectivityTargets() []ConnectivityTarget {
 		target.Configured = true
 		target.Host = host
 	}
-	if a.Config.Emby.EnabledSet && !a.Config.Emby.Enabled {
+	if !embyVisible {
 		targets = targets[:len(targets)-1]
 	}
 	return targets

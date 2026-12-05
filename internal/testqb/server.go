@@ -17,12 +17,13 @@ import (
 )
 
 type Request struct {
-	Method    string `json:"method"`
-	Path      string `json:"path"`
-	Status    int    `json:"status"`
-	Hash      string `json:"hash,omitempty"`
-	AssetType string `json:"asset_type,omitempty"`
-	SavePath  string `json:"save_path,omitempty"`
+	Method      string `json:"method"`
+	Path        string `json:"path"`
+	Status      int    `json:"status"`
+	Hash        string `json:"hash,omitempty"`
+	DeleteFiles bool   `json:"delete_files,omitempty"`
+	AssetType   string `json:"asset_type,omitempty"`
+	SavePath    string `json:"save_path,omitempty"`
 }
 
 type torrent struct {
@@ -160,6 +161,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.handleAdd(w, r)
 	case r.URL.Path == "/api/v2/torrents/info":
 		s.handleInfo(w, r)
+	case r.URL.Path == "/api/v2/torrents/delete":
+		s.handleDelete(w, r)
 	default:
 		s.record(Request{Method: r.Method, Path: r.URL.Path, Status: http.StatusNotFound})
 		http.NotFound(w, r)
@@ -248,6 +251,22 @@ func (s *Server) handleAdd(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.record(Request{Method: r.Method, Path: r.URL.Path, Status: http.StatusOK,
 		Hash: hash, AssetType: assetType, SavePath: savePath})
+	_, _ = io.WriteString(w, "Ok.")
+}
+
+func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || r.ParseForm() != nil {
+		s.record(Request{Method: r.Method, Path: r.URL.Path, Status: http.StatusBadRequest})
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
+	hash := strings.ToLower(strings.TrimSpace(r.Form.Get("hashes")))
+	deleteFiles := strings.EqualFold(r.Form.Get("deleteFiles"), "true")
+	s.mu.Lock()
+	delete(s.torrents, hash)
+	s.mu.Unlock()
+	s.record(Request{Method: r.Method, Path: r.URL.Path, Status: http.StatusOK,
+		Hash: hash, DeleteFiles: deleteFiles})
 	_, _ = io.WriteString(w, "Ok.")
 }
 

@@ -299,7 +299,7 @@ func (s *Server) movieResources(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	inLibrary := false
-	if s.App.Config.Emby.Enabled {
+	if s.App.EffectiveEmbySettings().Enabled {
 		if value, err := s.App.Store.EmbyInLibrary(r.Context(), movie.ID); err == nil {
 			inLibrary = value
 		}
@@ -654,8 +654,26 @@ func (s *Server) testIntegration(w http.ResponseWriter, r *http.Request) {
 			"latency_ms": latency.Milliseconds(),
 		})
 		return
+	case "emby":
+		client, err := s.App.EmbyClient()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "emby_not_ready", proxy.RedactText(err.Error()))
+			return
+		}
+		info, err := client.TestConnection(r.Context())
+		if err != nil {
+			s.fetchOrInternalError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"latency_ms":  time.Since(start).Milliseconds(),
+			"server_name": info.ServerName,
+			"version":     info.Version,
+		})
+		return
 	default:
-		writeError(w, http.StatusBadRequest, "invalid_target", "integration target must be qbittorrent, cd2, javdb, or flaresolverr")
+		writeError(w, http.StatusBadRequest, "invalid_target", "integration target must be qbittorrent, cd2, javdb, flaresolverr, or emby")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency_ms": time.Since(start).Milliseconds()})

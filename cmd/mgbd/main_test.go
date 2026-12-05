@@ -85,7 +85,7 @@ func TestAuthMiddlewareWebhookExemptionIsNarrow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	protected := auth.wrap(next, true)
+	protected := auth.wrap(next, func() bool { return true })
 	cases := []struct {
 		name   string
 		method string
@@ -118,7 +118,7 @@ func TestAuthMiddlewareWebhookExemptionIsNarrow(t *testing.T) {
 		})
 	}
 
-	withoutExemption := auth.wrap(next, false)
+	withoutExemption := auth.wrap(next, func() bool { return false })
 	recorder := httptest.NewRecorder()
 	withoutExemption.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/emby/webhook", nil))
 	if recorder.Code != http.StatusUnauthorized {
@@ -136,7 +136,7 @@ func TestSessionLoginFlow(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	auth.now = func() time.Time { return now }
-	protected := auth.wrap(next, false)
+	protected := auth.wrap(next, func() bool { return false })
 
 	fetchLoginCSRF := func(t *testing.T) (string, *http.Cookie) {
 		t.Helper()

@@ -1654,6 +1654,10 @@ td small { display: block; color: var(--muted); font-size: .67rem; max-width: 34
   font-weight: 700;
 }
 .setting-field-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .78rem; }
+.emby-library-list { display: grid; gap: .4rem; }
+.emby-library-list .switch-row.compact { padding: .44rem .6rem; }
+.emby-library-list .switch-text b { font-size: .74rem; }
+.emby-library-list .switch-text small { font-family: var(--font-mono, monospace); }
 
 .setting-actions { display: flex; align-items: center; justify-content: flex-start; gap: .55rem; flex-wrap: wrap; }
 .setting-actions .button .icon { width: .95rem; height: .95rem; }

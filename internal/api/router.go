@@ -163,6 +163,8 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Get("/archive/runs", s.listArchiveRuns)
 		apiRouter.Post("/archive/extract", s.extractArchives)
 		apiRouter.Get("/emby/items", s.listEmbyItems)
+		apiRouter.Get("/emby/libraries", s.listEmbyLibraries)
+		apiRouter.Get("/emby/events", s.listEmbyEvents)
 		apiRouter.Post("/emby/sync", s.syncEmby)
 		apiRouter.Get("/movies/{id}/emby", s.movieEmbyItems)
 		apiRouter.Post("/movies/{id}/cover/repair", s.repairMovieCover)

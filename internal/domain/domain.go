@@ -207,19 +207,70 @@ type DeliveryCapability struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
+type EmbyMediaStream struct {
+	Type         string `json:"type,omitempty"`
+	Codec        string `json:"codec,omitempty"`
+	Language     string `json:"language,omitempty"`
+	Title        string `json:"title,omitempty"`
+	DisplayTitle string `json:"display_title,omitempty"`
+	Width        int    `json:"width,omitempty"`
+	Height       int    `json:"height,omitempty"`
+	IsExternal   bool   `json:"is_external,omitempty"`
+}
+
+type EmbyMediaSource struct {
+	ID           string            `json:"id,omitempty"`
+	Name         string            `json:"name,omitempty"`
+	Path         string            `json:"path,omitempty"`
+	Size         int64             `json:"size,omitempty"`
+	Container    string            `json:"container,omitempty"`
+	MediaStreams []EmbyMediaStream `json:"media_streams,omitempty"`
+}
+
 type EmbyItem struct {
-	ID             string            `json:"id"`
-	EmbyID         string            `json:"emby_id"`
-	Name           string            `json:"name"`
-	Path           string            `json:"path,omitempty"`
-	Code           string            `json:"code,omitempty"`
-	MovieID        string            `json:"movie_id,omitempty"`
-	ProviderIDs    map[string]string `json:"provider_ids,omitempty"`
-	ProductionYear int               `json:"production_year,omitempty"`
-	PremiereDate   string            `json:"premiere_date,omitempty"`
-	DateCreated    string            `json:"date_created,omitempty"`
-	LastSeenAt     time.Time         `json:"last_seen_at"`
-	UpdatedAt      time.Time         `json:"updated_at"`
+	ID                 string            `json:"id"`
+	EmbyID             string            `json:"emby_id"`
+	Name               string            `json:"name"`
+	Path               string            `json:"path,omitempty"`
+	Code               string            `json:"code,omitempty"`
+	MovieID            string            `json:"movie_id,omitempty"`
+	LibraryID          string            `json:"library_id,omitempty"`
+	ProviderIDs        map[string]string `json:"provider_ids,omitempty"`
+	ProductionYear     int               `json:"production_year,omitempty"`
+	PremiereDate       string            `json:"premiere_date,omitempty"`
+	DateCreated        string            `json:"date_created,omitempty"`
+	MediaSources       []EmbyMediaSource `json:"media_sources,omitempty"`
+	Tags               []string          `json:"tags,omitempty"`
+	Genres             []string          `json:"genres,omitempty"`
+	VersionTier        int               `json:"version_tier,omitempty"`
+	VersionProfile     map[string]any    `json:"version_profile,omitempty"`
+	IsStrm             bool              `json:"is_strm,omitempty"`
+	FileSize           int64             `json:"file_size,omitempty"`
+	ContentFingerprint string            `json:"content_fingerprint,omitempty"`
+	Status             string            `json:"status,omitempty"`
+	RemovedAt          *time.Time        `json:"removed_at,omitempty"`
+	RemovalCause       string            `json:"removal_cause,omitempty"`
+	LastSyncRunID      string            `json:"last_sync_run_id,omitempty"`
+	LastSeenAt         time.Time         `json:"last_seen_at"`
+	UpdatedAt          time.Time         `json:"updated_at"`
+}
+
+// EmbyEvent is one entry in the media-library changelog. It records arrivals,
+// version changes and removals so the console can show a readable stream and
+// Phase 2 can react to library changes.
+type EmbyEvent struct {
+	ID        string         `json:"id"`
+	EmbyID    string         `json:"emby_id,omitempty"`
+	MovieID   string         `json:"movie_id,omitempty"`
+	Code      string         `json:"code,omitempty"`
+	EventType string         `json:"event_type"`
+	Source    string         `json:"source,omitempty"`
+	Cause     string         `json:"cause,omitempty"`
+	Path      string         `json:"path,omitempty"`
+	OldTier   int            `json:"old_tier,omitempty"`
+	NewTier   int            `json:"new_tier,omitempty"`
+	Details   map[string]any `json:"details,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
 }
 
 type EmbyStats struct {

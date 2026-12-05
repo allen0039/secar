@@ -1705,9 +1705,12 @@ async function openMovie(id) {
   clear(content);
   content.append(el("p", { className: "loading-block", text: "正在读取影片与资源…" }));
   try {
-    const data = await api(`/api/movies/${encodeURIComponent(id)}/resources`);
+    const [data, embyData] = await Promise.all([
+      api(`/api/movies/${encodeURIComponent(id)}/resources`),
+      api(`/api/movies/${encodeURIComponent(id)}/emby`).catch(() => ({ items: [] })),
+    ]);
     if (detailMovieId !== id) return;
-    renderMovieDetail(data.movie, data.resources || [], Boolean(data.emby_in_library));
+    renderMovieDetail(data.movie, data.resources || [], Boolean(data.emby_in_library), embyData.items || []);
     api(`/api/movies/${encodeURIComponent(id)}/view`, {
       method: "POST",
       body: { event_type: "view", source: "console" },
@@ -1760,7 +1763,7 @@ function stepImagePreview(offset) {
   renderImagePreview();
 }
 
-function renderMovieDetail(movie, resources, embyInLibrary = false) {
+function renderMovieDetail(movie, resources, embyInLibrary = false, embyItems = []) {
   const content = q("#movie-detail");
   clear(content);
   const performers = normalizePerformers(movie);
@@ -1776,6 +1779,13 @@ function renderMovieDetail(movie, resources, embyInLibrary = false) {
   }).catch(reportError));
   codeRow.append(copyCode);
   if (embyInLibrary) codeRow.append(el("span", { className: "status-badge succeeded", text: "Emby 已入库" }));
+  for (const item of embyItems) {
+    const label = item.version_label || "未识别";
+    const parts = [label];
+    if (item.resolution) parts.push(item.resolution);
+    if (item.is_strm) parts.push("STRM");
+    codeRow.append(el("span", { className: "status-badge", text: parts.join(" · ") }));
+  }
   copy.append(codeRow);
   copy.append(el("h2", { id: "dialog-title", text: movie.title || "未命名影片" }));
   if (movie.rating) {
@@ -2655,6 +2665,7 @@ function renderArchiveRuns(items) {
 }
 
 async function loadHealth() {
+  loadEmbyHealth().catch(() => {});
   const container = q("#library-stats");
   if (!container) return;
   let counts = state.dashboard?.counts || null;
@@ -2676,6 +2687,82 @@ async function loadHealth() {
     el("span", { text: "本地影片" }),
     el("strong", { text: Number(counts.movies || 0).toLocaleString("zh-CN") }),
     el("small", { text: "已抓取并入库" })));
+}
+
+function embyTierLabel(tier) {
+  switch (Number(tier) || 0) {
+    case 1: return "普通版";
+    case 2: return "中文字幕";
+    case 3: return "无码破解";
+    case 4: return "无码破解+中字";
+    default: return "未识别";
+  }
+}
+
+function embyEventKindLabel(type) {
+  switch (type) {
+    case "added": return "入库";
+    case "updated": return "版本变化";
+    case "removed": return "移除";
+    default: return type || "变更";
+  }
+}
+
+async function loadEmbyHealth() {
+  const statsContainer = q("#emby-stats");
+  const eventContainer = q("#emby-event-list");
+  if (!statsContainer || !eventContainer) return;
+  const [statsResult, eventsResult] = await Promise.allSettled([
+    api("/api/emby/stats"),
+    api("/api/emby/events?limit=10"),
+  ]);
+  clear(statsContainer);
+  statsContainer.className = "stat-grid";
+  if (statsResult.status === "fulfilled") {
+    const stats = statsResult.value || {};
+    const coverage = Number(stats.coverage_percent || 0);
+    statsContainer.append(el("article", { className: "stat-card" },
+      el("span", { text: "库内条目" }),
+      el("strong", { text: Number(stats.items || 0).toLocaleString("zh-CN") }),
+      el("small", { text: `已关联 ${Number(stats.linked_movies || 0).toLocaleString("zh-CN")} 部影片` })));
+    statsContainer.append(el("article", { className: "stat-card" },
+      el("span", { text: "影片覆盖率" }),
+      el("strong", { text: `${coverage.toFixed(1)}%` }),
+      el("small", { text: `${Number(stats.movies_without_emby || 0).toLocaleString("zh-CN")} 部影片未入库` })));
+    statsContainer.append(el("article", { className: "stat-card" },
+      el("span", { text: "最近同步" }),
+      el("strong", { text: stats.last_sync_at ? formatTime(stats.last_sync_at) : "尚未同步" }),
+      el("small", { text: `${Number(stats.items_without_code || 0).toLocaleString("zh-CN")} 个条目未识别番号` })));
+  } else {
+    statsContainer.append(emptyState(statsResult.reason?.message || "读取 Emby 统计失败。"));
+  }
+
+  clear(eventContainer);
+  eventContainer.className = "compact-list";
+  if (eventsResult.status !== "fulfilled") {
+    eventContainer.append(emptyState(eventsResult.reason?.message || "读取媒体库变更失败。"));
+    return;
+  }
+  const events = eventsResult.value?.events || [];
+  if (!events.length) {
+    eventContainer.append(emptyState("还没有媒体库变更记录。"));
+    return;
+  }
+  for (const event of events) {
+    const kind = embyEventKindLabel(event.event_type);
+    const cause = event.cause === "upgrade_cleanup" ? "升级清理" : event.cause === "user_deleted" ? "用户删除" : "";
+    const tier = event.event_type === "updated"
+      ? `${embyTierLabel(event.old_tier)} → ${embyTierLabel(event.new_tier)}`
+      : embyTierLabel(event.event_type === "removed" ? event.old_tier : event.new_tier);
+    const identity = event.code || event.path || event.emby_id || "未知条目";
+    const detail = [tier, cause, event.source === "webhook" ? "Webhook" : event.source === "sync" ? "扫描" : ""]
+      .filter(Boolean).join(" · ");
+    eventContainer.append(el("div", { className: "compact-item" },
+      el("div", {},
+        el("b", { text: `${kind} · ${identity}` }),
+        el("small", { text: detail })),
+      el("small", { text: formatTime(event.created_at) })));
+  }
 }
 
 function editPushRule(rule) {
@@ -3431,6 +3518,7 @@ const settingsAnchorMap = {
   sources: "settings-section-sources",
   downloaders: "settings-section-downloaders",
   network: "settings-section-network",
+  emby: "settings-section-emby",
   account: "settings-section-account",
   appearance: "settings-section-appearance",
 };
@@ -3625,6 +3713,7 @@ function fillSettings(settings) {
   q("#setting-cd2-save").value = settings.cd2_save_dir || "";
   syncCD2AuthFields();
   q("#flaresolverr-endpoint").value = settings.flaresolverr_endpoint || "";
+  fillEmbySettings(settings);
   setCardStatus(
     q("#avfan-status"),
     settings.avfan_cookie_present ? "已登录" : "未配置登录态",
@@ -3656,6 +3745,150 @@ function fillSettings(settings) {
   );
   syncJavDBVisibility();
   if (settings.load_warning) toast(settings.load_warning, true);
+}
+
+function fillEmbySettings(settings) {
+  q("#setting-emby-enabled").checked = Boolean(settings.emby_enabled);
+  q("#setting-emby-url").value = settings.emby_url || "";
+  const apiKey = q("#setting-emby-api-key");
+  apiKey.value = "";
+  setSecretPlaceholder(apiKey, settings.emby_api_key_present, "已配置，留空表示不修改");
+  q("#setting-emby-user-id").value = settings.emby_user_id || "";
+  const webhookToken = q("#setting-emby-webhook-token");
+  webhookToken.value = "";
+  setSecretPlaceholder(webhookToken, settings.emby_webhook_token_present, "已配置，留空表示不修改");
+  q("#setting-emby-auto-sync").checked = Boolean(settings.emby_auto_sync);
+  q("#setting-emby-interval").value = settings.emby_sync_interval_minutes || 60;
+  q("#setting-emby-allow-delete").checked = Boolean(settings.emby_allow_delete);
+  renderEmbyLibraries(settings.emby_library_ids || [], settings.emby_library_names || {});
+  const configured = Boolean(settings.emby_ready);
+  const enabled = Boolean(settings.emby_enabled);
+  setCardStatus(
+    q("#emby-status"),
+    configured ? (enabled ? "已启用" : "已配置 · 未启用") : "未配置",
+    configured && enabled ? "is-configured" : "is-unconfigured",
+  );
+}
+
+// renderEmbyLibraries keeps the saved selection visible even before the Emby
+// server is reachable; "读取媒体库" later merges in the server's real list.
+function renderEmbyLibraries(ids, names) {
+  const container = q("#emby-library-list");
+  if (!container) return;
+  clear(container);
+  const selected = new Set((ids || []).map((id) => String(id)));
+  const entries = [];
+  const seen = new Set();
+  for (const id of selected) {
+    const key = String(id);
+    seen.add(key);
+    entries.push({ id: key, name: (names || {})[key] || key });
+  }
+  for (const [id, name] of Object.entries(names || {})) {
+    if (seen.has(String(id))) continue;
+    entries.push({ id: String(id), name: name || String(id) });
+  }
+  if (!entries.length) {
+    container.append(el("small", { className: "field-hint", text: "尚未读取媒体库；不选择表示监控全部电影库。" }));
+    return;
+  }
+  for (const entry of entries) {
+    const checkbox = el("input", { type: "checkbox", className: "switch-input" });
+    checkbox.checked = selected.has(entry.id);
+    checkbox.dataset.libraryId = entry.id;
+    checkbox.dataset.libraryName = entry.name || "";
+    container.append(el("label", { className: "switch-row compact" },
+      el("span", { className: "switch-text" },
+        el("b", { text: entry.name || entry.id }),
+        el("small", { text: entry.id })),
+      checkbox));
+  }
+}
+
+function embyLibrarySelection() {
+  const ids = [];
+  const names = {};
+  for (const input of qAll("#emby-library-list input[data-library-id]")) {
+    if (!input.checked) continue;
+    const id = input.dataset.libraryId || "";
+    if (!id) continue;
+    ids.push(id);
+    names[id] = input.dataset.libraryName || id;
+  }
+  return { ids, names };
+}
+
+// embyDraft owns only this card's fields; blank secrets are omitted so a save
+// never overwrites an encrypted API key or webhook token with an empty string.
+function embyDraft() {
+  const selection = embyLibrarySelection();
+  const patch = {
+    emby_enabled: q("#setting-emby-enabled").checked,
+    emby_url: q("#setting-emby-url").value.trim(),
+    emby_user_id: q("#setting-emby-user-id").value.trim(),
+    emby_auto_sync: q("#setting-emby-auto-sync").checked,
+    emby_sync_interval_minutes: Number(q("#setting-emby-interval").value) || 60,
+    emby_library_ids: selection.ids,
+    emby_library_names: selection.names,
+    emby_allow_delete: q("#setting-emby-allow-delete").checked,
+  };
+  const apiKey = q("#setting-emby-api-key").value.trim();
+  if (apiKey) patch.emby_api_key = apiKey;
+  const webhookToken = q("#setting-emby-webhook-token").value.trim();
+  if (webhookToken) patch.emby_webhook_token = webhookToken;
+  return patch;
+}
+
+function generateEmbyToken() {
+  const bytes = new Uint8Array(24);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+async function saveEmbyCard(button) {
+  const feedback = q("#emby-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    const draft = embyDraft();
+    await saveIntegrationPatch(draft);
+    showCardFeedback(feedback, draft.emby_enabled ? "Emby 配置已保存并生效。" : "Emby 配置已保存（当前未启用）。", "is-ok");
+    toast("Emby 配置已保存");
+  });
+}
+
+async function testEmbyCard(button) {
+  const feedback = q("#emby-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    showCardFeedback(feedback, "正在保存当前草稿并测试 Emby 连接…");
+    await saveIntegrationPatch(embyDraft());
+    const result = await api("/api/settings/integrations/test", {
+      method: "POST",
+      body: { target: "emby" },
+    });
+    const identity = [result?.server_name, result?.version].filter(Boolean).join(" · ");
+    const message = `Emby 连接正常${identity ? `（${identity}）` : ""} · ${result?.latency_ms ?? 0} ms`;
+    showCardFeedback(feedback, message, "is-ok");
+    toast(message);
+  });
+}
+
+async function loadEmbyLibraries(button) {
+  const feedback = q("#emby-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    showCardFeedback(feedback, "正在保存当前草稿并读取 Emby 媒体库…");
+    await saveIntegrationPatch(embyDraft());
+    const result = await api("/api/emby/libraries");
+    const selected = new Set(embyLibrarySelection().ids);
+    const names = {};
+    let offered = 0;
+    for (const library of result.libraries || []) {
+      if (!library?.id) continue;
+      if (library.collection_type && library.collection_type !== "movies") continue;
+      names[String(library.id)] = library.name || String(library.id);
+      offered += 1;
+    }
+    renderEmbyLibraries(Array.from(selected), names);
+    showCardFeedback(feedback, `已读取 ${offered} 个电影媒体库，勾选后保存。`, "is-ok");
+  });
 }
 
 function syncJavDBFormState(settings = state.settings || {}) {
@@ -3739,6 +3972,14 @@ function integrationBaseline() {
     javdb_min_interval_seconds: Number(settings.javdb_min_interval_seconds) || 5,
     javdb_hourly_limit: Number(settings.javdb_hourly_limit) || 60,
     flaresolverr_enabled: Boolean(settings.flaresolverr_enabled),
+    emby_enabled: Boolean(settings.emby_enabled),
+    emby_url: settings.emby_url || "",
+    emby_user_id: settings.emby_user_id || "",
+    emby_auto_sync: Boolean(settings.emby_auto_sync),
+    emby_sync_interval_minutes: Number(settings.emby_sync_interval_minutes) || 60,
+    emby_library_ids: settings.emby_library_ids || [],
+    emby_library_names: settings.emby_library_names || {},
+    emby_allow_delete: Boolean(settings.emby_allow_delete),
   };
 }
 
@@ -5310,6 +5551,16 @@ function bindEvents() {
     saveFlareSolverrCard(q("#save-flaresolverr")).catch(reportError);
   });
   q("#test-flaresolverr").addEventListener("click", () => testFlareSolverrCard(q("#test-flaresolverr")).catch(reportError));
+  q('[data-settings-card="emby"]').addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveEmbyCard(q("#save-emby")).catch(reportError);
+  });
+  q("#test-emby").addEventListener("click", () => testEmbyCard(q("#test-emby")).catch(reportError));
+  q("#load-emby-libraries").addEventListener("click", () => loadEmbyLibraries(q("#load-emby-libraries")).catch(reportError));
+  q("#generate-emby-webhook").addEventListener("click", () => {
+    q("#setting-emby-webhook-token").value = generateEmbyToken();
+    toast("已生成 Webhook 令牌，保存后生效");
+  });
   for (const button of qAll("[data-test-integration]")) {
     button.addEventListener("click", () => testIntegration(button.dataset.testIntegration, button).catch(reportError));
   }

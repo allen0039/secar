@@ -56,56 +56,79 @@ type Settings struct {
 	// means the feature is off; the endpoint may point at any deployed service.
 	FlareSolverrEnabled  bool   `json:"flaresolverr_enabled"`
 	FlareSolverrEndpoint string `json:"flaresolverr_endpoint,omitempty"`
+	// Emby runtime configuration. Secrets (API key, webhook token) are stored
+	// encrypted by the settings store and never echoed by the View.
+	EmbyEnabled         bool              `json:"emby_enabled"`
+	EmbyURL             string            `json:"emby_url,omitempty"`
+	EmbyAPIKey          string            `json:"emby_api_key,omitempty"`
+	EmbyUserID          string            `json:"emby_user_id,omitempty"`
+	EmbyWebhookToken    string            `json:"emby_webhook_token,omitempty"`
+	EmbyAutoSync        bool              `json:"emby_auto_sync"`
+	EmbySyncIntervalMin int               `json:"emby_sync_interval_minutes,omitempty"`
+	EmbyLibraryIDs      []string          `json:"emby_library_ids,omitempty"`
+	EmbyLibraryNames    map[string]string `json:"emby_library_names,omitempty"`
+	EmbyAllowDelete     bool              `json:"emby_allow_delete"`
 }
 
 type View struct {
-	AVFanBaseURL            string `json:"avfan_base_url"`
-	AVFanCookiePresent      bool   `json:"avfan_cookie_present"`
-	SehuatangBaseURL        string `json:"sehuatang_base_url"`
-	SehuatangCookiePresent  bool   `json:"sehuatang_cookie_present"`
-	SehuatangForumID        string `json:"sehuatang_forum_id"`
-	QBittorrentURL          string `json:"qbittorrent_url"`
-	QBittorrentUser         string `json:"qbittorrent_user"`
-	QBittorrentPassPresent  bool   `json:"qbittorrent_password_present"`
-	QBittorrentSaveDir      string `json:"qbittorrent_save_dir"`
-	CD2URL                  string `json:"cd2_url"`
-	CD2AuthMode             string `json:"cd2_auth_mode"`
-	CD2TokenPresent         bool   `json:"cd2_token_present"`
-	CD2Username             string `json:"cd2_username"`
-	CD2PasswordPresent      bool   `json:"cd2_password_present"`
-	CD2SaveDir              string `json:"cd2_save_dir"`
-	AutoSync                bool   `json:"auto_sync"`
-	SyncIntervalMin         int    `json:"sync_interval_minutes"`
-	IntegratedSourcesReady  bool   `json:"integrated_sources_ready"`
-	QBittorrentReady        bool   `json:"qbittorrent_ready"`
-	CD2Ready                bool   `json:"cd2_ready"`
-	JavDBEnabled            bool   `json:"javdb_enabled"`
-	JavDBMetadata           bool   `json:"javdb_metadata"`
-	JavDBSearch             bool   `json:"javdb_search"`
-	JavDBRanking            bool   `json:"javdb_ranking"`
-	JavDBBaseURL            string `json:"javdb_base_url"`
-	JavDBAppBaseURL         string `json:"javdb_app_base_url"`
-	JavDBCookiePresent      bool   `json:"javdb_cookie_present"`
-	JavDBAppKeyPresent      bool   `json:"javdb_app_key_present"`
-	JavDBAppUsernamePresent bool   `json:"javdb_app_username_present"`
-	JavDBAppPasswordPresent bool   `json:"javdb_app_password_present"`
-	JavDBAppReady           bool   `json:"javdb_app_ready"`
-	JavDBHasLogin           bool   `json:"javdb_has_login"`
-	JavDBActiveChannel      string `json:"javdb_active_channel"`
-	JavDBConfigured         bool   `json:"javdb_configured"`
-	JavDBMinIntervalSec     int    `json:"javdb_min_interval_seconds"`
-	JavDBHourlyLimit        int    `json:"javdb_hourly_limit"`
-	JavDBGuardState         string `json:"javdb_guard_state,omitempty"`
-	JavDBGuardReason        string `json:"javdb_guard_reason,omitempty"`
-	JavDBCooldownUntil      string `json:"javdb_cooldown_until,omitempty"`
-	JavDBMinuteUsed         int    `json:"javdb_minute_used"`
-	JavDBMinuteLimit        int    `json:"javdb_minute_limit"`
-	JavDBHourUsed           int    `json:"javdb_hour_used"`
-	JavDBHourLimit          int    `json:"javdb_hour_limit"`
-	FlareSolverrEnabled     bool   `json:"flaresolverr_enabled"`
-	FlareSolverrEndpoint    string `json:"flaresolverr_endpoint"`
-	FlareSolverrConfigured  bool   `json:"flaresolverr_configured"`
-	LoadWarning             string `json:"load_warning,omitempty"`
+	AVFanBaseURL            string            `json:"avfan_base_url"`
+	AVFanCookiePresent      bool              `json:"avfan_cookie_present"`
+	SehuatangBaseURL        string            `json:"sehuatang_base_url"`
+	SehuatangCookiePresent  bool              `json:"sehuatang_cookie_present"`
+	SehuatangForumID        string            `json:"sehuatang_forum_id"`
+	QBittorrentURL          string            `json:"qbittorrent_url"`
+	QBittorrentUser         string            `json:"qbittorrent_user"`
+	QBittorrentPassPresent  bool              `json:"qbittorrent_password_present"`
+	QBittorrentSaveDir      string            `json:"qbittorrent_save_dir"`
+	CD2URL                  string            `json:"cd2_url"`
+	CD2AuthMode             string            `json:"cd2_auth_mode"`
+	CD2TokenPresent         bool              `json:"cd2_token_present"`
+	CD2Username             string            `json:"cd2_username"`
+	CD2PasswordPresent      bool              `json:"cd2_password_present"`
+	CD2SaveDir              string            `json:"cd2_save_dir"`
+	AutoSync                bool              `json:"auto_sync"`
+	SyncIntervalMin         int               `json:"sync_interval_minutes"`
+	IntegratedSourcesReady  bool              `json:"integrated_sources_ready"`
+	QBittorrentReady        bool              `json:"qbittorrent_ready"`
+	CD2Ready                bool              `json:"cd2_ready"`
+	JavDBEnabled            bool              `json:"javdb_enabled"`
+	JavDBMetadata           bool              `json:"javdb_metadata"`
+	JavDBSearch             bool              `json:"javdb_search"`
+	JavDBRanking            bool              `json:"javdb_ranking"`
+	JavDBBaseURL            string            `json:"javdb_base_url"`
+	JavDBAppBaseURL         string            `json:"javdb_app_base_url"`
+	JavDBCookiePresent      bool              `json:"javdb_cookie_present"`
+	JavDBAppKeyPresent      bool              `json:"javdb_app_key_present"`
+	JavDBAppUsernamePresent bool              `json:"javdb_app_username_present"`
+	JavDBAppPasswordPresent bool              `json:"javdb_app_password_present"`
+	JavDBAppReady           bool              `json:"javdb_app_ready"`
+	JavDBHasLogin           bool              `json:"javdb_has_login"`
+	JavDBActiveChannel      string            `json:"javdb_active_channel"`
+	JavDBConfigured         bool              `json:"javdb_configured"`
+	JavDBMinIntervalSec     int               `json:"javdb_min_interval_seconds"`
+	JavDBHourlyLimit        int               `json:"javdb_hourly_limit"`
+	JavDBGuardState         string            `json:"javdb_guard_state,omitempty"`
+	JavDBGuardReason        string            `json:"javdb_guard_reason,omitempty"`
+	JavDBCooldownUntil      string            `json:"javdb_cooldown_until,omitempty"`
+	JavDBMinuteUsed         int               `json:"javdb_minute_used"`
+	JavDBMinuteLimit        int               `json:"javdb_minute_limit"`
+	JavDBHourUsed           int               `json:"javdb_hour_used"`
+	JavDBHourLimit          int               `json:"javdb_hour_limit"`
+	FlareSolverrEnabled     bool              `json:"flaresolverr_enabled"`
+	FlareSolverrEndpoint    string            `json:"flaresolverr_endpoint"`
+	FlareSolverrConfigured  bool              `json:"flaresolverr_configured"`
+	EmbyEnabled             bool              `json:"emby_enabled"`
+	EmbyURL                 string            `json:"emby_url"`
+	EmbyAPIKeyPresent       bool              `json:"emby_api_key_present"`
+	EmbyUserID              string            `json:"emby_user_id"`
+	EmbyWebhookTokenPresent bool              `json:"emby_webhook_token_present"`
+	EmbyAutoSync            bool              `json:"emby_auto_sync"`
+	EmbySyncIntervalMin     int               `json:"emby_sync_interval_minutes"`
+	EmbyLibraryIDs          []string          `json:"emby_library_ids"`
+	EmbyLibraryNames        map[string]string `json:"emby_library_names,omitempty"`
+	EmbyAllowDelete         bool              `json:"emby_allow_delete"`
+	EmbyReady               bool              `json:"emby_ready"`
+	LoadWarning             string            `json:"load_warning,omitempty"`
 }
 
 type Update struct {
@@ -142,6 +165,18 @@ type Update struct {
 	// draft: a nil Enabled leaves the saved value untouched.
 	FlareSolverrEnabled  *bool   `json:"flaresolverr_enabled,omitempty"`
 	FlareSolverrEndpoint *string `json:"flaresolverr_endpoint,omitempty"`
+	// Emby fields use pointers for booleans so a partial save from another card
+	// never silently flips the monitoring switches.
+	EmbyEnabled         *bool             `json:"emby_enabled,omitempty"`
+	EmbyURL             string            `json:"emby_url"`
+	EmbyAPIKey          string            `json:"emby_api_key,omitempty"`
+	EmbyUserID          string            `json:"emby_user_id"`
+	EmbyWebhookToken    string            `json:"emby_webhook_token,omitempty"`
+	EmbyAutoSync        *bool             `json:"emby_auto_sync,omitempty"`
+	EmbySyncIntervalMin *int              `json:"emby_sync_interval_minutes,omitempty"`
+	EmbyLibraryIDs      []string          `json:"emby_library_ids,omitempty"`
+	EmbyLibraryNames    map[string]string `json:"emby_library_names,omitempty"`
+	EmbyAllowDelete     *bool             `json:"emby_allow_delete,omitempty"`
 }
 
 type SettingStore interface {
@@ -200,6 +235,11 @@ func Bootstrap(cfg config.Config) Settings {
 		javdbHourly = 60
 	}
 	javdbHourly = clampInt(javdbHourly, 10, 120)
+	embyInterval := cfg.Emby.SyncIntervalMin
+	if embyInterval < 5 {
+		embyInterval = 60
+	}
+	embyInterval = clampInt(embyInterval, 5, 1440)
 	return Settings{
 		AVFanBaseURL:         strings.TrimRight(avfanURL, "/"),
 		AVFanCookie:          strings.TrimSpace(cfg.AVFanCookie),
@@ -232,6 +272,15 @@ func Bootstrap(cfg config.Config) Settings {
 		JavDBHourlyLimit:     javdbHourly,
 		FlareSolverrEnabled:  cfg.FlareSolverr.Enabled,
 		FlareSolverrEndpoint: strings.TrimRight(strings.TrimSpace(cfg.FlareSolverr.Endpoint), "/"),
+		EmbyEnabled:          cfg.Emby.Enabled,
+		EmbyURL:              strings.TrimRight(strings.TrimSpace(cfg.Emby.BaseURL), "/"),
+		EmbyAPIKey:           strings.TrimSpace(cfg.Emby.APIKey),
+		EmbyUserID:           strings.TrimSpace(cfg.Emby.UserID),
+		EmbyWebhookToken:     strings.TrimSpace(cfg.Emby.WebhookToken),
+		EmbyAutoSync:         cfg.Emby.AutoSync,
+		EmbySyncIntervalMin:  embyInterval,
+		EmbyLibraryIDs:       []string{},
+		EmbyAllowDelete:      false,
 	}
 }
 
@@ -253,6 +302,17 @@ func NewManager(ctx context.Context, settingStore SettingStore, cfg config.Confi
 	applyJavDBDefaults(&settings, manager.bootstrap)
 	if !jsonHasFlareSolverr(data) {
 		applyFlareSolverrDefaults(&settings, manager.bootstrap)
+	}
+	if !jsonHasEmby(data) {
+		settings.EmbyEnabled = manager.bootstrap.EmbyEnabled
+		settings.EmbyURL = manager.bootstrap.EmbyURL
+		settings.EmbyAPIKey = manager.bootstrap.EmbyAPIKey
+		settings.EmbyUserID = manager.bootstrap.EmbyUserID
+		settings.EmbyWebhookToken = manager.bootstrap.EmbyWebhookToken
+		settings.EmbyAutoSync = manager.bootstrap.EmbyAutoSync
+		settings.EmbySyncIntervalMin = manager.bootstrap.EmbySyncIntervalMin
+		settings.EmbyLibraryIDs = append([]string(nil), manager.bootstrap.EmbyLibraryIDs...)
+		settings.EmbyAllowDelete = manager.bootstrap.EmbyAllowDelete
 	}
 	if err := Validate(settings); err != nil {
 		manager.loadWarning = "stored integration settings failed validation; environment defaults are active"
@@ -284,6 +344,20 @@ func applyFlareSolverrDefaults(settings *Settings, bootstrap Settings) {
 		settings.FlareSolverrEndpoint = bootstrap.FlareSolverrEndpoint
 		settings.FlareSolverrEnabled = bootstrap.FlareSolverrEnabled
 	}
+}
+
+// jsonHasEmby reports whether a stored document already knows about the Emby
+// runtime fields. A legacy document predating the feature lacks both keys and
+// can inherit the environment bootstrap; once saved from the console, the
+// database values win even when they are empty.
+func jsonHasEmby(data []byte) bool {
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return false
+	}
+	_, enabled := probe["emby_enabled"]
+	_, url := probe["emby_url"]
+	return enabled || url
 }
 
 func applyJavDBDefaults(settings *Settings, bootstrap Settings) {
@@ -413,8 +487,33 @@ func makeView(settings Settings, loadWarning string) View {
 		FlareSolverrEnabled:     settings.FlareSolverrEnabled,
 		FlareSolverrEndpoint:    strings.TrimSpace(settings.FlareSolverrEndpoint),
 		FlareSolverrConfigured:  strings.TrimSpace(settings.FlareSolverrEndpoint) != "",
-		LoadWarning:             loadWarning,
+		EmbyEnabled:             settings.EmbyEnabled,
+		EmbyURL:                 settings.EmbyURL,
+		EmbyAPIKeyPresent:       strings.TrimSpace(settings.EmbyAPIKey) != "",
+		EmbyUserID:              settings.EmbyUserID,
+		EmbyWebhookTokenPresent: strings.TrimSpace(settings.EmbyWebhookToken) != "",
+		EmbyAutoSync:            settings.EmbyAutoSync,
+		EmbySyncIntervalMin:     embyInterval(settings),
+		EmbyLibraryIDs:          append([]string(nil), settings.EmbyLibraryIDs...),
+		EmbyLibraryNames:        settings.EmbyLibraryNames,
+		EmbyAllowDelete:         settings.EmbyAllowDelete,
+		EmbyReady: strings.TrimSpace(settings.EmbyURL) != "" &&
+			strings.TrimSpace(settings.EmbyAPIKey) != "",
+		LoadWarning: loadWarning,
 	}
+}
+
+// embyInterval returns the effective Emby sync interval, defaulting to 60
+// minutes so a zero-valued legacy document cannot disable the scheduler.
+func embyInterval(settings Settings) int {
+	minutes := settings.EmbySyncIntervalMin
+	if minutes < 5 {
+		return 60
+	}
+	if minutes > 1440 {
+		return 1440
+	}
+	return minutes
 }
 
 func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
@@ -474,6 +573,33 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	// can never serve a challenge, so the effective flag drops to false.
 	if strings.TrimSpace(next.FlareSolverrEndpoint) == "" {
 		next.FlareSolverrEnabled = false
+	}
+	if update.EmbyEnabled != nil {
+		next.EmbyEnabled = *update.EmbyEnabled
+	}
+	next.EmbyURL = strings.TrimRight(firstNonEmpty(update.EmbyURL, next.EmbyURL), "/")
+	next.EmbyAPIKey = firstNonEmpty(update.EmbyAPIKey, next.EmbyAPIKey)
+	next.EmbyUserID = firstNonEmpty(update.EmbyUserID, next.EmbyUserID)
+	next.EmbyWebhookToken = firstNonEmpty(update.EmbyWebhookToken, next.EmbyWebhookToken)
+	if update.EmbyAutoSync != nil {
+		next.EmbyAutoSync = *update.EmbyAutoSync
+	}
+	if update.EmbySyncIntervalMin != nil && *update.EmbySyncIntervalMin > 0 {
+		next.EmbySyncIntervalMin = clampInt(*update.EmbySyncIntervalMin, 5, 1440)
+	}
+	if update.EmbyLibraryIDs != nil {
+		next.EmbyLibraryIDs = normalizeIDs(update.EmbyLibraryIDs)
+	}
+	if update.EmbyLibraryNames != nil {
+		next.EmbyLibraryNames = update.EmbyLibraryNames
+	}
+	if update.EmbyAllowDelete != nil {
+		next.EmbyAllowDelete = *update.EmbyAllowDelete
+	}
+	// An Emby card without a URL cannot monitor anything, so keep the effective
+	// switch off instead of silently saving a half-configured integration.
+	if strings.TrimSpace(next.EmbyURL) == "" {
+		next.EmbyEnabled = false
 	}
 	if next.JavDBAppBaseURL != m.current.JavDBAppBaseURL ||
 		next.JavDBAppKey != m.current.JavDBAppKey ||
@@ -670,6 +796,27 @@ func Validate(settings Settings) error {
 			return errors.New("FlareSolverr endpoint must be an http:// or https:// URL")
 		}
 	}
+	if endpoint := strings.TrimSpace(settings.EmbyURL); endpoint != "" {
+		parsed, err := url.Parse(endpoint)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return errors.New("Emby URL must be an http:// or https:// URL")
+		}
+	}
+	if settings.EmbySyncIntervalMin != 0 &&
+		(settings.EmbySyncIntervalMin < 5 || settings.EmbySyncIntervalMin > 1440) {
+		return errors.New("Emby sync interval must be between 5 and 1440 minutes")
+	}
+	if len(settings.EmbyAPIKey) > 4096 || strings.ContainsAny(settings.EmbyAPIKey, "\r\n") {
+		return errors.New("Emby API key is invalid")
+	}
+	if len(settings.EmbyWebhookToken) > 512 || strings.ContainsAny(settings.EmbyWebhookToken, "\r\n") {
+		return errors.New("Emby webhook token is invalid")
+	}
+	for _, id := range settings.EmbyLibraryIDs {
+		if len(id) > 256 || strings.ContainsAny(id, "\r\n") {
+			return errors.New("Emby library id is invalid")
+		}
+	}
 	return nil
 }
 
@@ -707,6 +854,21 @@ func firstNonEmpty(value, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// normalizeIDs trims and de-duplicates Emby library ids while preserving order.
+func normalizeIDs(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
 }
 
 func isMissingTableOrSetting(err error) bool {

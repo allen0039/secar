@@ -72,6 +72,15 @@ type App struct {
 	flareClient         *flaresolverr.Client
 	flareSolverrKey     string
 	poolWrites          sync.RWMutex
+
+	// OnEmbyItemArrived / OnEmbyItemRemoved are optional hooks used by the
+	// cleanup layer. They run after the snapshot and changelog are persisted so
+	// a hook failure can never lose library history.
+	OnEmbyItemArrived func(context.Context, *domain.EmbyItem)
+	OnEmbyItemRemoved func(context.Context, *domain.EmbyItem)
+
+	embyExpectMu     sync.Mutex
+	embyExpectations map[string]time.Time
 }
 
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {

@@ -90,7 +90,7 @@ func TestUpdateCredentialsRotatesLoginAndInvalidatesOldSession(t *testing.T) {
 	// The session key rotated, so the old cookie must be rejected.
 	protected := auth.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	}), false)
+	}), func() bool { return false })
 	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	request.AddCookie(oldCookie[0])
 	response := httptest.NewRecorder()

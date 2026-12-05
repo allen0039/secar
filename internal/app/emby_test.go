@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -11,6 +12,123 @@ import (
 	"mgb-light/internal/emby"
 	"mgb-light/internal/store/storetest"
 )
+
+func TestIngestEmbyWebhookRemovalRecordsCause(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	application := &App{
+		Config: config.Defaults(),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Store:  st,
+	}
+	item := emby.Item{ID: "emby-200", Name: "ABC-123-C", Type: "Movie", Code: "ABC-123", Path: "/media/ABC-123-C.mkv"}
+	if _, err := application.linkEmbyItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := application.IngestEmbyWebhook(ctx, &emby.WebhookEvent{
+		Event: "library.deleted",
+		Item:  emby.Item{ID: item.ID, Type: "Movie", Code: "ABC-123"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed == nil || removed.Status != "removed" || removed.RemovalCause != "user_deleted" {
+		t.Fatalf("removed = %#v", removed)
+	}
+	events, err := st.ListEmbyEvents(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) == 0 || events[0].EventType != "removed" || events[0].Cause != "user_deleted" {
+		t.Fatalf("events = %#v", events)
+	}
+}
+
+func TestIngestEmbyWebhookUsesDeleteExpectation(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	application := &App{
+		Config: config.Defaults(),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Store:  st,
+	}
+	item := emby.Item{ID: "emby-300", Name: "XYZ-999", Type: "Movie", Code: "XYZ-999"}
+	if _, err := application.linkEmbyItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	application.RegisterEmbyDeleteExpectation(item.ID)
+	removed, err := application.IngestEmbyWebhook(ctx, &emby.WebhookEvent{
+		Event: "item.removed", Item: emby.Item{ID: item.ID, Type: "Movie"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed == nil || removed.RemovalCause != "upgrade_cleanup" {
+		t.Fatalf("removed = %#v", removed)
+	}
+	if application.ConsumeEmbyDeleteExpectation(item.ID) {
+		t.Fatal("expectation was not consumed")
+	}
+}
+
+func TestIngestEmbyWebhookIgnoresUnsupportedEvents(t *testing.T) {
+	st, _ := storetest.New(t)
+	application := &App{
+		Config: config.Defaults(),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Store:  st,
+	}
+	cases := []*emby.WebhookEvent{
+		{Event: "system.update"},
+		{Event: "library.new", Item: emby.Item{ID: "series-1", Type: "Series"}},
+		{Event: "playback.start", Item: emby.Item{ID: "emby-1", Type: "Movie"}},
+		{Event: "item.removed", Item: emby.Item{ID: "emby-1", Type: "Episode"}},
+	}
+	for _, event := range cases {
+		if _, err := application.IngestEmbyWebhook(context.Background(), event); !errors.Is(err, ErrEmbyWebhookIgnored) {
+			t.Fatalf("event %+v error = %v, want ignored", event, err)
+		}
+	}
+}
+
+func TestLinkEmbyItemClassifiesVersionAndFingerprint(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	application := &App{
+		Config: config.Defaults(),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Store:  st,
+	}
+	item := emby.Item{
+		ID: "emby-400", Name: "ABC-123-UC", Type: "Movie", Code: "ABC-123",
+		Path: "/media/ABC-123-UC.strm",
+		MediaSources: []emby.MediaSource{{
+			Path: "/media/ABC-123-UC.strm", Size: 2048,
+			MediaStreams: []emby.MediaStream{{Type: "Video", Height: 2160}},
+		}},
+	}
+	first, err := application.linkEmbyItem(ctx, item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Item == nil || first.Item.VersionTier != 4 || !first.Item.IsStrm {
+		t.Fatalf("item = %#v", first.Item)
+	}
+	if first.Item.VersionProfile["resolution"] != "4K" {
+		t.Fatalf("profile = %#v", first.Item.VersionProfile)
+	}
+	if first.Item.ContentFingerprint == "" || first.Item.FileSize != 2048 {
+		t.Fatalf("fingerprint = %q size = %d", first.Item.ContentFingerprint, first.Item.FileSize)
+	}
+	item.MediaSources[0].Size = 4096
+	second, err := application.linkEmbyItem(ctx, item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Item.ContentFingerprint == first.Item.ContentFingerprint {
+		t.Fatal("fingerprint did not change after size change")
+	}
+}
 
 func TestLinkEmbyItemOnlyFlagsNewAssociation(t *testing.T) {
 	st, _ := storetest.New(t)

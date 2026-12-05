@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -365,6 +366,36 @@ func (s *Service) remoteExists(ctx context.Context, hash string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// DeleteTorrent removes a torrent from qBittorrent and optionally deletes its
+// downloaded files. It is idempotent: deleting an unknown hash is a no-op
+// because qBittorrent accepts the request without an error.
+func (s *Service) DeleteTorrent(ctx context.Context, hash string, deleteFiles bool) error {
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	if hash == "" {
+		return &Error{Kind: fetch.ParseError, Message: "torrent hash is required"}
+	}
+	form := url.Values{
+		"hashes":      {hash},
+		"deleteFiles": {strconv.FormatBool(deleteFiles)},
+	}
+	response, err := s.doAuthenticated(ctx, func() (*http.Request, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			s.baseURL+"/api/v2/torrents/delete", strings.NewReader(form.Encode()))
+		if err != nil {
+			return nil, &Error{Kind: fetch.NetworkError, Message: "torrent delete request construction failed"}
+		}
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return request, nil
+	}, true)
+	if err != nil {
+		return err
+	}
+	if response.status < 200 || response.status >= 300 {
+		return statusError(response.status, "torrent delete")
+	}
+	return nil
 }
 
 func (s *Service) add(ctx context.Context, resource domain.Resource, savePath string) error {

@@ -1161,3 +1161,68 @@ func TestConsoleAccountSettingsKeepsCredentialsClientSide(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleEmbyCardAndLibraryHealth(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markup := string(page)
+	for _, want := range []string{
+		`data-settings-card="emby"`,
+		`id="settings-section-emby"`,
+		`id="setting-emby-enabled"`,
+		`id="setting-emby-url"`,
+		`id="setting-emby-api-key"`,
+		`id="setting-emby-webhook-token"`,
+		`id="load-emby-libraries"`,
+		`id="emby-library-list"`,
+		`id="test-emby"`,
+		`id="save-emby"`,
+		`id="emby-feedback"`,
+		`data-settings-jump="emby"`,
+		`id="emby-stats"`,
+		`id="emby-event-list"`,
+	} {
+		if !strings.Contains(markup, want) {
+			t.Fatalf("Emby console markup is missing %q", want)
+		}
+	}
+	// The Emby card sits after the proxy card and before appearance, keeping the
+	// established settings order intact.
+	proxyIndex := strings.Index(markup, `data-settings-card="proxy"`)
+	embyIndex := strings.Index(markup, `data-settings-card="emby"`)
+	appearanceIndex := strings.Index(markup, `id="settings-section-appearance"`)
+	if proxyIndex < 0 || embyIndex < 0 || appearanceIndex < 0 || embyIndex < proxyIndex || embyIndex > appearanceIndex {
+		t.Fatalf("Emby card order proxy=%d emby=%d appearance=%d", proxyIndex, embyIndex, appearanceIndex)
+	}
+	for _, unwanted := range []string{`style="`, `onclick=`} {
+		if strings.Contains(markup, unwanted) {
+			t.Fatalf("console markup must not use inline %q under the strict CSP", unwanted)
+		}
+	}
+
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(script)
+	for _, want := range []string{
+		`function fillEmbySettings(settings)`,
+		`function embyDraft()`,
+		`function renderEmbyLibraries(ids, names)`,
+		`async function saveEmbyCard(button)`,
+		`async function testEmbyCard(button)`,
+		`async function loadEmbyLibraries(button)`,
+		`function generateEmbyToken()`,
+		`body: { target: "emby" }`,
+		`api("/api/emby/libraries")`,
+		`api("/api/emby/events?limit=10")`,
+		`emby: "settings-section-emby"`,
+		`version_label`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("console/app.js is missing Emby wiring %q", want)
+		}
+	}
+}

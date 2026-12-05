@@ -91,7 +91,9 @@ func (s *Scheduler) tick(ctx context.Context, now time.Time) {
 		interval := job.Interval()
 		if interval <= 0 {
 			job.running.Store(false)
-			job.next = now.Add(5 * time.Minute)
+			// Settings can be changed in the console at any time; poll again in
+			// a minute instead of five so enabling a job feels immediate.
+			job.next = now.Add(time.Minute)
 			continue
 		}
 		job.next = now.Add(interval)

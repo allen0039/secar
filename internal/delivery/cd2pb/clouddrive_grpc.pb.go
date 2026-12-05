@@ -24,6 +24,7 @@ const (
 	CloudDriveFileSrv_GetToken_FullMethodName               = "/clouddrive.CloudDriveFileSrv/GetToken"
 	CloudDriveFileSrv_AddOfflineFiles_FullMethodName        = "/clouddrive.CloudDriveFileSrv/AddOfflineFiles"
 	CloudDriveFileSrv_ListOfflineFilesByPath_FullMethodName = "/clouddrive.CloudDriveFileSrv/ListOfflineFilesByPath"
+	CloudDriveFileSrv_DeleteFile_FullMethodName             = "/clouddrive.CloudDriveFileSrv/DeleteFile"
 )
 
 // CloudDriveFileSrvClient is the client API for CloudDriveFileSrv service.
@@ -38,6 +39,9 @@ type CloudDriveFileSrvClient interface {
 	GetToken(ctx context.Context, in *GetTokenRequest, opts ...grpc.CallOption) (*JWTToken, error)
 	AddOfflineFiles(ctx context.Context, in *AddOfflineFileRequest, opts ...grpc.CallOption) (*FileOperationResult, error)
 	ListOfflineFilesByPath(ctx context.Context, in *FileRequest, opts ...grpc.CallOption) (*OfflineFileListResult, error)
+	// Deletes one file or directory. Used by the upgrade cleanup path; callers
+	// must validate the path before invoking it.
+	DeleteFile(ctx context.Context, in *FileRequest, opts ...grpc.CallOption) (*FileOperationResult, error)
 }
 
 type cloudDriveFileSrvClient struct {
@@ -88,6 +92,16 @@ func (c *cloudDriveFileSrvClient) ListOfflineFilesByPath(ctx context.Context, in
 	return out, nil
 }
 
+func (c *cloudDriveFileSrvClient) DeleteFile(ctx context.Context, in *FileRequest, opts ...grpc.CallOption) (*FileOperationResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FileOperationResult)
+	err := c.cc.Invoke(ctx, CloudDriveFileSrv_DeleteFile_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CloudDriveFileSrvServer is the server API for CloudDriveFileSrv service.
 // All implementations must embed UnimplementedCloudDriveFileSrvServer
 // for forward compatibility.
@@ -100,6 +114,9 @@ type CloudDriveFileSrvServer interface {
 	GetToken(context.Context, *GetTokenRequest) (*JWTToken, error)
 	AddOfflineFiles(context.Context, *AddOfflineFileRequest) (*FileOperationResult, error)
 	ListOfflineFilesByPath(context.Context, *FileRequest) (*OfflineFileListResult, error)
+	// Deletes one file or directory. Used by the upgrade cleanup path; callers
+	// must validate the path before invoking it.
+	DeleteFile(context.Context, *FileRequest) (*FileOperationResult, error)
 	mustEmbedUnimplementedCloudDriveFileSrvServer()
 }
 
@@ -121,6 +138,9 @@ func (UnimplementedCloudDriveFileSrvServer) AddOfflineFiles(context.Context, *Ad
 }
 func (UnimplementedCloudDriveFileSrvServer) ListOfflineFilesByPath(context.Context, *FileRequest) (*OfflineFileListResult, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListOfflineFilesByPath not implemented")
+}
+func (UnimplementedCloudDriveFileSrvServer) DeleteFile(context.Context, *FileRequest) (*FileOperationResult, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeleteFile not implemented")
 }
 func (UnimplementedCloudDriveFileSrvServer) mustEmbedUnimplementedCloudDriveFileSrvServer() {}
 func (UnimplementedCloudDriveFileSrvServer) testEmbeddedByValue()                           {}
@@ -215,6 +235,24 @@ func _CloudDriveFileSrv_ListOfflineFilesByPath_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CloudDriveFileSrv_DeleteFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FileRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CloudDriveFileSrvServer).DeleteFile(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CloudDriveFileSrv_DeleteFile_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CloudDriveFileSrvServer).DeleteFile(ctx, req.(*FileRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CloudDriveFileSrv_ServiceDesc is the grpc.ServiceDesc for CloudDriveFileSrv service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -237,6 +275,10 @@ var CloudDriveFileSrv_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListOfflineFilesByPath",
 			Handler:    _CloudDriveFileSrv_ListOfflineFilesByPath_Handler,
+		},
+		{
+			MethodName: "DeleteFile",
+			Handler:    _CloudDriveFileSrv_DeleteFile_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

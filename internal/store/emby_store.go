@@ -11,6 +11,14 @@ import (
 	"mgb-light/internal/domain"
 )
 
+const embyItemColumns = `id, emby_id, name, coalesce(path,''), coalesce(code,''),
+	coalesce(movie_id,''), coalesce(library_id,''), provider_ids_json::text,
+	coalesce(production_year,0), coalesce(premiere_date,''), coalesce(date_created,''),
+	media_sources_json::text, tags_json::text, genres_json::text, version_tier,
+	version_profile_json::text, is_strm, file_size, coalesce(content_fingerprint,''),
+	coalesce(status,'active'), removed_at, coalesce(removal_cause,''),
+	coalesce(last_sync_run_id,''), last_seen_at, updated_at`
+
 func (s *Store) UpsertEmbyItem(ctx context.Context, item *domain.EmbyItem) error {
 	if item == nil || strings.TrimSpace(item.EmbyID) == "" {
 		return errors.New("Emby item id is required")
@@ -18,41 +26,71 @@ func (s *Store) UpsertEmbyItem(ctx context.Context, item *domain.EmbyItem) error
 	if item.ID == "" {
 		item.ID = stableID("embyitem", item.EmbyID)
 	}
+	if strings.TrimSpace(item.Status) == "" {
+		item.Status = "active"
+	}
 	providers, _ := json.Marshal(nonNilStringMap(item.ProviderIDs))
+	mediaSources, _ := json.Marshal(nonNilMediaSources(item.MediaSources))
+	tags, _ := json.Marshal(nonNilStrings(item.Tags))
+	genres, _ := json.Marshal(nonNilStrings(item.Genres))
+	profile, _ := json.Marshal(nonNilMap(item.VersionProfile))
 	t := now()
 	item.LastSeenAt = t
 	item.UpdatedAt = t
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO emby_items(id, emby_id, name, path, code, movie_id,
+		INSERT INTO emby_items(id, emby_id, name, path, code, movie_id, library_id,
 			provider_ids_json, production_year, premiere_date, date_created,
-			last_seen_at, updated_at)
-		VALUES($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12)
+			media_sources_json, tags_json, genres_json, version_tier, version_profile_json,
+			is_strm, file_size, content_fingerprint, status, removed_at, removal_cause,
+			last_sync_run_id, last_seen_at, updated_at)
+		VALUES($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12::jsonb,
+			$13::jsonb, $14::jsonb, $15, $16::jsonb, $17, $18, $19, 'active', NULL, '',
+			$20, $21, $22)
 		ON CONFLICT(emby_id) DO UPDATE SET name=excluded.name, path=excluded.path,
 			code=COALESCE(NULLIF(excluded.code,''), emby_items.code),
 			movie_id=COALESCE(NULLIF(excluded.movie_id,''), emby_items.movie_id),
+			library_id=COALESCE(NULLIF(excluded.library_id,''), emby_items.library_id),
 			provider_ids_json=excluded.provider_ids_json,
-			production_year=excluded.production_year, premiere_date=excluded.premiere_date,
-			date_created=excluded.date_created, last_seen_at=excluded.last_seen_at,
-			updated_at=excluded.updated_at
+			production_year=COALESCE(excluded.production_year, emby_items.production_year),
+			premiere_date=COALESCE(NULLIF(excluded.premiere_date,''), emby_items.premiere_date),
+			date_created=COALESCE(NULLIF(excluded.date_created,''), emby_items.date_created),
+			media_sources_json=CASE WHEN excluded.media_sources_json = '[]'::jsonb
+				THEN emby_items.media_sources_json ELSE excluded.media_sources_json END,
+			tags_json=CASE WHEN excluded.tags_json = '[]'::jsonb
+				THEN emby_items.tags_json ELSE excluded.tags_json END,
+			genres_json=CASE WHEN excluded.genres_json = '[]'::jsonb
+				THEN emby_items.genres_json ELSE excluded.genres_json END,
+			version_tier=CASE WHEN excluded.version_tier > 0
+				THEN excluded.version_tier ELSE emby_items.version_tier END,
+			version_profile_json=CASE WHEN excluded.version_profile_json = '{}'::jsonb
+				THEN emby_items.version_profile_json ELSE excluded.version_profile_json END,
+			is_strm=excluded.is_strm OR emby_items.is_strm,
+			file_size=CASE WHEN excluded.file_size > 0
+				THEN excluded.file_size ELSE emby_items.file_size END,
+			content_fingerprint=COALESCE(NULLIF(excluded.content_fingerprint,''), emby_items.content_fingerprint),
+			status='active', removed_at=NULL, removal_cause='',
+			last_sync_run_id=COALESCE(NULLIF(excluded.last_sync_run_id,''), emby_items.last_sync_run_id),
+			last_seen_at=excluded.last_seen_at, updated_at=excluded.updated_at
 	`, item.ID, item.EmbyID, item.Name, nullable(item.Path), nullable(item.Code),
-		nullable(item.MovieID), string(providers), nullableInt(item.ProductionYear),
-		nullable(item.PremiereDate), nullable(item.DateCreated), t, t)
+		nullable(item.MovieID), item.LibraryID, string(providers), nullableInt(item.ProductionYear),
+		nullable(item.PremiereDate), nullable(item.DateCreated), string(mediaSources),
+		string(tags), string(genres), item.VersionTier, string(profile), item.IsStrm,
+		item.FileSize, item.ContentFingerprint, item.LastSyncRunID, t, t)
 	return mapError(err)
 }
 
 func (s *Store) EmbyItemByEmbyID(ctx context.Context, embyID string) (*domain.EmbyItem, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, emby_id, name, coalesce(path,''), coalesce(code,''),
-			coalesce(movie_id,''), provider_ids_json::text, coalesce(production_year,0),
-			coalesce(premiere_date,''), coalesce(date_created,''), last_seen_at, updated_at
-		FROM emby_items WHERE emby_id = $1`, embyID)
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+embyItemColumns+` FROM emby_items WHERE emby_id = $1`, embyID)
 	return scanEmbyItem(row)
 }
 
+// EmbyInLibrary reports whether the movie has an active Emby item. Removed
+// items stay in the table as history but never count as library membership.
 func (s *Store) EmbyInLibrary(ctx context.Context, movieID string) (bool, error) {
 	var inLibrary bool
 	err := s.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM emby_items WHERE movie_id = $1)`, movieID).Scan(&inLibrary)
+		`SELECT EXISTS (SELECT 1 FROM emby_items WHERE movie_id = $1 AND status = 'active')`, movieID).Scan(&inLibrary)
 	if err != nil {
 		return false, mapError(err)
 	}
@@ -60,11 +98,9 @@ func (s *Store) EmbyInLibrary(ctx context.Context, movieID string) (bool, error)
 }
 
 func (s *Store) EmbyItemsForMovie(ctx context.Context, movieID string) ([]domain.EmbyItem, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, emby_id, name, coalesce(path,''), coalesce(code,''),
-			coalesce(movie_id,''), provider_ids_json::text, coalesce(production_year,0),
-			coalesce(premiere_date,''), coalesce(date_created,''), last_seen_at, updated_at
-		FROM emby_items WHERE movie_id = $1 ORDER BY name, emby_id`, movieID)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+embyItemColumns+` FROM emby_items
+		WHERE movie_id = $1 AND status = 'active' ORDER BY name, emby_id`, movieID)
 	if err != nil {
 		return nil, err
 	}
@@ -84,11 +120,9 @@ func (s *Store) ListEmbyItems(ctx context.Context, limit int) ([]domain.EmbyItem
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, emby_id, name, coalesce(path,''), coalesce(code,''),
-			coalesce(movie_id,''), provider_ids_json::text, coalesce(production_year,0),
-			coalesce(premiere_date,''), coalesce(date_created,''), last_seen_at, updated_at
-		FROM emby_items ORDER BY updated_at DESC, emby_id LIMIT $1`, limit)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+embyItemColumns+` FROM emby_items
+		WHERE status = 'active' ORDER BY updated_at DESC, emby_id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -106,14 +140,145 @@ func (s *Store) ListEmbyItems(ctx context.Context, limit int) ([]domain.EmbyItem
 
 func scanEmbyItem(row rowScanner) (*domain.EmbyItem, error) {
 	var item domain.EmbyItem
-	var providers string
+	var providers, mediaSources, tags, genres, profile string
+	var removedAt sql.NullTime
 	if err := row.Scan(&item.ID, &item.EmbyID, &item.Name, &item.Path, &item.Code,
-		&item.MovieID, &providers, &item.ProductionYear, &item.PremiereDate,
-		&item.DateCreated, &item.LastSeenAt, &item.UpdatedAt); err != nil {
+		&item.MovieID, &item.LibraryID, &providers, &item.ProductionYear, &item.PremiereDate,
+		&item.DateCreated, &mediaSources, &tags, &genres, &item.VersionTier, &profile,
+		&item.IsStrm, &item.FileSize, &item.ContentFingerprint, &item.Status, &removedAt,
+		&item.RemovalCause, &item.LastSyncRunID, &item.LastSeenAt, &item.UpdatedAt); err != nil {
 		return nil, mapError(err)
 	}
+	if removedAt.Valid {
+		value := removedAt.Time
+		item.RemovedAt = &value
+	}
 	_ = json.Unmarshal([]byte(providers), &item.ProviderIDs)
+	_ = json.Unmarshal([]byte(mediaSources), &item.MediaSources)
+	_ = json.Unmarshal([]byte(tags), &item.Tags)
+	_ = json.Unmarshal([]byte(genres), &item.Genres)
+	_ = json.Unmarshal([]byte(profile), &item.VersionProfile)
 	return &item, nil
+}
+
+// MarkEmbyItemsRemovedExcept marks every active item not touched by syncRunID
+// as removed. It is only called after a complete, error-free scan, because a
+// partial scan would otherwise look like the whole library disappeared.
+func (s *Store) MarkEmbyItemsRemovedExcept(ctx context.Context, syncRunID string, at time.Time, defaultCause string) ([]domain.EmbyItem, error) {
+	if strings.TrimSpace(defaultCause) == "" {
+		defaultCause = "user_deleted"
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		UPDATE emby_items SET status='removed', removed_at=$2, removal_cause=$3, updated_at=$2
+		WHERE status = 'active' AND (last_sync_run_id = '' OR last_sync_run_id <> $1)
+		RETURNING `+embyItemColumns, syncRunID, at.UTC(), defaultCause)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer rows.Close()
+	out := []domain.EmbyItem{}
+	for rows.Next() {
+		item, err := scanEmbyItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) MarkEmbyItemRemoved(ctx context.Context, embyID, cause string, at time.Time) (*domain.EmbyItem, error) {
+	if strings.TrimSpace(cause) == "" {
+		cause = "user_deleted"
+	}
+	row := s.db.QueryRowContext(ctx, `
+		UPDATE emby_items SET status='removed', removed_at=$2, removal_cause=$3, updated_at=$2
+		WHERE emby_id = $1 AND status = 'active'
+		RETURNING `+embyItemColumns, embyID, at.UTC(), cause)
+	return scanEmbyItem(row)
+}
+
+// SetEmbyItemRemovalCause refines the cause recorded by the bulk removal path
+// when the caller later recognizes an expected upgrade cleanup.
+func (s *Store) SetEmbyItemRemovalCause(ctx context.Context, embyID, cause string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE emby_items SET removal_cause=$2 WHERE emby_id=$1`, embyID, cause)
+	return mapError(err)
+}
+
+func (s *Store) ActiveEmbyItemCount(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM emby_items WHERE status='active'`).Scan(&count); err != nil {
+		return 0, mapError(err)
+	}
+	return count, nil
+}
+
+func (s *Store) InsertEmbyEvent(ctx context.Context, event *domain.EmbyEvent) error {
+	if event == nil || strings.TrimSpace(event.EventType) == "" {
+		return errors.New("Emby event type is required")
+	}
+	if event.ID == "" {
+		event.ID = stableID("embyevent", event.EmbyID, event.EventType,
+			event.CreatedAt.UTC().Format(time.RFC3339Nano), event.Cause)
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = now()
+	}
+	details, _ := json.Marshal(nonNilMap(event.Details))
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO emby_events(id, emby_id, movie_id, code, event_type, source, cause,
+			path, old_tier, new_tier, details_json, created_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12)
+	`, event.ID, event.EmbyID, nullable(event.MovieID), nullable(event.Code), event.EventType,
+		event.Source, event.Cause, nullable(event.Path), event.OldTier, event.NewTier,
+		string(details), event.CreatedAt.UTC())
+	return mapError(err)
+}
+
+func (s *Store) ListEmbyEvents(ctx context.Context, limit int) ([]domain.EmbyEvent, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, emby_id, coalesce(movie_id,''), coalesce(code,''), event_type,
+			source, cause, coalesce(path,''), old_tier, new_tier, details_json::text, created_at
+		FROM emby_events ORDER BY created_at DESC, id DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.EmbyEvent{}
+	for rows.Next() {
+		var event domain.EmbyEvent
+		var details string
+		if err := rows.Scan(&event.ID, &event.EmbyID, &event.MovieID, &event.Code,
+			&event.EventType, &event.Source, &event.Cause, &event.Path, &event.OldTier,
+			&event.NewTier, &details, &event.CreatedAt); err != nil {
+			return nil, mapError(err)
+		}
+		_ = json.Unmarshal([]byte(details), &event.Details)
+		out = append(out, event)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateEmbyItemTierByCode(ctx context.Context, code string, tier int, profile map[string]any) error {
+	encoded, _ := json.Marshal(nonNilMap(profile))
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE emby_items SET version_tier=$2, version_profile_json=$3::jsonb, updated_at=$4
+		WHERE upper(btrim(code)) = upper(btrim($1)) AND status='active'`,
+		code, tier, string(encoded), now())
+	return mapError(err)
+}
+
+func (s *Store) UpdateEmbyItemTierByMovie(ctx context.Context, movieID string, tier int, profile map[string]any) error {
+	encoded, _ := json.Marshal(nonNilMap(profile))
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE emby_items SET version_tier=$2, version_profile_json=$3::jsonb, updated_at=$4
+		WHERE movie_id=$1 AND status='active'`, movieID, tier, string(encoded), now())
+	return mapError(err)
 }
 
 type EmbySyncRun struct {
@@ -122,6 +287,9 @@ type EmbySyncRun struct {
 	Scanned       int        `json:"scanned"`
 	Matched       int        `json:"matched"`
 	CreatedMovies int        `json:"created_movies"`
+	AddedItems    int        `json:"added_items"`
+	UpdatedItems  int        `json:"updated_items"`
+	RemovedItems  int        `json:"removed_items"`
 	Error         string     `json:"error,omitempty"`
 	StartedAt     time.Time  `json:"started_at"`
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
@@ -139,10 +307,11 @@ func (s *Store) CreateEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO emby_sync_runs(id, status, scanned, matched, created_movies,
-			error_text, started_at, finished_at)
-		VALUES($1, $2, $3, $4, $5, $6, $7, $8)
+			added_items, updated_items, removed_items, error_text, started_at, finished_at)
+		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	`, run.ID, run.Status, run.Scanned, run.Matched, run.CreatedMovies,
-		nullable(run.Error), run.StartedAt.UTC(), run.FinishedAt)
+		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error),
+		run.StartedAt.UTC(), run.FinishedAt)
 	return mapError(err)
 }
 
@@ -153,9 +322,10 @@ func (s *Store) FinishEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE emby_sync_runs SET status=$2, scanned=$3, matched=$4,
-			created_movies=$5, error_text=$6, finished_at=$7 WHERE id=$1
+			created_movies=$5, added_items=$6, updated_items=$7, removed_items=$8,
+			error_text=$9, finished_at=$10 WHERE id=$1
 	`, run.ID, run.Status, run.Scanned, run.Matched, run.CreatedMovies,
-		nullable(run.Error), finished)
+		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error), finished)
 	return mapError(err)
 }
 
@@ -164,10 +334,12 @@ func (s *Store) LatestEmbySync(ctx context.Context) (*EmbySyncRun, error) {
 	var errorText sql.NullString
 	var finished sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, status, scanned, matched, created_movies, error_text, started_at, finished_at
+		SELECT id, status, scanned, matched, created_movies, added_items,
+			updated_items, removed_items, error_text, started_at, finished_at
 		FROM emby_sync_runs ORDER BY started_at DESC LIMIT 1`,
 	).Scan(&run.ID, &run.Status, &run.Scanned, &run.Matched, &run.CreatedMovies,
-		&errorText, &run.StartedAt, &finished)
+		&run.AddedItems, &run.UpdatedItems, &run.RemovedItems, &errorText,
+		&run.StartedAt, &finished)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -183,14 +355,14 @@ func (s *Store) EmbyStats(ctx context.Context) (domain.EmbyStats, error) {
 	var stats domain.EmbyStats
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
-			(SELECT count(*) FROM emby_items),
-			(SELECT count(DISTINCT movie_id) FROM emby_items WHERE movie_id IS NOT NULL),
+			(SELECT count(*) FROM emby_items WHERE status='active'),
+			(SELECT count(DISTINCT movie_id) FROM emby_items WHERE movie_id IS NOT NULL AND status='active'),
 			(SELECT count(*) FROM movies),
 			(SELECT count(*) FROM movies m WHERE NOT EXISTS (
-				SELECT 1 FROM emby_items e WHERE e.movie_id = m.id)),
-			(SELECT count(*) FROM emby_items WHERE movie_id IS NULL),
-			(SELECT count(*) FROM emby_items WHERE provider_ids_json = '{}'::jsonb),
-			(SELECT count(*) FROM emby_items WHERE coalesce(btrim(code),'') = '')
+				SELECT 1 FROM emby_items e WHERE e.movie_id = m.id AND e.status='active')),
+			(SELECT count(*) FROM emby_items WHERE movie_id IS NULL AND status='active'),
+			(SELECT count(*) FROM emby_items WHERE provider_ids_json = '{}'::jsonb AND status='active'),
+			(SELECT count(*) FROM emby_items WHERE coalesce(btrim(code),'') = '' AND status='active')
 	`).Scan(&stats.Items, &stats.LinkedMovies, &stats.Movies,
 		&stats.MoviesWithoutEmby, &stats.ItemsWithoutMovie,
 		&stats.ItemsWithoutMetadata, &stats.ItemsWithoutCode)
@@ -209,6 +381,27 @@ func (s *Store) EmbyStats(ctx context.Context) (domain.EmbyStats, error) {
 func nonNilStringMap(values map[string]string) map[string]string {
 	if values == nil {
 		return map[string]string{}
+	}
+	return values
+}
+
+func nonNilMediaSources(values []domain.EmbyMediaSource) []domain.EmbyMediaSource {
+	if values == nil {
+		return []domain.EmbyMediaSource{}
+	}
+	return values
+}
+
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
+func nonNilMap(values map[string]any) map[string]any {
+	if values == nil {
+		return map[string]any{}
 	}
 	return values
 }

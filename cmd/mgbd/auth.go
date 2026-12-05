@@ -301,9 +301,9 @@ func (a *sessionAuth) verifyLocked(username, password string) bool {
 	return userMatch && passMatch
 }
 
-func (a *sessionAuth) wrap(next http.Handler, webhookExempt bool) http.Handler {
+func (a *sessionAuth) wrap(next http.Handler, webhookExempt func() bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if webhookExempt && r.Method == http.MethodPost && r.URL.Path == "/emby/webhook" {
+		if webhookExempt != nil && webhookExempt() && r.Method == http.MethodPost && r.URL.Path == "/emby/webhook" {
 			next.ServeHTTP(w, r)
 			return
 		}

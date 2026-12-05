@@ -28,6 +28,21 @@ type fakeCloudDrive struct {
 	addedFolder string
 	addCalls    int
 	addErr      error
+	deleted     []string
+	deleteFail  bool
+}
+
+func (f *fakeCloudDrive) DeleteFile(ctx context.Context, request *cd2pb.FileRequest) (*cd2pb.FileOperationResult, error) {
+	if err := f.authorize(ctx); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, request.GetPath())
+	if f.deleteFail {
+		return &cd2pb.FileOperationResult{Success: false, ErrorMessage: "delete rejected"}, nil
+	}
+	return &cd2pb.FileOperationResult{Success: true}, nil
 }
 
 func (f *fakeCloudDrive) authorize(ctx context.Context) error {
@@ -202,6 +217,54 @@ func TestCloudDrive2SupportsED2K(t *testing.T) {
 	capability := service.Capability("ed2k")
 	if !capability.Supported {
 		t.Fatalf("capability = %#v", capability)
+	}
+}
+
+func TestCloudDrive2DeleteFilePathSafety(t *testing.T) {
+	service := &Service{cfg: Config{SaveRoot: "/115/Downloads"}}
+	for _, path := range []string{
+		"", "relative/file.mkv", "/", "/115/Downloads", "/115/Downloads/../secret",
+		`/115/Downloads\file.mkv`, "/115/Downloads/file\nname", "/other/file.mkv",
+	} {
+		if err := service.validateDeletePath(path); err == nil {
+			t.Fatalf("path %q was accepted", path)
+		}
+	}
+	for _, path := range []string{
+		"/115/Downloads/file.mkv",
+		"/115/Downloads/ABC-123/ABC-123.strm",
+	} {
+		if err := service.validateDeletePath(path); err != nil {
+			t.Fatalf("path %q rejected: %v", path, err)
+		}
+	}
+	rootService := &Service{cfg: Config{SaveRoot: "/"}}
+	if err := rootService.validateDeletePath("/anywhere/file.mkv"); err != nil {
+		t.Fatalf("root save root rejected absolute path: %v", err)
+	}
+}
+
+func TestCloudDrive2DeleteFileCallsRPC(t *testing.T) {
+	fake, service, _, _, _ := newCloudDriveFixture(t)
+	ctx := context.Background()
+	if err := service.DeleteFile(ctx, "/115/Downloads/ABC-123/ABC-123.mkv"); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	deleted := append([]string(nil), fake.deleted...)
+	fake.mu.Unlock()
+	if len(deleted) != 1 || deleted[0] != "/115/Downloads/ABC-123/ABC-123.mkv" {
+		t.Fatalf("deleted paths = %#v", deleted)
+	}
+}
+
+func TestCloudDrive2DeleteFileReportsRemoteFailure(t *testing.T) {
+	fake, service, _, _, _ := newCloudDriveFixture(t)
+	fake.mu.Lock()
+	fake.deleteFail = true
+	fake.mu.Unlock()
+	if err := service.DeleteFile(context.Background(), "/115/Downloads/ABC-123/ABC-123.mkv"); err == nil {
+		t.Fatal("remote delete failure was ignored")
 	}
 }
 

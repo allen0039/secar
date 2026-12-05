@@ -578,7 +578,7 @@
 
       <section id="rule-panel-health" class="rule-panel" hidden>
         <div class="panel-toolbar">
-          <span class="fine-print">媒体库以实际抓取到的本地数据为准，不再计算元数据完整度。Emby 连接需通过环境变量配置。</span>
+          <span class="fine-print">媒体库数据来自 Emby 实际扫描与 Webhook；版本按四级阶梯识别，4K 仅作清晰度标记。Emby 连接可在「设置 → 媒体库」中实时修改。</span>
           <div class="heading-actions">
             <button id="emby-sync" class="button subtle" type="button">立即同步 Emby</button>
             <button id="repair-covers" class="button subtle" type="button">批量修复封面</button>
@@ -586,6 +586,10 @@
         </div>
         <h2 class="section-title">本地影片</h2>
         <div id="library-stats" class="stat-grid loading-block">正在读取…</div>
+        <h2 class="section-title">Emby 媒体库</h2>
+        <div id="emby-stats" class="stat-grid loading-block">正在读取…</div>
+        <h2 class="section-title">最近媒体库变更</h2>
+        <div id="emby-event-list" class="compact-list loading-block">正在读取…</div>
       </section>
     </section>
 
@@ -601,6 +605,7 @@
         <button class="settings-jump" type="button" data-settings-jump="sources">数据源</button>
         <button class="settings-jump" type="button" data-settings-jump="downloaders">下载器</button>
         <button class="settings-jump" type="button" data-settings-jump="network">网络代理</button>
+        <button class="settings-jump" type="button" data-settings-jump="emby">媒体库</button>
         <button class="settings-jump" type="button" data-settings-jump="appearance">外观</button>
         <button class="settings-jump" type="button" data-settings-jump="account">登录账号</button>
       </nav>
@@ -954,6 +959,74 @@
             <p>• 常规使用只需开启「启用全局代理」并填写代理地址，无需修改高级选项。</p>
             <p>• Docker 容器内访问宿主机代理请填写局域网 IP 或 host.docker.internal，不要使用 localhost。</p>
             <p>• 代理异常时不会静默回退直连；可在顶部「快捷入口 → 网络连通性测试」验证线路可用性。</p>
+          </div>
+        </form>
+
+        <form id="settings-section-emby" class="settings-card-clean" data-settings-card="emby" aria-labelledby="settings-emby-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-emby-title">Emby 媒体库</h2>
+              <p>连接 Emby 监控媒体库版本与增删变化；保存后立即生效，无需重启</p>
+            </div>
+            <span id="emby-status" class="setting-status-pill is-unconfigured">未配置</span>
+          </div>
+          <div class="setting-fields">
+            <label class="switch-row">
+              <span class="switch-text"><b>启用 Emby 集成</b><small>关闭后媒体库面板显示为未启用，并停止定时同步与 Webhook 处理</small></span>
+              <input id="setting-emby-enabled" class="switch-input" type="checkbox">
+            </label>
+            <label class="setting-field" for="setting-emby-url">服务地址
+              <input id="setting-emby-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.10:8096">
+              <small class="field-hint">Emby 服务根地址；Docker 环境请使用局域网 IP 或 host.docker.internal，不要使用 localhost。</small>
+            </label>
+            <label class="setting-field" for="setting-emby-api-key">API Key
+              <input id="setting-emby-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="已配置，留空表示不修改">
+              <small class="field-hint">在 Emby 控制台 → API 密钥中创建；已配置时留空表示不修改。</small>
+            </label>
+            <label class="setting-field" for="setting-emby-user-id">用户 ID（可选）
+              <input id="setting-emby-user-id" type="text" autocomplete="off" spellcheck="false" placeholder="用于按用户视图读取媒体库">
+              <small class="field-hint">留空时使用管理员接口读取全部电影库。</small>
+            </label>
+            <label class="setting-field" for="setting-emby-webhook-token">Webhook 令牌
+              <input id="setting-emby-webhook-token" type="password" autocomplete="off" spellcheck="false" placeholder="已配置，留空表示不修改">
+              <small class="field-hint">Emby Webhook 插件回调时放在 X-Webhook-Token 或 ?token= 中；配置后该路径免登录。</small>
+            </label>
+            <div class="setting-actions">
+              <button id="generate-emby-webhook" class="button subtle small-button" type="button">生成随机令牌</button>
+            </div>
+            <label class="switch-row">
+              <span class="switch-text"><b>定时同步</b><small>按间隔自动扫描媒体库，记录新增、版本变化与移除</small></span>
+              <input id="setting-emby-auto-sync" class="switch-input" type="checkbox">
+            </label>
+            <label class="setting-field" for="setting-emby-interval">同步间隔（分钟）
+              <input id="setting-emby-interval" type="number" min="5" max="1440" step="5">
+              <small class="field-hint">最小 5 分钟，最大 1440 分钟（24 小时）。</small>
+            </label>
+            <div class="setting-field">
+              <span class="setting-field-label">监控媒体库
+                <button id="load-emby-libraries" class="button subtle small-button" type="button">读取媒体库</button>
+              </span>
+              <div id="emby-library-list" class="emby-library-list">保存连接配置后可读取媒体库；不选择表示监控全部电影库。</div>
+              <small class="field-hint">只监控勾选的媒体库；名称会一并保存，便于在变更记录中显示。</small>
+            </div>
+            <label class="switch-row">
+              <span class="switch-text"><b>允许自动清理旧版本</b><small>默认关闭；启用后升级流程才可删除 Emby 旧条目与下载器任务</small></span>
+              <input id="setting-emby-allow-delete" class="switch-input" type="checkbox">
+            </label>
+          </div>
+          <div class="setting-actions">
+            <button id="test-emby" class="button" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>测试连接
+            </button>
+            <button id="save-emby" class="button primary" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
+            </button>
+          </div>
+          <p id="emby-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
+          <div class="settings-callout is-note">
+            <p>• 版本按「普通版 → 中文字幕 → 无码破解 → 无码破解+中字」四级排序；4K 只记录清晰度，不参与升级比较。</p>
+            <p>• 媒体库条目消失时会记录移除原因：用户删除或升级清理；扫描结果为空且库内已有条目时不会误删历史。</p>
           </div>
         </form>
 

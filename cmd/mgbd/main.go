@@ -762,7 +762,7 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 			}
 		}
 		serverAPI.Credentials = auth
-		handler = auth.wrap(handler, strings.TrimSpace(cfg.Emby.WebhookToken) != "")
+		handler = auth.wrap(handler, application.EmbyWebhookEnabled)
 	}
 	handler = securityHeaders(handler)
 
@@ -776,10 +776,11 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 	}
 	scheduler := jobs.New(logger)
 	scheduler.Add("emby_auto_sync", func() time.Duration {
-		if !cfg.Emby.Enabled || !cfg.Emby.AutoSync {
+		effective := application.EffectiveEmbySettings()
+		if !effective.Enabled || !effective.AutoSync {
 			return 0
 		}
-		return time.Duration(cfg.Emby.SyncIntervalMin) * time.Minute
+		return time.Duration(effective.SyncIntervalMin) * time.Minute
 	}, func(jobCtx context.Context) error {
 		// Reuse the manual API's task key so an automatic sync cannot overlap
 		// a user-triggered one; the second caller gets ErrAlreadyRunning.

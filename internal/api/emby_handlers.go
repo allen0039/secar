@@ -10,7 +10,10 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"mgb-light/internal/app"
+	"mgb-light/internal/domain"
 	"mgb-light/internal/emby"
+	"mgb-light/internal/proxy"
+	"mgb-light/internal/quality"
 	"mgb-light/internal/tasks"
 )
 
@@ -29,7 +32,30 @@ func (s *Server) listEmbyItems(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": embyItemViews(items)})
+}
+
+func (s *Server) listEmbyEvents(w http.ResponseWriter, r *http.Request) {
+	events, err := s.App.Store.ListEmbyEvents(r.Context(), parseLimit(r.URL.Query().Get("limit"), 50, 200))
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+}
+
+func (s *Server) listEmbyLibraries(w http.ResponseWriter, r *http.Request) {
+	client, err := s.App.EmbyClient()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "emby_not_ready", proxy.RedactText(err.Error()))
+		return
+	}
+	libraries, err := client.Libraries(r.Context())
+	if err != nil {
+		s.fetchOrInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"libraries": libraries})
 }
 
 func (s *Server) movieEmbyItems(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +64,30 @@ func (s *Server) movieEmbyItems(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": embyItemViews(items)})
+}
+
+// embyItemView adds the derived version label and resolution the console shows
+// without persisting display strings in the database.
+type embyItemView struct {
+	domain.EmbyItem
+	VersionLabel string `json:"version_label,omitempty"`
+	Resolution   string `json:"resolution,omitempty"`
+}
+
+func embyItemViews(items []domain.EmbyItem) []embyItemView {
+	out := make([]embyItemView, 0, len(items))
+	for _, item := range items {
+		view := embyItemView{
+			EmbyItem:     item,
+			VersionLabel: quality.TierLabel(quality.Tier(item.VersionTier)),
+		}
+		if resolution, ok := item.VersionProfile["resolution"].(string); ok {
+			view.Resolution = resolution
+		}
+		out = append(out, view)
+	}
+	return out
 }
 
 func (s *Server) syncEmby(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +104,7 @@ func (s *Server) syncEmby(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) embyWebhook(w http.ResponseWriter, r *http.Request) {
-	expected := strings.TrimSpace(s.App.Config.Emby.WebhookToken)
+	expected := strings.TrimSpace(s.App.EffectiveEmbySettings().WebhookToken)
 	if expected == "" {
 		writeError(w, http.StatusServiceUnavailable, "webhook_disabled", "Emby webhook token is not configured")
 		return

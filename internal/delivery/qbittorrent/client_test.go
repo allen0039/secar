@@ -663,6 +663,41 @@ func newServiceFixture(t *testing.T, globalProxy *testproxy.Server, timeout time
 	return service, st, movie, resource
 }
 
+func TestDeleteTorrentRemovesTorrentAndFiles(t *testing.T) {
+	service, _, movie, resource := newServiceFixture(t, nil, 0)
+	ctx := context.Background()
+	if _, err := service.Apply(ctx, movie, resource); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DeleteTorrent(ctx, strings.ToUpper(resource.Infohash), true); err != nil {
+		t.Fatal(err)
+	}
+	deletes := recordsForPath(serviceStateServer(t, service).Requests(), "/api/v2/torrents/delete")
+	if len(deletes) != 1 {
+		t.Fatalf("delete records = %#v", deletes)
+	}
+	if deletes[0].Hash != resource.Infohash || !deletes[0].DeleteFiles {
+		t.Fatalf("delete record = %#v", deletes[0])
+	}
+	exists, err := service.remoteExists(ctx, resource.Infohash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Fatal("torrent still exists after DeleteTorrent")
+	}
+}
+
+func TestDeleteTorrentRejectsEmptyHash(t *testing.T) {
+	service, _, _, _ := newServiceFixture(t, nil, 0)
+	if err := service.DeleteTorrent(context.Background(), "  ", true); err == nil {
+		t.Fatal("empty hash must be rejected")
+	}
+	if records := recordsForPath(serviceStateServer(t, service).Requests(), "/api/v2/torrents/delete"); len(records) != 0 {
+		t.Fatalf("invalid delete reached qB: %#v", records)
+	}
+}
+
 func serviceStateServer(t *testing.T, service *Service) *testqb.Server {
 	t.Helper()
 	value, ok := fixtureServers.Load(service.cfg.Store)
