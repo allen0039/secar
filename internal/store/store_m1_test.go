@@ -346,6 +346,9 @@ func deliveryFixture(t *testing.T, st *Store) (domain.Movie, domain.Resource) {
 func TestDegradedPostDoesNotOverwriteParsedBody(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
 	full := domain.ContentPost{
 		SourceID: "sehuatang", ExternalID: "fixture-preserve-1",
 		ForumID: "103", Title: "parsed title", URL: "https://sehuatang.invalid/thread-preserve-1.html",
