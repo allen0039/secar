@@ -1041,7 +1041,7 @@
               <small class="field-hint">只监控勾选的媒体库；名称会一并保存，便于在变更记录中显示。</small>
             </div>
             <label class="switch-row">
-              <span class="switch-text"><b>允许自动清理旧版本</b><small>默认关闭；启用后升级流程才可删除 Emby 旧条目与下载器任务</small></span>
+              <span class="switch-text"><b>允许删除 Emby 旧条目</b><small>默认关闭；启用后确认删旧时会调用 Emby DELETE 接口移除旧条目；115 隔离目录与旧种子按删旧策略独立清理</small></span>
               <input id="setting-emby-allow-delete" class="switch-input" type="checkbox">
             </label>
           </div>

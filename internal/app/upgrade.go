@@ -47,6 +47,21 @@ func (a *App) resolveUpgradeCleanupMode(mode string) string {
 	}
 }
 
+// effectiveCD2SaveRoot mirrors cd2.NewService: an empty configured root becomes
+// "/" there, so cleanup must validate against the same effective boundary or a
+// valid delivery would be permanently blocked from cleanup.
+func effectiveCD2SaveRoot(root string) string {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return "/"
+	}
+	root = strings.TrimRight(root, "/")
+	if root == "" {
+		return "/"
+	}
+	return root
+}
+
 // startMovieUpgrade snapshots the old version, delivers the new one into an
 // isolated tier folder and records a waiting_emby cleanup. The old version is
 // never touched here.
@@ -176,11 +191,37 @@ func (a *App) VerifyPendingUpgradesOnEmbyArrival(ctx context.Context, arrivedIte
 }
 
 func (a *App) verifyUpgradeCleanup(ctx context.Context, cleanup domain.UpgradeCleanup) {
-	active, err := a.activeEmbyItemsForUpgrade(ctx, cleanup)
+	lock := upgradeCleanupLock(strings.TrimSpace(cleanup.ID))
+	lock.Lock()
+	latest, err := a.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		lock.Unlock()
+		a.Logger.Warn("upgrade verification could not reload cleanup",
+			"upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
+		return
+	}
+	if latest.Status != domain.UpgradeWaitingEmby {
+		lock.Unlock()
+		return
+	}
+	auto := a.verifyUpgradeCleanupLocked(ctx, latest)
+	lock.Unlock()
+	if auto {
+		if _, err := a.ExecuteUpgradeCleanup(ctx, cleanup.ID); err != nil {
+			a.Logger.Warn("automatic upgrade cleanup failed", "upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
+		}
+	}
+}
+
+// verifyUpgradeCleanupLocked evaluates and persists verification while holding
+// the per-cleanup lock. It returns true when the caller should run auto cleanup
+// after releasing the lock (ExecuteUpgradeCleanup takes the same lock).
+func (a *App) verifyUpgradeCleanupLocked(ctx context.Context, cleanup *domain.UpgradeCleanup) bool {
+	active, err := a.activeEmbyItemsForUpgrade(ctx, *cleanup)
 	if err != nil {
 		a.Logger.Warn("upgrade verification could not read Emby items",
 			"upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
-		return
+		return false
 	}
 	oldIDs := stringSet(cleanup.OldEmbyIDs)
 	oldPaths := stringSet(cleanup.OldEmbyPaths)
@@ -223,7 +264,14 @@ func (a *App) verifyUpgradeCleanup(ctx context.Context, cleanup domain.UpgradeCl
 	}
 	if len(newIDs) == 0 && len(newPaths) == 0 {
 		// The new version has not reached Emby yet; keep waiting.
-		return
+		return false
+	}
+	// A non-empty job id is the proof that this upgrade actually submitted a
+	// delivery. Without it, an unrelated low-tier/leftover item must not satisfy
+	// verification merely because it has a different Emby id.
+	if !tierVerified && cleanup.NewDeliveryJobID != "" &&
+		!a.upgradeDeliverySubmitted(ctx, cleanup.NewDeliveryJobID) {
+		return false
 	}
 
 	signal := ""
@@ -233,12 +281,9 @@ func (a *App) verifyUpgradeCleanup(ctx context.Context, cleanup domain.UpgradeCl
 	case len(newIDs) > 0:
 		signal = "emby_new_item_with_delivery"
 	case len(newPaths) > 0:
-		if !a.upgradeDeliverySubmitted(ctx, cleanup.NewDeliveryJobID) {
-			return
-		}
 		signal = "emby_new_item_with_delivery"
 	default:
-		return
+		return false
 	}
 
 	cleanup.NewEmbyIDs = append([]string{}, newIDs...)
@@ -258,31 +303,31 @@ func (a *App) verifyUpgradeCleanup(ctx context.Context, cleanup domain.UpgradeCl
 	case "keep":
 		cleanup.Status = domain.UpgradeCompleted
 		cleanup.CleanupReport["result"] = "skipped_keep_mode"
-		if err := a.Store.UpdateUpgradeCleanup(ctx, &cleanup); err != nil {
+		if err := a.Store.UpdateUpgradeCleanup(ctx, cleanup); err != nil {
 			a.Logger.Warn("upgrade keep update failed", "upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
-			return
+			return false
 		}
-		a.completeUpgradeSubscriptionItem(ctx, &cleanup)
+		a.completeUpgradeSubscriptionItem(ctx, cleanup)
+		return false
 	case "auto":
 		cleanup.Status = domain.UpgradePendingConfirm
-		if err := a.Store.UpdateUpgradeCleanup(ctx, &cleanup); err != nil {
+		if err := a.Store.UpdateUpgradeCleanup(ctx, cleanup); err != nil {
 			a.Logger.Warn("upgrade auto verification update failed", "upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
-			return
+			return false
 		}
-		if _, err := a.ExecuteUpgradeCleanup(ctx, cleanup.ID); err != nil {
-			a.Logger.Warn("automatic upgrade cleanup failed", "upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
-		}
+		return true
 	default: // confirm
 		cleanup.Status = domain.UpgradePendingConfirm
-		if err := a.Store.UpdateUpgradeCleanup(ctx, &cleanup); err != nil {
+		if err := a.Store.UpdateUpgradeCleanup(ctx, cleanup); err != nil {
 			a.Logger.Warn("upgrade confirm update failed", "upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
-			return
+			return false
 		}
-		a.markUpgradeSubscriptionItem(ctx, &cleanup, subscription.ItemPendingCleanup)
-		a.notifyUpgrade(ctx, cleanup, fmt.Sprintf(
+		a.markUpgradeSubscriptionItem(ctx, cleanup, subscription.ItemPendingCleanup)
+		a.notifyUpgrade(ctx, *cleanup, fmt.Sprintf(
 			"洗版新版已入 Emby，待确认删旧：%s（%s → %s），请在控制台「洗版队列」确认清理",
 			cleanup.Code, quality.TierLabel(quality.Tier(cleanup.OldTier)),
 			quality.TierLabel(quality.Tier(cleanup.NewTier))))
+		return false
 	}
 }
 
@@ -337,15 +382,19 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	}
 	report := cleanup.CleanupReport
 	settings := a.Integrations.Settings()
+	cd2Root := effectiveCD2SaveRoot(settings.CD2SaveDir)
 	failed := false
 
 	// Layer 1: the isolated CloudDrive2 folder of the old version.
 	switch {
+	case cleanupLayerDeleted(report, "cd2"):
+		// A previous partial failure may already have removed the old folder.
+		// Retrying must not send a second delete for a path that is now gone.
 	case strings.TrimSpace(cleanup.OldCD2Path) == "":
 		report["cd2"] = "skipped_no_path"
 	case cleanup.OldCD2Path == cleanup.NewCD2Path:
 		report["cd2"] = "skipped_same_path"
-	case !delivery.IsSafeVersionedCD2Path(cleanup.OldCD2Path, settings.CD2SaveDir):
+	case !delivery.IsSafeVersionedCD2Path(cleanup.OldCD2Path, cd2Root):
 		report["cd2"] = "skipped_unsafe_path"
 	default:
 		service, serviceErr := a.CD2Service(ctx)
@@ -365,12 +414,19 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 			report["cd2"] = "deleted"
 		}
 	}
+	// A retry may resolve a layer that failed on a previous attempt; never keep
+	// the stale error alongside a successful (or safely skipped) result.
+	if report["cd2"] != "failed" {
+		delete(report, "cd2_error")
+	}
 
 	// Layer 2: Emby old items. An id still present in new_emby_ids means Emby
 	// merged both versions under one ItemId; deleting it would kill the new
 	// version, so it is skipped and left to the CloudDrive2 cleanup.
 	deletable := stringDifference(cleanup.OldEmbyIDs, cleanup.NewEmbyIDs)
 	switch {
+	case cleanupLayerDeleted(report, "emby"):
+		// Keep the successful layer as-is on retry.
 	case len(cleanup.OldEmbyIDs) > 0 && len(deletable) == 0:
 		report["emby"] = "skipped_merged_version"
 	case len(deletable) == 0:
@@ -421,9 +477,14 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 			report["emby"] = "deleted"
 		}
 	}
+	if report["emby"] != "failed" {
+		delete(report, "emby_error")
+	}
 
 	// Layer 3: the old qBittorrent torrent, when the old version came from qB.
-	if strings.TrimSpace(cleanup.OldQBHash) == "" {
+	if cleanupLayerDeleted(report, "qb") {
+		// Keep the successful layer as-is on retry.
+	} else if strings.TrimSpace(cleanup.OldQBHash) == "" {
 		report["qb"] = "skipped_no_hash"
 	} else if service, serviceErr := a.QBittorrentService(); serviceErr != nil {
 		failed = true
@@ -435,6 +496,9 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 		report["qb_error"] = proxy.RedactText(deleteErr.Error())
 	} else {
 		report["qb"] = "deleted"
+	}
+	if report["qb"] != "failed" {
+		delete(report, "qb_error")
 	}
 
 	cleanup.CleanupReport = report
@@ -464,8 +528,16 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	return cleanup, nil
 }
 
-// DismissUpgradeCleanup keeps both versions and marks the title as owned at the
-// new tier so it is not re-upgraded.
+// cleanupLayerDeleted reports whether a previous cleanup attempt completed the
+// layer. Retries must treat that as durable idempotency, not as work to redo.
+func cleanupLayerDeleted(report map[string]any, layer string) bool {
+	value, ok := report[layer].(string)
+	return ok && value == "deleted"
+}
+
+// DismissUpgradeCleanup keeps both versions. A new tier is recorded only when
+// it was actually verified in Emby; dismissing in waiting_emby must preserve
+// the old ownership snapshot instead of claiming an unarrived version.
 func (a *App) DismissUpgradeCleanup(ctx context.Context, cleanupID string) (*domain.UpgradeCleanup, error) {
 	lock := upgradeCleanupLock(strings.TrimSpace(cleanupID))
 	lock.Lock()
@@ -478,6 +550,12 @@ func (a *App) DismissUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	if cleanup.Status == domain.UpgradeCompleted || cleanup.Status == domain.UpgradeDismissed {
 		return cleanup, nil
 	}
+	switch cleanup.Status {
+	case domain.UpgradeWaitingEmby, domain.UpgradePendingConfirm,
+		domain.UpgradePartialFailed, domain.UpgradeFailed:
+	default:
+		return nil, fmt.Errorf("升级清理 %s 当前状态 %s 不可保留", cleanupID, cleanup.Status)
+	}
 	cleanup.Status = domain.UpgradeDismissed
 	if cleanup.CleanupReport == nil {
 		cleanup.CleanupReport = map[string]any{}
@@ -486,7 +564,7 @@ func (a *App) DismissUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 	if err := a.Store.UpdateUpgradeCleanup(ctx, cleanup); err != nil {
 		return nil, err
 	}
-	a.completeUpgradeSubscriptionItem(ctx, cleanup)
+	a.dismissUpgradeSubscriptionItem(ctx, cleanup)
 	return cleanup, nil
 }
 
@@ -578,6 +656,52 @@ func (a *App) completeUpgradeSubscriptionItem(ctx context.Context, cleanup *doma
 	item.Metadata["upgrade_completed_at"] = time.Now().UTC().Format(time.RFC3339)
 	if err := a.Store.UpsertSubscriptionItem(ctx, item); err != nil {
 		a.Logger.Warn("upgrade subscription item completion failed",
+			"upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
+	}
+}
+
+func (a *App) dismissUpgradeSubscriptionItem(ctx context.Context, cleanup *domain.UpgradeCleanup) {
+	if cleanup.SubscriptionID == "" || cleanup.SubscriptionItemKey == "" {
+		return
+	}
+	item, err := a.Store.SubscriptionItemByKey(ctx, cleanup.SubscriptionID, cleanup.SubscriptionItemKey)
+	if err != nil {
+		return
+	}
+	verified := cleanup.VerifiedAt != nil
+	targetTier := cleanup.OldTier
+	if verified {
+		targetTier = cleanup.NewTier
+		if cleanup.OldTier > targetTier {
+			targetTier = cleanup.OldTier
+		}
+		if item.CurrentTier > targetTier {
+			targetTier = item.CurrentTier
+		}
+		if cleanup.NewDeliveryJobID != "" {
+			item.DeliveryJobID = cleanup.NewDeliveryJobID
+		}
+		if len(cleanup.NewEmbyIDs) > 0 {
+			item.EmbyItemIDs = append([]string{}, cleanup.NewEmbyIDs...)
+		}
+	} else {
+		if targetTier <= 0 {
+			targetTier = item.CurrentTier
+		}
+		item.DeliveryJobID = cleanup.OldDeliveryJobID
+		item.EmbyItemIDs = append([]string{}, cleanup.OldEmbyIDs...)
+	}
+	item.State = subscription.ItemCompleted
+	item.CurrentTier = targetTier
+	item.DesiredTier = targetTier
+	if item.Metadata == nil {
+		item.Metadata = map[string]any{}
+	}
+	item.Metadata["upgrade_id"] = cleanup.ID
+	item.Metadata["upgrade_dismissed_at"] = time.Now().UTC().Format(time.RFC3339)
+	item.Metadata["upgrade_verified"] = verified
+	if err := a.Store.UpsertSubscriptionItem(ctx, item); err != nil {
+		a.Logger.Warn("upgrade subscription item dismissal failed",
 			"upgrade_id", cleanup.ID, "error", proxy.RedactText(err.Error()))
 	}
 }

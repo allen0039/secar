@@ -51,7 +51,8 @@ func (a *App) EffectiveEmbySettings() config.Emby {
 // console login. It is evaluated per request so saving a token in the console
 // enables the exemption immediately.
 func (a *App) EmbyWebhookEnabled() bool {
-	return strings.TrimSpace(a.EffectiveEmbySettings().WebhookToken) != ""
+	effective := a.EffectiveEmbySettings()
+	return effective.Enabled && strings.TrimSpace(effective.WebhookToken) != ""
 }
 
 func (a *App) EmbyClient() (*emby.Client, error) {
@@ -71,10 +72,12 @@ func (a *App) EmbyClient() (*emby.Client, error) {
 // to keep Emby controls separate from, and hidden unless ready, the local
 // SECAR resource-library statistics, which never depend on Emby.
 func (a *App) EmbyConfigured() bool {
-	if a == nil || !a.Config.Emby.Enabled {
+	if a == nil {
 		return false
 	}
-	return strings.TrimSpace(a.Config.Emby.BaseURL) != "" && strings.TrimSpace(a.Config.Emby.APIKey) != ""
+	effective := a.EffectiveEmbySettings()
+	return effective.Enabled && strings.TrimSpace(effective.BaseURL) != "" &&
+		strings.TrimSpace(effective.APIKey) != ""
 }
 
 type EmbySyncResult struct {
@@ -208,7 +211,7 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 		if countErr != nil {
 			return finish(countErr)
 		}
-		if len(items) == 0 && activeBefore > 10 {
+		if embyEmptyScanShouldTrip(len(items), activeBefore) {
 			// Empty-library circuit breaker: never delete history because Emby
 			// returned nothing (wrong API key, library re-index, outage).
 			breaker = true
@@ -249,6 +252,10 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 		result.BreakerTripped = breaker
 	}
 	return result, finishErr
+}
+
+func embyEmptyScanShouldTrip(scanned, activeBefore int) bool {
+	return scanned == 0 && activeBefore > 0
 }
 
 func (a *App) embyLibraryIDs() []string {

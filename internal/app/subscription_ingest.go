@@ -96,6 +96,12 @@ func (a *App) deliverForSubscription(ctx context.Context, sub subscription.Subsc
 			if isolateErr != nil {
 				return "", target, isolateErr
 			}
+			root := effectiveCD2SaveRoot(settings.CD2SaveDir)
+			if !delivery.IsSafeVersionedCD2Path(isolated, root) {
+				return "", target, fmt.Errorf(
+					"CloudDrive2 save path %q must stay beneath the configured save directory %q",
+					isolated, root)
+			}
 			savePath = isolated
 		}
 		result, err := service.Apply(ctx, movie, resource, savePath)

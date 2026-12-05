@@ -14,6 +14,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"mgb-light/internal/delivery"
 	"mgb-light/internal/delivery/cd2pb"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/integrations"
@@ -61,14 +62,21 @@ func (f *upgradeCD2Fake) deletedPaths() []string {
 }
 
 type upgradeEmbyFake struct {
-	mu      sync.Mutex
-	deleted []string
+	mu         sync.Mutex
+	deleted    []string
+	failDelete bool
 }
 
 func (f *upgradeEmbyFake) deleteCalls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string{}, f.deleted...)
+}
+
+func (f *upgradeEmbyFake) setDeleteFailure(fail bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failDelete = fail
 }
 
 type upgradeTestEnv struct {
@@ -98,6 +106,13 @@ func newUpgradeTestEnv(t *testing.T) *upgradeTestEnv {
 	fakeEmby := &upgradeEmbyFake{}
 	embyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
+			fakeEmby.mu.Lock()
+			fail := fakeEmby.failDelete
+			fakeEmby.mu.Unlock()
+			if fail {
+				http.Error(w, "temporary delete failure", http.StatusInternalServerError)
+				return
+			}
 			id := strings.TrimPrefix(r.URL.Path, "/Items/")
 			fakeEmby.mu.Lock()
 			fakeEmby.deleted = append(fakeEmby.deleted, id)
@@ -609,12 +624,14 @@ func TestUpgradeDismissKeepsBothVersions(t *testing.T) {
 	if err := env.app.Store.UpsertSubscriptionItem(ctx, item); err != nil {
 		t.Fatal(err)
 	}
+	verifiedAt := time.Now().UTC()
 	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
 		SubscriptionID: sub.ID, SubscriptionItemKey: item.ItemKey,
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs: []string{"emby-old"}, NewEmbyIDs: []string{"emby-new"},
 		OldEmbyPaths: []string{"/mnt/v1_base/a.strm"}, NewEmbyPaths: []string{"/mnt/v2_zh_sub/a.strm"},
 		OldCD2Path: "/AV/2026/SSIS-070/v1_base", Mode: "confirm", Status: domain.UpgradePendingConfirm,
+		VerifiedAt: &verifiedAt,
 	})
 	result, err := env.app.DismissUpgradeCleanup(ctx, cleanup.ID)
 	if err != nil {
@@ -629,5 +646,329 @@ func TestUpgradeDismissKeepsBothVersions(t *testing.T) {
 	updated := upgradeItems(t, env.app, sub.ID, movie.ID)
 	if updated.State != subscription.ItemCompleted || updated.CurrentTier != 2 {
 		t.Fatalf("dismiss item state=%q tier=%d", updated.State, updated.CurrentTier)
+	}
+}
+
+func TestUpgradeCleanupRetrySkipsAlreadyDeletedCD2(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	movie, cleanup := advanceUpgradeToPendingConfirm(t, env, "SSIS-080", nil)
+
+	env.emby.setDeleteFailure(true)
+	failed, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.Status != domain.UpgradePartialFailed {
+		t.Fatalf("first cleanup status = %q report=%v", failed.Status, failed.CleanupReport)
+	}
+	if got := failed.CleanupReport["cd2"]; got != "deleted" {
+		t.Fatalf("first cleanup cd2 report = %v", got)
+	}
+	if got := failed.CleanupReport["emby"]; got != "failed" {
+		t.Fatalf("first cleanup emby report = %v", got)
+	}
+	if deleted := env.cd2.deletedPaths(); len(deleted) != 1 || !strings.HasSuffix(deleted[0], "/v1_base") {
+		t.Fatalf("first cleanup CD2 deletes = %v", deleted)
+	}
+
+	env.emby.setDeleteFailure(false)
+	retried, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.Status != domain.UpgradeCompleted {
+		t.Fatalf("retry status = %q report=%v", retried.Status, retried.CleanupReport)
+	}
+	if got := retried.CleanupReport["cd2"]; got != "deleted" {
+		t.Fatalf("retry changed successful cd2 layer to %v", got)
+	}
+	if _, exists := retried.CleanupReport["cd2_error"]; exists {
+		t.Fatalf("retry left stale cd2_error: %v", retried.CleanupReport["cd2_error"])
+	}
+	if _, exists := retried.CleanupReport["emby_error"]; exists {
+		t.Fatalf("successful emby retry left stale emby_error: %v", retried.CleanupReport["emby_error"])
+	}
+	if deleted := env.cd2.deletedPaths(); len(deleted) != 1 {
+		t.Fatalf("retry re-deleted the old CD2 folder: %v", deleted)
+	}
+	if calls := env.emby.deleteCalls(); len(calls) != 1 || calls[0] != "emby-v1-SSIS-080" {
+		t.Fatalf("retry Emby deletes = %v", calls)
+	}
+	if item := upgradeItems(t, env.app, cleanup.SubscriptionID, movie.ID); item.State != subscription.ItemCompleted {
+		t.Fatalf("item after retry = %#v", item)
+	}
+}
+
+func TestUpgradeCleanupRetryPreservesAllDeletedLayers(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	movie := seedUpgradeMovie(t, env.app, "SSIS-081")
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-081", 2,
+		"/mnt/nas/SSIS-081/v2_zh_sub/a.strm")
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldEmbyIDs: []string{"emby-old-081"}, NewEmbyIDs: []string{"emby-new-081"},
+		OldEmbyPaths: []string{"/mnt/nas/SSIS-081/v1_base/a.strm"},
+		NewEmbyPaths: []string{"/mnt/nas/SSIS-081/v2_zh_sub/a.strm"},
+		OldCD2Path:   "/AV/2026/SSIS-081/v1_base",
+		NewCD2Path:   "/AV/2026/SSIS-081/v2_zh_sub",
+		OldQBHash:    "0123456789abcdef",
+		Mode:         "confirm", Status: domain.UpgradePartialFailed,
+		CleanupReport: map[string]any{
+			"cd2": "deleted", "cd2_error": "stale",
+			"emby": "deleted", "emby_error": "stale",
+			"qb": "deleted", "qb_error": "stale",
+		},
+	})
+
+	result, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.UpgradeCompleted {
+		t.Fatalf("cleanup status = %q report=%v", result.Status, result.CleanupReport)
+	}
+	for _, layer := range []string{"cd2", "emby", "qb"} {
+		if got := result.CleanupReport[layer]; got != "deleted" {
+			t.Fatalf("%s report = %v, want deleted", layer, got)
+		}
+		if _, exists := result.CleanupReport[layer+"_error"]; exists {
+			t.Fatalf("%s_error was not cleared: %v", layer, result.CleanupReport[layer+"_error"])
+		}
+	}
+	if deleted := env.cd2.deletedPaths(); len(deleted) != 0 {
+		t.Fatalf("completed CD2 layer was deleted again: %v", deleted)
+	}
+	if deleted := env.emby.deleteCalls(); len(deleted) != 0 {
+		t.Fatalf("completed Emby layer was deleted again: %v", deleted)
+	}
+}
+
+func TestUpgradeCustomSavePathUnderRootCleans(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	customBase := "/AV/custom/2026/SSIS-082"
+	movie, cleanup := advanceUpgradeToPendingConfirm(t, env, "SSIS-082", func(sub *subscription.Subscription) {
+		sub.SavePath = customBase
+	})
+	if cleanup.OldCD2Path != customBase+"/v1_base" {
+		t.Fatalf("custom old CD2 path = %q", cleanup.OldCD2Path)
+	}
+	if cleanup.NewCD2Path != customBase+"/v2_zh_sub" {
+		t.Fatalf("custom new CD2 path = %q", cleanup.NewCD2Path)
+	}
+
+	result, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.UpgradeCompleted {
+		t.Fatalf("custom-path cleanup status = %q report=%v", result.Status, result.CleanupReport)
+	}
+	deleted := env.cd2.deletedPaths()
+	if len(deleted) != 1 || deleted[0] != customBase+"/v1_base" {
+		t.Fatalf("custom-path CD2 deletes = %v", deleted)
+	}
+	if item := upgradeItems(t, env.app, cleanup.SubscriptionID, movie.ID); item.CurrentTier != 2 {
+		t.Fatalf("custom-path item = %#v", item)
+	}
+}
+
+func TestUpgradeRejectsVersionedSavePathOutsideRoot(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	code := "SSIS-083"
+	movie := seedUpgradeMovie(t, env.app, code)
+	seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
+	sub := createUpgradeSubscription(t, env.app, code, func(sub *subscription.Subscription) {
+		sub.SavePath = "/outside/2026/" + code
+	})
+
+	if err := env.app.OnResourcesIngested(ctx, []string{movie.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	item := upgradeItems(t, env.app, sub.ID, movie.ID)
+	if item.State != subscription.ItemPendingReview {
+		t.Fatalf("outside-root item state = %q", item.State)
+	}
+	pushError, _ := item.Metadata["push_error"].(string)
+	if !strings.Contains(pushError, "beneath the configured save directory") {
+		t.Fatalf("outside-root push_error = %q", pushError)
+	}
+	if added := env.cd2.addedPaths(); len(added) != 0 {
+		t.Fatalf("outside-root path was delivered: %v", added)
+	}
+}
+
+func TestUpgradeDismissWaitingEmbyKeepsOldOwnership(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	code := "SSIS-084"
+	movie := seedUpgradeMovie(t, env.app, code)
+	sub := createUpgradeSubscription(t, env.app, code, nil)
+	resource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
+	oldJob, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
+		ID: "old-job-084", MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetCloudDrive2,
+		SavePath: "/AV/2026/SSIS-084/v1_base", DeliveryKey: "test-old-job-084",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newJob, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
+		ID: "new-job-084", MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetCloudDrive2,
+		SavePath: "/AV/2026/SSIS-084/v2_zh_sub", DeliveryKey: "test-new-job-084",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := &subscription.Item{
+		SubscriptionID: sub.ID, ItemKey: "movie:" + movie.ID, MovieID: movie.ID,
+		Code: movie.NormalizedCode, State: subscription.ItemUpgrading,
+		CurrentTier: 1, DesiredTier: 2, DeliveryJobID: oldJob.ID,
+		EmbyItemIDs: []string{"emby-old-084"},
+	}
+	if err := env.app.Store.UpsertSubscriptionItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		SubscriptionID: sub.ID, SubscriptionItemKey: item.ItemKey,
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldDeliveryJobID: oldJob.ID, NewDeliveryJobID: newJob.ID,
+		OldEmbyIDs: []string{"emby-old-084"}, NewEmbyIDs: []string{"emby-new-084"},
+		OldCD2Path: "/AV/2026/SSIS-084/v1_base", NewCD2Path: "/AV/2026/SSIS-084/v2_zh_sub",
+		Mode: "confirm", Status: domain.UpgradeWaitingEmby,
+	})
+
+	result, err := env.app.DismissUpgradeCleanup(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != domain.UpgradeDismissed || result.VerifiedAt != nil {
+		t.Fatalf("dismissed waiting cleanup = %#v", result)
+	}
+	updated := upgradeItems(t, env.app, sub.ID, movie.ID)
+	if updated.State != subscription.ItemCompleted {
+		t.Fatalf("dismissed waiting item state = %q", updated.State)
+	}
+	if updated.CurrentTier != 1 || updated.DesiredTier != 1 {
+		t.Fatalf("dismissed waiting tiers current=%d desired=%d", updated.CurrentTier, updated.DesiredTier)
+	}
+	if updated.DeliveryJobID != oldJob.ID {
+		t.Fatalf("dismissed waiting job = %q", updated.DeliveryJobID)
+	}
+	if len(updated.EmbyItemIDs) != 1 || updated.EmbyItemIDs[0] != "emby-old-084" {
+		t.Fatalf("dismissed waiting Emby ids = %v", updated.EmbyItemIDs)
+	}
+}
+
+func TestUpgradeDismissRefusesCleaningState(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	movie := seedUpgradeMovie(t, env.app, "SSIS-085")
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		Mode: "confirm", Status: domain.UpgradeCleaning,
+	})
+	if _, err := env.app.DismissUpgradeCleanup(ctx, cleanup.ID); err == nil {
+		t.Fatal("dismiss accepted a cleanup that is currently running")
+	}
+	reloaded, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Status != domain.UpgradeCleaning {
+		t.Fatalf("refused dismissal changed status to %q", reloaded.Status)
+	}
+}
+
+func TestUpgradeVerificationCannotResurrectDismissedJob(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	code := "SSIS-087"
+	movie := seedUpgradeMovie(t, env.app, code)
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldEmbyIDs:   []string{"emby-old-087"},
+		OldEmbyPaths: []string{"/mnt/nas/SSIS-087/v1_base/a.strm"},
+		Mode:         "confirm", Status: domain.UpgradeWaitingEmby,
+	})
+	if _, err := env.app.DismissUpgradeCleanup(ctx, cleanup.ID); err != nil {
+		t.Fatal(err)
+	}
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-new-087", 2,
+		"/mnt/nas/SSIS-087/v2_zh_sub/a.strm")
+	env.app.verifyUpgradeCleanup(ctx, *cleanup)
+	reloaded, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Status != domain.UpgradeDismissed || reloaded.VerifiedAt != nil {
+		t.Fatalf("verification resurrected a dismissed job: status=%q verified=%v",
+			reloaded.Status, reloaded.VerifiedAt)
+	}
+}
+
+func TestUpgradeVerificationRequiresSubmittedDeliveryForUntieredNewID(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	code := "SSIS-086"
+	movie := seedUpgradeMovie(t, env.app, code)
+	resource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
+	job, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
+		MovieID: movie.ID, ResourceID: resource.ID, TargetID: delivery.TargetCloudDrive2,
+		SavePath: "/AV/2026/SSIS-086/v2_zh_sub", DeliveryKey: delivery.DeliveryKey(delivery.TargetCloudDrive2, *resource),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-low-leftover-086", 1,
+		"/mnt/nas/SSIS-086/v1_base/a.strm")
+	cleanup := refusedCleanup(t, env.app, &domain.UpgradeCleanup{
+		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
+		OldEmbyIDs: []string{"emby-old-086"}, NewDeliveryJobID: job.ID,
+		OldEmbyPaths: []string{"/mnt/nas/SSIS-086/v1_base/a.strm"},
+		Mode:         "confirm", Status: domain.UpgradeWaitingEmby,
+	})
+
+	env.app.verifyUpgradeCleanup(ctx, *cleanup)
+	pending, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending.VerifiedAt != nil || pending.Status != domain.UpgradeWaitingEmby {
+		t.Fatalf("pending delivery verified prematurely: status=%q verified=%v", pending.Status, pending.VerifiedAt)
+	}
+
+	if err := env.app.Store.TransitionDeliveryJob(ctx, job.ID, domain.DeliverySubmitted, "infohash-086"); err != nil {
+		t.Fatal(err)
+	}
+	env.app.verifyUpgradeCleanup(ctx, *pending)
+	verified, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.VerifiedAt == nil || verified.Status != domain.UpgradePendingConfirm {
+		t.Fatalf("submitted delivery did not verify: status=%q verified=%v", verified.Status, verified.VerifiedAt)
+	}
+	if got := verified.CleanupReport["verify_signal"]; got != "emby_new_item_with_delivery" {
+		t.Fatalf("verify signal = %v", got)
+	}
+}
+
+func TestEffectiveCD2SaveRootMatchesServiceDefaults(t *testing.T) {
+	cases := map[string]string{
+		"":             "/",
+		"   ":          "/",
+		"/":            "/",
+		"///":          "/",
+		"/AV":          "/AV",
+		"/AV/":         "/AV",
+		"/AV/library/": "/AV/library",
+	}
+	for input, want := range cases {
+		if got := effectiveCD2SaveRoot(input); got != want {
+			t.Fatalf("effectiveCD2SaveRoot(%q) = %q, want %q", input, got, want)
+		}
 	}
 }

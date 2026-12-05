@@ -10,6 +10,7 @@ import (
 	"mgb-light/internal/config"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/emby"
+	"mgb-light/internal/integrations"
 	"mgb-light/internal/store/storetest"
 )
 
@@ -159,5 +160,47 @@ func TestLinkEmbyItemOnlyFlagsNewAssociation(t *testing.T) {
 	}
 	if pushed, failed := application.autoPushEmbyMovie(ctx, movie.ID); pushed != 0 || failed != 0 {
 		t.Fatalf("disabled auto push = pushed:%d failed:%d", pushed, failed)
+	}
+}
+
+func TestEmbyConfiguredUsesRuntimeSettings(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	if !env.app.EmbyConfigured() {
+		t.Fatal("runtime-enabled Emby settings were reported as unconfigured")
+	}
+	if !env.app.EmbyWebhookEnabled() {
+		t.Fatal("runtime-enabled Emby webhook was not exempted")
+	}
+	disabled := false
+	if _, err := env.app.Integrations.Update(context.Background(), integrations.Update{
+		EmbyEnabled: &disabled,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if env.app.EmbyConfigured() {
+		t.Fatal("disabled Emby integration was reported as configured")
+	}
+	if env.app.EmbyWebhookEnabled() {
+		t.Fatal("disabled Emby integration still exempted its webhook")
+	}
+}
+
+func TestEmbyEmptyScanCircuitBreakerCoversSmallLibraries(t *testing.T) {
+	cases := []struct {
+		scanned      int
+		activeBefore int
+		want         bool
+	}{
+		{0, 1, true},
+		{0, 10, true},
+		{0, 100, true},
+		{0, 0, false},
+		{1, 10, false},
+	}
+	for _, tc := range cases {
+		if got := embyEmptyScanShouldTrip(tc.scanned, tc.activeBefore); got != tc.want {
+			t.Fatalf("embyEmptyScanShouldTrip(%d, %d) = %v, want %v",
+				tc.scanned, tc.activeBefore, got, tc.want)
+		}
 	}
 }

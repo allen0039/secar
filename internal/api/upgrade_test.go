@@ -118,6 +118,15 @@ func TestUpgradeAPIConfirmDismissRetry(t *testing.T) {
 	if status != http.StatusUnprocessableEntity {
 		t.Fatalf("waiting confirm status=%d body=%#v", status, body)
 	}
+	status, body, _ = env.request(t, http.MethodPost, "/api/upgrades/"+waiting.ID+"/dismiss", nil, token)
+	if status != http.StatusOK || body["status"] != domain.UpgradeDismissed {
+		t.Fatalf("waiting dismiss status=%d body=%#v", status, body)
+	}
+	cleaning := seedUpgradeCleanupAPI(t, env, "SSIS-116", domain.UpgradeCleaning, nil)
+	status, body, _ = env.request(t, http.MethodPost, "/api/upgrades/"+cleaning.ID+"/dismiss", nil, token)
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("cleaning dismiss status=%d body=%#v", status, body)
+	}
 
 	// Pending-confirm but the new version is not in Emby yet: refuse.
 	unsafe := seedUpgradeCleanupAPI(t, env, "SSIS-113", domain.UpgradePendingConfirm,

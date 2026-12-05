@@ -2761,9 +2761,12 @@ function renderUpgrades(items) {
     if (item.status === "pending_confirm") {
       const confirm = el("button", { className: "button primary small-button", type: "button", text: "确认删除旧版" });
       confirm.addEventListener("click", () => upgradeAction(item, "confirm-cleanup", confirm).catch(reportError));
+      buttons.append(confirm);
+    }
+    if (item.status === "pending_confirm" || item.status === "waiting_emby") {
       const dismiss = el("button", { className: "button subtle small-button", type: "button", text: "保留两版" });
       dismiss.addEventListener("click", () => upgradeAction(item, "dismiss", dismiss).catch(reportError));
-      buttons.append(confirm, dismiss);
+      buttons.append(dismiss);
     }
     if (item.status === "partial_failed" || item.status === "failed") {
       const retry = el("button", { className: "button subtle small-button", type: "button", text: "重试清理" });
@@ -3354,17 +3357,24 @@ function subscriptionGBToBytes(value) {
 
 function subscriptionFormPayload() {
   const kind = q("#subscription-kind").value;
+  const targetValue = q("#subscription-target-value").value.trim();
   const prefixes = subscriptionCSV("#subscription-prefix");
-  const conditions = prefixes.length ? { code_prefixes: prefixes } : {};
+  const conditions = { ...(state.editingSubscription?.conditions || {}) };
+  if (kind === "movie" && targetValue) {
+    conditions.codes = [targetValue];
+  }
+  if (prefixes.length) conditions.code_prefixes = prefixes;
+  else delete conditions.code_prefixes;
   const titleRegex = q("#subscription-title-regex").value.trim();
   if (titleRegex) conditions.title_regex = titleRegex;
+  else delete conditions.title_regex;
   const payload = {
     ...(state.editingSubscription || {}),
     name: q("#subscription-name").value.trim(),
     enabled: state.editingSubscription ? Boolean(state.editingSubscription.enabled) : true,
     kind,
     target_type: ["movie", "actor", "maker", "series", "pool_rule"].includes(kind) ? kind : "source",
-    target_value: q("#subscription-target-value").value.trim(),
+    target_value: targetValue,
     query: q("#subscription-query").value.trim(),
     conditions,
     sources: subscriptionCSV("#subscription-sources"),
@@ -3379,7 +3389,7 @@ function subscriptionFormPayload() {
     delay_hours: Number(q("#subscription-delay-hours").value) || 0,
     upgrade_cleanup_mode: q("#subscription-upgrade-cleanup-mode").value || "default",
     interval_minutes: Number(q("#subscription-interval").value) || 60,
-    initial_mode: "watch",
+    initial_mode: state.editingSubscription?.initial_mode || "watch",
     max_pages: state.editingSubscription?.max_pages || 1,
     delivery_target: q("#subscription-delivery-target").value,
     save_path: q("#subscription-save-path").value.trim(),

@@ -104,7 +104,12 @@ func (s *Server) syncEmby(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) embyWebhook(w http.ResponseWriter, r *http.Request) {
-	expected := strings.TrimSpace(s.App.EffectiveEmbySettings().WebhookToken)
+	effective := s.App.EffectiveEmbySettings()
+	if !effective.Enabled {
+		writeError(w, http.StatusServiceUnavailable, "webhook_disabled", "Emby integration is disabled")
+		return
+	}
+	expected := strings.TrimSpace(effective.WebhookToken)
 	if expected == "" {
 		writeError(w, http.StatusServiceUnavailable, "webhook_disabled", "Emby webhook token is not configured")
 		return

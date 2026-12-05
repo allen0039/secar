@@ -2,7 +2,7 @@
 -- versions so the cleanup executor can verify the new version is active in
 -- Emby before deleting anything, and records a per-layer audit report.
 
-CREATE TABLE upgrade_cleanups (
+CREATE TABLE IF NOT EXISTS upgrade_cleanups (
     id TEXT PRIMARY KEY,
     subscription_id TEXT REFERENCES subscriptions(id) ON DELETE SET NULL,
     subscription_item_key TEXT NOT NULL DEFAULT '',
