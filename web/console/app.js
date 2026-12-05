@@ -58,6 +58,10 @@ const state = {
   collectionPlans: [],
   editingCollectionPlanId: "",
   editingCollectionPlan: null,
+  editingSubscriptionId: "",
+  editingSubscription: null,
+  subscriptionItemsId: "",
+  subscriptionItemsState: "",
 };
 
 let collectionSearchTimer = 0;
@@ -70,6 +74,49 @@ const kindLabels = {
   recommend: "为你推荐",
   local: "本地片库",
 };
+
+const subscriptionKindLabels = {
+  movie: "单部追片",
+  actor: "演员追更",
+  maker: "片商追更",
+  series: "系列追更",
+  pool_rule: "资源池规则",
+  avfan_ranking: "AVFan 榜单",
+  avfan_search: "AVFan 搜索",
+  javdb_search: "JavDB 搜索",
+  javdb_api_search: "JavDB App API",
+  sehuatang_sync: "SeHuaTang 论坛",
+};
+
+const subscriptionStateLabels = {
+  waiting_resource: "等待资源",
+  waiting_delay: "等待冷静期",
+  pending_review: "待确认",
+  pushed: "已推送",
+  upgrading: "洗版中",
+  pending_cleanup: "待清理",
+  completed: "已入库",
+  skipped_emby: "已跳过",
+  user_deleted: "用户已删",
+  ignored: "已忽略",
+  baseline: "基线",
+};
+
+const subscriptionDeliveryLabels = {
+  auto: "自动路由",
+  cd2: "CloudDrive2",
+  qbittorrent: "qBittorrent",
+  push_rules: "全局推送规则",
+};
+
+const subscriptionCountFields = [
+  ["waiting_resource", "等待资源"],
+  ["pending_review", "待确认"],
+  ["pushed", "已推送"],
+  ["completed", "已入库"],
+  ["skipped_emby", "已跳过"],
+  ["user_deleted", "用户已删"],
+];
 
 const viewTitles = {
   home: "工作台",
@@ -586,6 +633,15 @@ function createMovieCard(movie, rank = 0, reason = "") {
     el("span", { className: "rating", text: movie.rating ? `★ ${Number(movie.rating).toFixed(1)}` : "" }),
     el("span", { className: "movie-meta", text: movie.release_date || "" }),
   );
+  if (movie.normalized_code) {
+    const subscribe = el("button", { className: "text-button small-button", type: "button", text: "追片" });
+    subscribe.addEventListener("click", (event) => {
+      event.stopPropagation();
+      quickSubscribeEntity("movie", movie.normalized_code, subscribe).catch(reportError);
+    });
+    subscribe.addEventListener("keydown", (event) => event.stopPropagation());
+    footer.append(subscribe);
+  }
   const reasonLine = reason ? el("p", { className: "movie-reason", text: reason }) : null;
   card.append(
     el(
@@ -1808,6 +1864,13 @@ function renderMovieDetail(movie, resources, embyInLibrary = false, embyItems = 
     const row = el("div", { className: "tag-row" });
     for (const name of performers) row.append(filterTag(name));
     copy.append(row);
+    const subscribeRow = el("div", { className: "tag-row" });
+    for (const name of performers.slice(0, 8)) {
+      const tag = el("button", { className: "tag tag-button", type: "button", text: `订阅演员 · ${name}` });
+      tag.addEventListener("click", () => quickSubscribeEntity("actor", name, tag).catch(reportError));
+      subscribeRow.append(tag);
+    }
+    copy.append(subscribeRow);
   }
   if (Array.isArray(movie.tags) && movie.tags.length) {
     const row = el("div", { className: "tag-row" });
@@ -1840,6 +1903,19 @@ function renderMovieDetail(movie, resources, embyInLibrary = false, embyItems = 
       await openMovie(movie.id);
     }).catch(reportError));
     actions.append(enrichBtn);
+  }
+  const subscribeThis = el("button", { className: "button primary", type: "button", text: "追片 / 订阅此片" });
+  subscribeThis.addEventListener("click", () => quickSubscribeEntity("movie", movie.normalized_code, subscribeThis).catch(reportError));
+  actions.append(subscribeThis);
+  if (movie.maker || movie.publisher) {
+    const subscribeMaker = el("button", { className: "button subtle", type: "button", text: `订阅片商 · ${movie.maker || movie.publisher}` });
+    subscribeMaker.addEventListener("click", () => quickSubscribeEntity("maker", movie.maker || movie.publisher, subscribeMaker).catch(reportError));
+    actions.append(subscribeMaker);
+  }
+  if (movie.series) {
+    const subscribeSeries = el("button", { className: "button subtle", type: "button", text: `订阅系列 · ${movie.series}` });
+    subscribeSeries.addEventListener("click", () => quickSubscribeEntity("series", movie.series, subscribeSeries).catch(reportError));
+    actions.append(subscribeSeries);
   }
   copy.append(actions);
   hero.append(copy);
@@ -2501,12 +2577,22 @@ async function loadSubscriptions() {
   }
 }
 
+function subscriptionCountPills(counts) {
+  const row = el("div", { className: "subscription-counts" });
+  for (const [key, label] of subscriptionCountFields) {
+    const value = Number(counts?.[key] || 0);
+    if (value <= 0) continue;
+    row.append(el("span", { className: `count-pill state-${key}`, text: `${label} ${value}` }));
+  }
+  return row;
+}
+
 function renderSubscriptions(items) {
   const container = q("#subscription-list");
   clear(container);
   container.className = "card-list";
   if (!items.length) {
-    container.append(emptyState("还没有订阅。点击“新建订阅”按榜单或关键词持续追踪。"));
+    container.append(emptyState("还没有订阅。点击“新建订阅”按番号、演员、片商或资源池规则持续追踪。"));
     return;
   }
   for (const item of items) {
@@ -2517,25 +2603,40 @@ function renderSubscriptions(items) {
       await refreshTasks();
       highlightTask(task.id);
     }).catch(reportError));
+    const details = el("button", { className: "button subtle small-button", type: "button", text: "查看明细" });
+    details.addEventListener("click", () => openSubscriptionItems(item).catch(reportError));
+    const edit = el("button", { className: "button subtle small-button", type: "button", text: "编辑" });
+    edit.addEventListener("click", () => editSubscription(item));
+    const toggle = el("button", { className: "text-button", type: "button", text: item.enabled ? "停用" : "启用" });
+    toggle.addEventListener("click", () => withBusy(toggle, async () => {
+      const payload = { ...item, enabled: !item.enabled };
+      delete payload.counts;
+      await api(`/api/subscriptions/${encodeURIComponent(item.id)}`, { method: "PUT", body: payload });
+      toast(item.enabled ? "订阅已停用" : "订阅已启用");
+      await loadSubscriptions();
+    }).catch(reportError));
     const remove = el("button", { className: "text-button danger-text", type: "button", text: "删除" });
     remove.addEventListener("click", () => withBusy(remove, async () => {
       await api(`/api/subscriptions/${encodeURIComponent(item.id)}`, { method: "DELETE" });
       toast("订阅已删除");
       await loadSubscriptions();
     }).catch(reportError));
+    const counts = item.counts || {};
     container.append(el(
       "article",
-      { className: "rule-card" },
+      { className: "rule-card subscription-card" },
       el("div", { className: "rule-card-head" },
-        el("span", { className: `status-badge ${item.enabled ? "succeeded" : "failed"}`, text: item.state || (item.enabled ? "启用" : "停用") }),
+        el("span", { className: `status-badge ${item.enabled ? "succeeded" : "failed"}`, text: item.enabled ? "启用" : "停用" }),
+        el("span", { className: "status-badge", text: subscriptionKindLabels[item.kind] || item.kind }),
         el("h3", { text: item.name || "未命名订阅" })),
       el("div", { className: "meta-grid compact" },
-        el("div", { className: "meta-item" }, el("span", { text: "类型" }), el("b", { text: item.kind || "—" })),
-        el("div", { className: "meta-item" }, el("span", { text: "关键词" }), el("b", { text: item.query || "默认" })),
+        el("div", { className: "meta-item" }, el("span", { text: "目标" }), el("b", { text: item.target_value || item.query || item.conditions?.code_prefixes?.join(", ") || "—" })),
+        el("div", { className: "meta-item" }, el("span", { text: "投递" }), el("b", { text: subscriptionDeliveryLabels[item.delivery_target] || item.delivery_target || "自动路由" })),
         el("div", { className: "meta-item" }, el("span", { text: "频率" }), el("b", { text: `每 ${item.interval_minutes} 分钟` })),
         el("div", { className: "meta-item" }, el("span", { text: "下次执行" }), el("b", { text: formatTime(item.next_run_at) })),
       ),
-      el("div", { className: "rule-card-actions" }, run, remove),
+      subscriptionCountPills(counts),
+      el("div", { className: "rule-card-actions" }, details, edit, run, toggle, remove),
     ));
   }
 }
@@ -3049,30 +3150,263 @@ function choosePoolCleanup() {
   return cleanPool("source", select.value, select.selectedOptions[0].textContent);
 }
 
-async function createSubscription(button) {
-  const name = q("#subscription-name").value.trim();
-  if (!name) throw new Error("请填写订阅名称");
-  const prefixes = csvValues(q("#subscription-prefix").value);
-  const item = {
-    name,
-    enabled: true,
-    kind: q("#subscription-kind").value,
+function subscriptionCSV(id) {
+  return csvValues(q(id).value);
+}
+
+function subscriptionGBToBytes(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return 0;
+  return Math.round(number * 1024 * 1024 * 1024);
+}
+
+function subscriptionFormPayload() {
+  const kind = q("#subscription-kind").value;
+  const prefixes = subscriptionCSV("#subscription-prefix");
+  const conditions = prefixes.length ? { code_prefixes: prefixes } : {};
+  const titleRegex = q("#subscription-title-regex").value.trim();
+  if (titleRegex) conditions.title_regex = titleRegex;
+  const payload = {
+    ...(state.editingSubscription || {}),
+    name: q("#subscription-name").value.trim(),
+    enabled: state.editingSubscription ? Boolean(state.editingSubscription.enabled) : true,
+    kind,
+    target_type: ["movie", "actor", "maker", "series", "pool_rule"].includes(kind) ? kind : "source",
+    target_value: q("#subscription-target-value").value.trim(),
     query: q("#subscription-query").value.trim(),
-    conditions: prefixes.length ? { code_prefixes: prefixes } : {},
-    interval_minutes: 60,
+    conditions,
+    sources: subscriptionCSV("#subscription-sources"),
+    forums: subscriptionCSV("#subscription-forums"),
+    include_keywords: subscriptionCSV("#subscription-include-keywords"),
+    exclude_keywords: subscriptionCSV("#subscription-exclude-keywords"),
+    min_size_bytes: subscriptionGBToBytes(q("#subscription-min-size").value),
+    max_size_bytes: subscriptionGBToBytes(q("#subscription-max-size").value),
+    required_tier: Number(q("#subscription-required-tier").value) || 0,
+    interval_minutes: Number(q("#subscription-interval").value) || 60,
     initial_mode: "watch",
-    max_pages: 1,
+    max_pages: state.editingSubscription?.max_pages || 1,
+    delivery_target: q("#subscription-delivery-target").value,
+    save_path: q("#subscription-save-path").value.trim(),
+    skip_emby_existing: q("#subscription-skip-emby").checked,
     auto_push: q("#subscription-auto-push").checked,
-    notify_telegram: q("#subscription-auto-push").checked,
+    notify_telegram: q("#subscription-notify").checked,
   };
+  delete payload.counts;
+  return payload;
+}
+
+function fillSubscriptionForm(item) {
+  state.editingSubscriptionId = item?.id || "";
+  state.editingSubscription = item || null;
+  q("#subscription-name").value = item?.name || "";
+  q("#subscription-kind").value = item?.kind || "movie";
+  q("#subscription-target-value").value = item?.target_value || "";
+  q("#subscription-query").value = item?.query || "";
+  q("#subscription-prefix").value = (item?.conditions?.code_prefixes || []).join(",");
+  q("#subscription-sources").value = (item?.sources || []).join(",");
+  q("#subscription-forums").value = (item?.forums || []).join(",");
+  q("#subscription-include-keywords").value = (item?.include_keywords || []).join(",");
+  q("#subscription-exclude-keywords").value = (item?.exclude_keywords || []).join(",");
+  q("#subscription-title-regex").value = item?.conditions?.title_regex || "";
+  q("#subscription-required-tier").value = String(item?.required_tier || 0);
+  q("#subscription-min-size").value = item?.min_size_bytes ? String(Math.round((item.min_size_bytes / (1024 * 1024 * 1024)) * 10) / 10) : "0";
+  q("#subscription-max-size").value = item?.max_size_bytes ? String(Math.round((item.max_size_bytes / (1024 * 1024 * 1024)) * 10) / 10) : "0";
+  q("#subscription-interval").value = String(item?.interval_minutes || 60);
+  q("#subscription-delivery-target").value = item?.delivery_target || "auto";
+  q("#subscription-save-path").value = item?.save_path || "";
+  q("#subscription-skip-emby").checked = item ? Boolean(item.skip_emby_existing) : true;
+  q("#subscription-auto-push").checked = Boolean(item?.auto_push);
+  q("#subscription-notify").checked = Boolean(item?.notify_telegram);
+  q("#subscription-preview-result").hidden = true;
+  q("#subscription-preview-result").replaceChildren();
+  q("#subscription-drawer-title").textContent = item ? "编辑订阅" : "新建订阅";
+  q("#subscription-create").textContent = item ? "保存修改" : "创建订阅";
+  q("#subscription-cancel-edit").hidden = !item;
+}
+
+function resetSubscriptionForm() {
+  fillSubscriptionForm(null);
+  q("#subscription-name").value = "";
+  q("#subscription-target-value").value = "";
+  q("#subscription-query").value = "";
+  q("#subscription-prefix").value = "";
+  q("#subscription-sources").value = "";
+  q("#subscription-forums").value = "";
+  q("#subscription-include-keywords").value = "";
+  q("#subscription-exclude-keywords").value = "";
+  q("#subscription-title-regex").value = "";
+  q("#subscription-required-tier").value = "0";
+  q("#subscription-min-size").value = "0";
+  q("#subscription-max-size").value = "0";
+  q("#subscription-interval").value = "60";
+  q("#subscription-delivery-target").value = "auto";
+  q("#subscription-save-path").value = "";
+  q("#subscription-skip-emby").checked = true;
+  q("#subscription-auto-push").checked = false;
+  q("#subscription-notify").checked = false;
+}
+
+function editSubscription(item) {
+  if (!item) return;
+  fillSubscriptionForm(item);
+  openDrawer("subscription");
+}
+
+async function createSubscription(button) {
+  const payload = subscriptionFormPayload();
+  if (!payload.name) throw new Error("请填写订阅名称");
+  const editing = Boolean(state.editingSubscriptionId);
   await withBusy(button, async () => {
-    await api("/api/subscriptions", { method: "POST", body: item });
-    toast("订阅已创建");
-    q("#subscription-name").value = "";
-    q("#subscription-query").value = "";
-    q("#subscription-prefix").value = "";
+    if (editing) {
+      await api(`/api/subscriptions/${encodeURIComponent(state.editingSubscriptionId)}`, { method: "PUT", body: payload });
+    } else {
+      await api("/api/subscriptions", { method: "POST", body: payload });
+    }
+    toast(editing ? "订阅已更新" : "订阅已创建");
+    resetSubscriptionForm();
     closeDrawer("subscription");
     await loadSubscriptions();
+  });
+}
+
+async function previewSubscription(button) {
+  const payload = subscriptionFormPayload();
+  if (!payload.name) payload.name = "命中预览";
+  await withBusy(button, async () => {
+    const preview = await api("/api/subscriptions/preview?limit=25", { method: "POST", body: payload });
+    renderSubscriptionPreview(preview);
+  });
+}
+
+function renderSubscriptionPreview(preview) {
+  const container = q("#subscription-preview-result");
+  clear(container);
+  container.hidden = false;
+  const summary = [
+    `扫描 ${Number(preview?.scanned || 0)}`,
+    `命中 ${Number(preview?.matched || 0)}`,
+    `等待资源 ${Number(preview?.waiting_resource || 0)}`,
+    `可推送 ${Number(preview?.ready_to_push || 0)}`,
+    `待确认 ${Number(preview?.pending_review || 0)}`,
+    `Emby 已有 ${Number(preview?.skipped_emby || 0)}`,
+  ].join(" · ");
+  container.append(el("p", { className: "preview-summary", text: summary }));
+  const samples = preview?.samples || [];
+  if (!samples.length) {
+    container.append(emptyState("当前表单没有命中任何影片。请放宽筛选条件后重试。"));
+    return;
+  }
+  for (const sample of samples) {
+    container.append(el(
+      "div",
+      { className: "preview-sample" },
+      el("div", { className: "preview-sample-head" },
+        el("b", { text: sample.code || "NO CODE" }),
+        el("span", { className: `count-pill state-${sample.action || "waiting_resource"}`, text: subscriptionStateLabels[sample.action] || sample.action || "—" })),
+      el("p", { text: [sample.title, sample.tier_label, sample.in_emby ? "Emby 已有" : "Emby 未入库"].filter(Boolean).join(" · ") }),
+      el("p", { className: "fine-print", text: [sample.resource_name, sample.forum_name, sample.source_id].filter(Boolean).join(" · ") || "暂无可用资源" }),
+    ));
+  }
+}
+
+async function openSubscriptionItems(item) {
+  if (!item?.id) return;
+  state.subscriptionItemsId = item.id;
+  state.subscriptionItemsState = "";
+  q("#subscription-items-title").textContent = `订阅明细 · ${item.name || item.id}`;
+  syncSubscriptionItemTabs();
+  openDrawer("subscription-items");
+  await loadSubscriptionItems();
+}
+
+function syncSubscriptionItemTabs() {
+  for (const button of qAll("#subscription-item-tabs [data-subscription-item-state]")) {
+    button.classList.toggle("is-active", (button.dataset.subscriptionItemState || "") === state.subscriptionItemsState);
+  }
+}
+
+async function loadSubscriptionItems() {
+  const container = q("#subscription-items-list");
+  if (!state.subscriptionItemsId) return;
+  showLoading(container, "正在读取订阅明细…");
+  try {
+    const params = new URLSearchParams({ limit: "200" });
+    if (state.subscriptionItemsState) params.set("state", state.subscriptionItemsState);
+    const data = await api(`/api/subscriptions/${encodeURIComponent(state.subscriptionItemsId)}/items?${params.toString()}`);
+    renderSubscriptionItems(data.items || []);
+  } catch (error) {
+    clear(container);
+    container.className = "card-list";
+    container.append(emptyState(error.message));
+  }
+}
+
+function renderSubscriptionItems(items) {
+  const container = q("#subscription-items-list");
+  clear(container);
+  container.className = "card-list";
+  if (!items.length) {
+    container.append(emptyState("该状态下还没有订阅项。"));
+    return;
+  }
+  for (const item of items) {
+    const title = item.movie?.title || item.code || item.item_key;
+    const buttons = el("div", { className: "rule-card-actions" });
+    if (item.state === "pending_review" || item.state === "waiting_resource") {
+      const push = el("button", { className: "button primary small-button", type: "button", text: "立即推送" });
+      push.disabled = !item.resource_id && !item.movie_id;
+      push.addEventListener("click", () => actOnSubscriptionItem(item, "push", push).catch(reportError));
+      buttons.append(push);
+    }
+    if (item.state !== "ignored") {
+      const ignore = el("button", { className: "text-button", type: "button", text: "忽略" });
+      ignore.addEventListener("click", () => actOnSubscriptionItem(item, "ignore", ignore).catch(reportError));
+      buttons.append(ignore);
+    }
+    if (["user_deleted", "ignored", "completed", "skipped_emby"].includes(item.state)) {
+      const retry = el("button", { className: "button subtle small-button", type: "button", text: "重新追片" });
+      retry.addEventListener("click", () => actOnSubscriptionItem(item, "retry", retry).catch(reportError));
+      buttons.append(retry);
+    }
+    container.append(el(
+      "article",
+      { className: "rule-card subscription-item-card" },
+      el("div", { className: "rule-card-head" },
+        el("span", { className: "status-badge", text: subscriptionStateLabels[item.state] || item.state }),
+        el("h3", { text: `${item.code || item.item_key} · ${title}` })),
+      el("div", { className: "meta-grid compact" },
+        el("div", { className: "meta-item" }, el("span", { text: "当前版本" }), el("b", { text: item.current_tier_label || "未识别" })),
+        el("div", { className: "meta-item" }, el("span", { text: "目标版本" }), el("b", { text: item.desired_tier_label || "未识别" })),
+        el("div", { className: "meta-item" }, el("span", { text: "资源" }), el("b", { text: item.resource?.name || item.resource_id || "—" })),
+        el("div", { className: "meta-item" }, el("span", { text: "更新时间" }), el("b", { text: formatTime(item.updated_at) })),
+      ),
+      buttons,
+    ));
+  }
+}
+
+async function actOnSubscriptionItem(item, action, button) {
+  await withBusy(button, async () => {
+    const updated = await api(`/api/subscriptions/${encodeURIComponent(item.subscription_id)}/items/${encodeURIComponent(item.item_key)}/action`, {
+      method: "POST",
+      body: { action },
+    });
+    const labels = { push: "已提交投递", ignore: "已忽略该订阅项", retry: "已重新追片" };
+    toast(labels[action] || "操作完成");
+    if (updated?.state) toast(`${updated.code || updated.item_key}：${subscriptionStateLabels[updated.state] || updated.state}`);
+    await loadSubscriptionItems();
+  });
+}
+
+async function quickSubscribeEntity(kind, value, button) {
+  const normalized = String(value || "").trim();
+  if (!normalized) throw new Error("缺少订阅目标");
+  await withBusy(button, async () => {
+    const created = await api("/api/subscriptions/quick", {
+      method: "POST",
+      body: { kind, value: normalized, auto_push: true, notify_telegram: false },
+    });
+    toast(`已订阅 ${created?.target_value || normalized}`);
   });
 }
 
@@ -5473,11 +5807,23 @@ function bindEvents() {
       await loadRules();
     });
   }
-  q("#new-subscription").addEventListener("click", () => openDrawer("subscription"));
+  q("#new-subscription").addEventListener("click", () => {
+    resetSubscriptionForm();
+    openDrawer("subscription");
+  });
   q("#subscription-form").addEventListener("submit", (event) => {
     event.preventDefault();
     createSubscription(q("#subscription-create")).catch(reportError);
   });
+  q("#subscription-preview").addEventListener("click", () => previewSubscription(q("#subscription-preview")).catch(reportError));
+  q("#subscription-cancel-edit").addEventListener("click", resetSubscriptionForm);
+  for (const button of qAll("#subscription-item-tabs [data-subscription-item-state]")) {
+    button.addEventListener("click", () => {
+      state.subscriptionItemsState = button.dataset.subscriptionItemState || "";
+      syncSubscriptionItemTabs();
+      loadSubscriptionItems().catch(reportError);
+    });
+  }
   q("#new-push-rule").addEventListener("click", () => {
     resetPushRuleForm();
     openDrawer("push");

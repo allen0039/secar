@@ -1162,6 +1162,100 @@ func TestConsoleAccountSettingsKeepsCredentialsClientSide(t *testing.T) {
 	}
 }
 
+func TestConsoleSubscriptionDrawerAndItems(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markup := string(page)
+	for _, want := range []string{
+		`id="subscription-drawer"`,
+		`id="subscription-target-value"`,
+		`id="subscription-sources"`,
+		`id="subscription-forums"`,
+		`id="subscription-include-keywords"`,
+		`id="subscription-exclude-keywords"`,
+		`id="subscription-title-regex"`,
+		`id="subscription-required-tier"`,
+		`id="subscription-min-size"`,
+		`id="subscription-max-size"`,
+		`id="subscription-interval"`,
+		`id="subscription-delivery-target"`,
+		`id="subscription-save-path"`,
+		`id="subscription-skip-emby"`,
+		`id="subscription-preview"`,
+		`id="subscription-cancel-edit"`,
+		`id="subscription-preview-result"`,
+		`id="subscription-items-drawer"`,
+		`id="subscription-item-tabs"`,
+		`id="subscription-items-list"`,
+		`value="pool_rule"`,
+		`data-subscription-item-state="waiting_resource"`,
+		`data-subscription-item-state="completed"`,
+		`<option id="sub-opt-javdb-search" value="javdb_search" hidden>`,
+		`<option id="sub-opt-javdb-api-search" value="javdb_api_search" hidden>`,
+	} {
+		if !strings.Contains(markup, want) {
+			t.Fatalf("subscription console markup is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{`style="`, `onclick=`, `onchange=`} {
+		if strings.Contains(markup, unwanted) {
+			t.Fatalf("subscription markup must not use inline %q under the strict CSP", unwanted)
+		}
+	}
+
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(script)
+	for _, want := range []string{
+		`function subscriptionCountPills(counts)`,
+		`function renderSubscriptions(items)`,
+		`function subscriptionFormPayload()`,
+		`function fillSubscriptionForm(item)`,
+		`async function createSubscription(button)`,
+		`api("/api/subscriptions/preview?limit=25"`,
+		`function renderSubscriptionPreview(preview)`,
+		`async function openSubscriptionItems(item)`,
+		`function renderSubscriptionItems(items)`,
+		`async function actOnSubscriptionItem(item, action, button)`,
+		`async function quickSubscribeEntity(kind, value, button)`,
+		`api("/api/subscriptions/quick"`,
+		`data-subscription-item-state`,
+		`追片 / 订阅此片`,
+		`订阅演员 ·`,
+		`订阅片商 ·`,
+		`订阅系列 ·`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("console/app.js is missing subscription wiring %q", want)
+		}
+	}
+	if strings.Contains(js, "MOMO") {
+		t.Fatal("console still shows MOMO branding")
+	}
+	declarations := map[string]bool{}
+	for _, line := range strings.Split(js, "\n") {
+		trimmed := strings.TrimSpace(line)
+		var name string
+		for _, prefix := range []string{"async function ", "function "} {
+			if strings.HasPrefix(trimmed, prefix) {
+				name = strings.TrimSpace(strings.SplitN(strings.TrimPrefix(trimmed, prefix), "(", 2)[0])
+				break
+			}
+		}
+		if name == "" {
+			continue
+		}
+		if declarations[name] {
+			t.Fatalf("console/app.js declares %q more than once", name)
+		}
+		declarations[name] = true
+	}
+}
+
 func TestConsoleEmbyCardAndLibraryHealth(t *testing.T) {
 	page, err := Files.ReadFile("console/index.html")
 	if err != nil {

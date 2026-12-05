@@ -7,7 +7,9 @@ import (
 	"unicode/utf8"
 
 	"mgb-light/internal/domain"
+	"mgb-light/internal/match"
 	"mgb-light/internal/store"
+	"mgb-light/internal/subscription"
 	"mgb-light/internal/telegram"
 )
 
@@ -59,6 +61,7 @@ func (a *App) handleTelegramMessage(ctx context.Context, message telegram.Messag
 			"/status - 服务与任务状态",
 			"/search 关键词 - 搜索本地片库",
 			"/push 番号 [apply] - 预览或按规则投递",
+			"/sub 番号 | actor 演员 | maker 片商 | series 系列 - 一键订阅",
 			"/subscriptions - 订阅列表",
 		}, "\n"), nil
 	case "status":
@@ -105,6 +108,8 @@ func (a *App) handleTelegramMessage(ctx context.Context, message telegram.Messag
 			return fmt.Sprintf("%s：%d 个资源匹配规则，追加 apply 执行投递。", movie.NormalizedCode, matched), nil
 		}
 		return fmt.Sprintf("%s：投递 %d，失败 %d。", movie.NormalizedCode, plan.Applied, plan.Failed), nil
+	case "sub":
+		return a.telegramSubscribe(ctx, fields[1:])
 	case "subscriptions":
 		items, err := a.Store.ListSubscriptions(ctx)
 		if err != nil {
@@ -173,6 +178,59 @@ func truncateTextForTelegram(value string, max int) string {
 		cut--
 	}
 	return value[:cut] + "..."
+}
+
+func (a *App) telegramSubscribe(ctx context.Context, args []string) (string, error) {
+	if len(args) == 0 {
+		return "用法：/sub 番号 或 /sub actor|maker|series 名称", nil
+	}
+	kind := subscription.KindMovie
+	value := strings.TrimSpace(strings.Join(args, " "))
+	switch strings.ToLower(args[0]) {
+	case "actor", "maker", "series":
+		kind = strings.ToLower(args[0])
+		value = strings.TrimSpace(strings.Join(args[1:], " "))
+	case "movie":
+		value = strings.TrimSpace(strings.Join(args[1:], " "))
+	}
+	if value == "" {
+		return "用法：/sub 番号 或 /sub actor|maker|series 名称", nil
+	}
+	if kind == subscription.KindMovie {
+		value = match.NormalizeCode(value)
+		if value == "" {
+			return "番号格式无法识别。", nil
+		}
+	}
+	item, created, err := a.QuickSubscribe(ctx, kind, value, QuickSubscribeOptions{
+		AutoPush: true,
+		Notify:   true,
+	})
+	if err != nil {
+		return "", err
+	}
+	if !created {
+		return fmt.Sprintf("订阅已存在：%s（%s）", item.Name, subscriptionKindLabel(item.Kind)), nil
+	}
+	return fmt.Sprintf("已创建订阅「%s」\n类型：%s\n目标：%s\n资源入池并命中后将自动投递到下载器。",
+		item.Name, subscriptionKindLabel(item.Kind), deliveryTargetLabel(item.DeliveryTarget)), nil
+}
+
+func subscriptionKindLabel(kind string) string {
+	switch kind {
+	case subscription.KindMovie:
+		return "单部追片"
+	case subscription.KindActor:
+		return "演员追更"
+	case subscription.KindMaker:
+		return "片商追更"
+	case subscription.KindSeries:
+		return "系列追更"
+	case subscription.KindPoolRule:
+		return "资源池规则"
+	default:
+		return kind
+	}
 }
 
 func (a *App) FindMovie(ctx context.Context, code string) (*domain.Movie, error) {

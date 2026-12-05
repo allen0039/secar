@@ -179,6 +179,9 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 			autoPushed += pushed
 			autoPushFailed += failed
 		}
+		if linked.Item != nil && (linked.Event == "added" || linked.Event == "updated") {
+			a.handleEmbyArrivalForSubscriptions(ctx, linked.Item)
+		}
 		if run.Scanned%10 == 0 || run.Scanned == len(items) {
 			tasks.Report(ctx, 40+run.Scanned*50/max(1, len(items)), fmt.Sprintf("已同步 %d/%d 项，匹配 %d 项",
 				run.Scanned, len(items), run.Matched))
@@ -218,6 +221,9 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 					Path: item.Path, OldTier: item.VersionTier, NewTier: 0,
 					CreatedAt: time.Now().UTC(),
 				})
+				if cause == "user_deleted" {
+					a.handleEmbyRemovalForSubscriptions(ctx, &removed[index])
+				}
 			}
 		}
 	}
@@ -288,6 +294,9 @@ func (a *App) handleEmbyItemRemoved(ctx context.Context, event *emby.WebhookEven
 	if a.OnEmbyItemRemoved != nil {
 		a.OnEmbyItemRemoved(ctx, removed)
 	}
+	if cause == "user_deleted" {
+		a.handleEmbyRemovalForSubscriptions(ctx, removed)
+	}
 	return removed, nil
 }
 
@@ -321,6 +330,9 @@ func (a *App) handleEmbyItemArrived(ctx context.Context, event *emby.WebhookEven
 	}
 	if a.OnEmbyItemArrived != nil && linked.Item != nil {
 		a.OnEmbyItemArrived(ctx, linked.Item)
+	}
+	if linked.Item != nil {
+		a.handleEmbyArrivalForSubscriptions(ctx, linked.Item)
 	}
 	if linked.Linked {
 		a.autoPushEmbyMovie(ctx, linked.MovieID)

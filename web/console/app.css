@@ -2419,3 +2419,65 @@ td small { display: block; color: var(--muted); font-size: .67rem; max-width: 34
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+.subscription-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin: .15rem 0 .55rem;
+}
+
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  padding: .12rem .5rem;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 600;
+  line-height: 1.5;
+  background: rgba(100, 116, 139, .12);
+  color: var(--text-muted, #52607a);
+}
+
+.count-pill.state-waiting_resource { background: rgba(245, 158, 11, .16); color: #9a6700; }
+.count-pill.state-pending_review { background: rgba(59, 130, 246, .16); color: #1d4ed8; }
+.count-pill.state-pushed { background: rgba(16, 185, 129, .16); color: #047857; }
+.count-pill.state-completed { background: rgba(16, 185, 129, .22); color: #065f46; }
+.count-pill.state-skipped_emby { background: rgba(139, 92, 246, .16); color: #6d28d9; }
+.count-pill.state-user_deleted { background: rgba(239, 68, 68, .16); color: #b91c1c; }
+
+.form-grid-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .6rem;
+}
+
+.preview-result {
+  border: 1px solid var(--border, rgba(148, 163, 184, .4));
+  border-radius: .8rem;
+  padding: .7rem .8rem;
+  background: var(--surface-muted, rgba(148, 163, 184, .08));
+  max-height: 22rem;
+  overflow: auto;
+}
+
+.preview-summary {
+  margin: 0 0 .55rem;
+  font-weight: 650;
+  font-size: .82rem;
+}
+
+.preview-sample {
+  padding: .5rem 0;
+  border-top: 1px solid var(--border, rgba(148, 163, 184, .25));
+}
+
+.preview-sample:first-of-type { border-top: 0; padding-top: 0; }
+.preview-sample p { margin: .2rem 0 0; font-size: .82rem; }
+.preview-sample-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.subscription-item-card .rule-card-head h3 { font-size: .95rem; }
+
+@media (max-width: 560px) {
+  .form-grid-two { grid-template-columns: 1fr; }
+}

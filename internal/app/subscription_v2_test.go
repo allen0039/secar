@@ -1,0 +1,447 @@
+package app
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"strings"
+	"testing"
+
+	"mgb-light/internal/domain"
+	"mgb-light/internal/emby"
+	"mgb-light/internal/integrations"
+	"mgb-light/internal/subscription"
+	"mgb-light/internal/telegram"
+	"mgb-light/internal/testqb"
+)
+
+func configureSubscriptionQB(t *testing.T, application *App, fake *testqb.Server) {
+	t.Helper()
+	if _, err := application.Integrations.Update(context.Background(), integrations.Update{
+		QBittorrentURL:     fake.URL,
+		QBittorrentUser:    fake.Username,
+		QBittorrentPass:    fake.Password,
+		QBittorrentSaveDir: "/downloads",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func subscriptionItemByMovie(t *testing.T, application *App, subscriptionID, movieID string) *subscription.Item {
+	t.Helper()
+	item, err := application.Store.SubscriptionItemByKey(context.Background(), subscriptionID, "movie:"+movieID)
+	if err != nil {
+		t.Fatalf("load subscription item: %v", err)
+	}
+	return item
+}
+
+func seedSubscriptionMovie(t *testing.T, application *App, code string) *domain.Movie {
+	t.Helper()
+	movie := &domain.Movie{NormalizedCode: code, Title: code + " fixture"}
+	if err := application.Store.UpsertMovie(context.Background(), movie); err != nil {
+		t.Fatal(err)
+	}
+	return movie
+}
+
+func seedSubscriptionResource(t *testing.T, application *App, movie *domain.Movie, name string) *domain.Resource {
+	t.Helper()
+	sum := sha1.Sum([]byte(movie.NormalizedCode + "\x00" + name))
+	infohash := hex.EncodeToString(sum[:])
+	resource := &domain.Resource{
+		SourceID:  "sehuatang",
+		MovieID:   movie.ID,
+		AssetType: "magnet",
+		URI:       "magnet:?xt=urn:btih:" + infohash,
+		Infohash:  infohash,
+		Name:      name,
+		SizeBytes: int64(5) << 30,
+		Metadata: map[string]any{
+			"import": map[string]any{"forum_id": "103", "forum_name": "中文字幕"},
+		},
+	}
+	if err := application.Store.UpsertResource(context.Background(), resource); err != nil {
+		t.Fatal(err)
+	}
+	return resource
+}
+
+// Scenario 1: a single-movie subscription waits for the pool, then a simulated
+// sehuatang ingest auto-delivers exactly once and Emby arrival completes it.
+func TestMovieSubscriptionWaitsThenDeliversAndCompletes(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	fake := testqb.New()
+	defer fake.Close()
+	configureSubscriptionQB(t, application, fake)
+	ctx := context.Background()
+
+	sub, created, err := application.QuickSubscribe(ctx, subscription.KindMovie, "SSIS-001",
+		QuickSubscribeOptions{AutoPush: true, DeliveryTarget: subscription.DeliveryQB})
+	if err != nil || !created {
+		t.Fatalf("quick subscribe created=%v err=%v", created, err)
+	}
+	if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	movie, err := application.Store.MovieByCode(ctx, "SSIS-001")
+	if err != nil {
+		t.Fatalf("placeholder anchor movie missing: %v", err)
+	}
+	item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+	if item.State != subscription.ItemWaitingResource {
+		t.Fatalf("first run state = %q, want waiting_resource", item.State)
+	}
+	if fake.AddCount() != 0 {
+		t.Fatalf("waiting subscription submitted %d download(s)", fake.AddCount())
+	}
+
+	resource := seedSubscriptionResource(t, application, movie, "SSIS-001 中文字幕 1080p")
+	if err := application.OnResourcesIngested(ctx, []string{movie.ID}, []string{resource.ID}); err != nil {
+		t.Fatal(err)
+	}
+	item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+	if item.State != subscription.ItemPushed {
+		t.Fatalf("after ingest state = %q, want pushed", item.State)
+	}
+	if item.ResourceID != resource.ID || item.DeliveryJobID == "" {
+		t.Fatalf("after ingest resource=%q job=%q", item.ResourceID, item.DeliveryJobID)
+	}
+	if fake.AddCount() != 1 {
+		t.Fatalf("qB add count = %d, want 1", fake.AddCount())
+	}
+
+	embyItem := &domain.EmbyItem{EmbyID: "emby-ssis-001", Name: "SSIS-001 中文字幕", Code: "SSIS-001",
+		MovieID: movie.ID, VersionTier: 2, Status: "active"}
+	if err := application.Store.UpsertEmbyItem(ctx, embyItem); err != nil {
+		t.Fatal(err)
+	}
+	application.handleEmbyArrivalForSubscriptions(ctx, embyItem)
+	item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+	if item.State != subscription.ItemCompleted {
+		t.Fatalf("after Emby arrival state = %q, want completed", item.State)
+	}
+	if len(item.EmbyItemIDs) != 1 || item.EmbyItemIDs[0] != "emby-ssis-001" {
+		t.Fatalf("emby item ids = %#v", item.EmbyItemIDs)
+	}
+
+	// A second ingest pass must not re-deliver a terminal item.
+	resource2 := seedSubscriptionResource(t, application, movie, "SSIS-001 中文字幕 2160p")
+	if err := application.OnResourcesIngested(ctx, []string{movie.ID}, []string{resource2.ID}); err != nil {
+		t.Fatal(err)
+	}
+	item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+	if item.State != subscription.ItemCompleted || fake.AddCount() != 1 {
+		t.Fatalf("terminal item regressed: state=%q adds=%d", item.State, fake.AddCount())
+	}
+	counts, err := application.Store.SubscriptionItemCounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot := counts[sub.ID]; snapshot.Completed != 1 || snapshot.Total != 1 {
+		t.Fatalf("counts = %#v", snapshot)
+	}
+}
+
+// Scenario 2: skip_emby_existing marks the item skipped instead of downloading.
+func TestSubscriptionSkipsWhenEmbyAlreadyHasMovie(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	fake := testqb.New()
+	defer fake.Close()
+	configureSubscriptionQB(t, application, fake)
+	ctx := context.Background()
+
+	movie := seedSubscriptionMovie(t, application, "SSIS-002")
+	embyItem := &domain.EmbyItem{EmbyID: "emby-ssis-002", Name: "SSIS-002", Code: "SSIS-002",
+		MovieID: movie.ID, VersionTier: 3, Status: "active"}
+	if err := application.Store.UpsertEmbyItem(ctx, embyItem); err != nil {
+		t.Fatal(err)
+	}
+	sub, created, err := application.QuickSubscribe(ctx, subscription.KindMovie, "SSIS-002",
+		QuickSubscribeOptions{AutoPush: true, DeliveryTarget: subscription.DeliveryQB})
+	if err != nil || !created {
+		t.Fatalf("quick subscribe created=%v err=%v", created, err)
+	}
+	if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+	if item.State != subscription.ItemSkippedEmby {
+		t.Fatalf("state = %q, want skipped_emby", item.State)
+	}
+	if item.CurrentTier != 3 {
+		t.Fatalf("current tier = %d, want 3", item.CurrentTier)
+	}
+	if fake.AddCount() != 0 {
+		t.Fatalf("skipped subscription submitted %d download(s)", fake.AddCount())
+	}
+}
+
+// Scenario 3: an Emby user deletion converges the item to user_deleted and a
+// later ingest must not download the movie again.
+func TestUserDeletedEmbyItemBlocksLaterReDelivery(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	fake := testqb.New()
+	defer fake.Close()
+	configureSubscriptionQB(t, application, fake)
+	ctx := context.Background()
+
+	movie := seedSubscriptionMovie(t, application, "SSIS-003")
+	embyItem := &domain.EmbyItem{EmbyID: "emby-ssis-003", Name: "SSIS-003", Code: "SSIS-003",
+		MovieID: movie.ID, VersionTier: 2, Status: "active"}
+	if err := application.Store.UpsertEmbyItem(ctx, embyItem); err != nil {
+		t.Fatal(err)
+	}
+	sub, created, err := application.QuickSubscribe(ctx, subscription.KindMovie, "SSIS-003",
+		QuickSubscribeOptions{AutoPush: true, DeliveryTarget: subscription.DeliveryQB})
+	if err != nil || !created {
+		t.Fatalf("quick subscribe created=%v err=%v", created, err)
+	}
+	if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	if item := subscriptionItemByMovie(t, application, sub.ID, movie.ID); item.State != subscription.ItemSkippedEmby {
+		t.Fatalf("pre-delete state = %q", item.State)
+	}
+
+	if _, err := application.IngestEmbyWebhook(ctx, &emby.WebhookEvent{
+		Event: "library.deleted",
+		Item:  emby.Item{ID: "emby-ssis-003", Name: "SSIS-003", Type: "Movie", Code: "SSIS-003"},
+	}); err != nil {
+		t.Fatalf("webhook deletion: %v", err)
+	}
+	item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+	if item.State != subscription.ItemUserDeleted {
+		t.Fatalf("post-delete state = %q, want user_deleted", item.State)
+	}
+
+	resource := seedSubscriptionResource(t, application, movie, "SSIS-003 中文字幕 1080p")
+	if err := application.OnResourcesIngested(ctx, []string{movie.ID}, []string{resource.ID}); err != nil {
+		t.Fatal(err)
+	}
+	item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+	if item.State != subscription.ItemUserDeleted {
+		t.Fatalf("user_deleted item was resurrected: %q", item.State)
+	}
+	if fake.AddCount() != 0 {
+		t.Fatalf("user-deleted movie was downloaded again (%d adds)", fake.AddCount())
+	}
+}
+
+// Scenario 4: pool rules filter by keyword/forum/tier and select one best
+// resource, so duplicate magnets never produce duplicate downloads.
+func TestPoolRuleFiltersAndPicksOneBestResource(t *testing.T) {
+	sub := subscription.Subscription{
+		ID: "sub-pool", Name: "pool", Kind: subscription.KindPoolRule,
+		Enabled: true, AutoPush: true, DeliveryTarget: subscription.DeliveryQB,
+		SkipEmbyExisting: true, IncludeKeywords: []string{"中文字幕"},
+		ExcludeKeywords: []string{"合集"}, Forums: []string{"103"},
+		RequiredTier: 2,
+	}
+	sub.Normalize()
+	if err := sub.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	movie := domain.Movie{NormalizedCode: "POOL-001", Title: "Pool Movie"}
+	importMeta := map[string]any{"import": map[string]any{"forum_id": "103", "kind": "resource"}}
+	base := domain.Resource{SourceID: "sehuatang", MovieID: movie.ID, AssetType: "magnet",
+		URI: "magnet:?xt=urn:btih:" + strings.Repeat("b", 40), Infohash: strings.Repeat("b", 40),
+		SizeBytes: int64(4) << 30, Metadata: importMeta}
+
+	plain := base
+	plain.ID = "r-plain"
+	plain.Name = "POOL-001 1080p"
+	plain.Infohash = strings.Repeat("c", 40)
+	if ok, _ := sub.MatchResource(movie, plain); ok {
+		t.Fatal("resource without the include keyword must be rejected")
+	}
+
+	excluded := base
+	excluded.ID = "r-excluded"
+	excluded.Name = "POOL-001 中文字幕 合集"
+	excluded.Infohash = strings.Repeat("d", 40)
+	if ok, reasons := sub.MatchResource(movie, excluded); ok || len(reasons) == 0 {
+		t.Fatalf("exclude keyword not applied: ok=%v reasons=%#v", ok, reasons)
+	}
+
+	collection := base
+	collection.ID = "r-collection"
+	collection.Name = "POOL-001 中文字幕"
+	collection.Infohash = strings.Repeat("e", 40)
+	collection.Metadata = map[string]any{"import": map[string]any{"forum_id": "103", "kind": "collection"}}
+	if ok, _ := sub.MatchResource(movie, collection); ok {
+		t.Fatal("collection resources must be rejected")
+	}
+
+	wrongForum := base
+	wrongForum.ID = "r-forum"
+	wrongForum.Name = "POOL-001 中文字幕"
+	wrongForum.Infohash = strings.Repeat("f", 40)
+	wrongForum.Metadata = map[string]any{"import": map[string]any{"forum_id": "999", "kind": "resource"}}
+	if ok, _ := sub.MatchResource(movie, wrongForum); ok {
+		t.Fatal("forum filter not applied")
+	}
+
+	zhSub := base
+	zhSub.ID = "r-zhsub"
+	zhSub.Name = "POOL-001 中文字幕 1080p"
+	zhSub.Infohash = strings.Repeat("1", 40)
+	if ok, reasons := sub.MatchResource(movie, zhSub); !ok {
+		t.Fatalf("tier-2 resource rejected: %#v", reasons)
+	}
+
+	best := base
+	best.ID = "r-best"
+	best.Name = "POOL-001 中文字幕 -UC"
+	best.Infohash = strings.Repeat("2", 40)
+	best.SizeBytes = int64(6) << 30
+
+	duplicate := best
+	duplicate.ID = "r-duplicate"
+	duplicate.Infohash = strings.Repeat("3", 40)
+
+	picked, profile, _ := subscription.PickBestResource(sub, movie,
+		[]domain.Resource{plain, excluded, collection, wrongForum, zhSub, best, duplicate})
+	if picked == nil {
+		t.Fatal("expected one best resource")
+	}
+	if picked.ID != best.ID {
+		t.Fatalf("picked %q, want highest-tier resource %q", picked.ID, best.ID)
+	}
+	if int(profile.Tier) < 4 {
+		t.Fatalf("profile tier = %d, want the uncensored+zh-sub ladder", profile.Tier)
+	}
+}
+
+// Scenario 5: the preview is strictly read-only and never creates rows or jobs.
+func TestPreviewSubscriptionIsReadOnly(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	ctx := context.Background()
+	movie := seedSubscriptionMovie(t, application, "PREV-001")
+	resource := seedSubscriptionResource(t, application, movie, "PREV-001 中文字幕 1080p")
+
+	sub := subscription.Subscription{Name: "preview", Kind: subscription.KindPoolRule,
+		Enabled: true, AutoPush: true, IncludeKeywords: []string{"中文字幕"}}
+	preview, err := application.PreviewSubscription(ctx, sub, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Matched != 1 || len(preview.Samples) != 1 {
+		t.Fatalf("preview matched=%d samples=%#v", preview.Matched, preview.Samples)
+	}
+	if preview.Samples[0].Action != "push" || preview.Samples[0].ResourceID != resource.ID {
+		t.Fatalf("preview sample = %#v", preview.Samples[0])
+	}
+
+	subscriptions, err := application.Store.ListSubscriptions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subscriptions) != 0 {
+		t.Fatalf("preview persisted subscriptions: %#v", subscriptions)
+	}
+	jobs, err := application.Store.DeliveryJobs(ctx, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 0 {
+		t.Fatalf("preview created delivery jobs: %#v", jobs)
+	}
+	items, err := application.Store.ListSubscriptionItems(ctx, "preview", "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("preview persisted items: %#v", items)
+	}
+}
+
+// Scenario 6: quick subscription is idempotent and item actions drive states.
+func TestQuickSubscribeIdempotentAndItemActions(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	ctx := context.Background()
+
+	first, created, err := application.QuickSubscribe(ctx, subscription.KindMovie, "ssis-006", QuickSubscribeOptions{})
+	if err != nil || !created {
+		t.Fatalf("first create=%v err=%v", created, err)
+	}
+	second, created, err := application.QuickSubscribe(ctx, subscription.KindMovie, "SSIS-006", QuickSubscribeOptions{})
+	if err != nil || created {
+		t.Fatalf("second create=%v err=%v", created, err)
+	}
+	if first.ID != second.ID {
+		t.Fatalf("quick subscription ids differ: %q vs %q", first.ID, second.ID)
+	}
+
+	movie := seedSubscriptionMovie(t, application, "SSIS-006")
+	seedSubscriptionResource(t, application, movie, "SSIS-006 中文字幕 1080p")
+	item := &subscription.Item{SubscriptionID: first.ID, ItemKey: "movie:" + movie.ID,
+		MovieID: movie.ID, Code: "SSIS-006", State: subscription.ItemPendingReview}
+	if err := application.Store.UpsertSubscriptionItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+
+	retried, err := application.ActOnSubscriptionItem(ctx, first.ID, item.ItemKey, "retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.State != subscription.ItemPendingReview {
+		t.Fatalf("retry without auto_push state = %q, want pending_review", retried.State)
+	}
+	if retried.ResourceID == "" {
+		t.Fatal("retry re-evaluated the item but did not bind the pool resource")
+	}
+	ignored, err := application.ActOnSubscriptionItem(ctx, first.ID, item.ItemKey, "ignore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ignored.State != subscription.ItemIgnored {
+		t.Fatalf("ignore state = %q", ignored.State)
+	}
+	if _, err := application.ActOnSubscriptionItem(ctx, first.ID, item.ItemKey, "nope"); err == nil {
+		t.Fatal("unknown item action must fail")
+	}
+}
+
+// Scenario 7: Telegram /sub creates a subscription and reports duplicates.
+func TestTelegramSubCommandCreatesSubscription(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	ctx := context.Background()
+
+	reply, err := application.handleTelegramMessage(ctx, telegram.Message{Text: "/sub movie SSIS-777"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, "已创建订阅") || !strings.Contains(reply, "单部追片") {
+		t.Fatalf("reply = %q", reply)
+	}
+	again, err := application.handleTelegramMessage(ctx, telegram.Message{Text: "/sub SSIS-777"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(again, "订阅已存在") {
+		t.Fatalf("duplicate reply = %q", again)
+	}
+	items, err := application.Store.ListSubscriptions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Kind != subscription.KindMovie || items[0].TargetValue != "SSIS-777" {
+		t.Fatalf("subscriptions = %#v", items)
+	}
+	usage, err := application.handleTelegramMessage(ctx, telegram.Message{Text: "/sub"})
+	if err != nil || !strings.Contains(usage, "用法") {
+		t.Fatalf("usage reply = %q err=%v", usage, err)
+	}
+	actor, err := application.handleTelegramMessage(ctx, telegram.Message{Text: "/sub actor Yua Mikami"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(actor, "演员追更") {
+		t.Fatalf("actor reply = %q", actor)
+	}
+	// Unknown/unsupported kinds are rejected without creating a row.
+	if _, _, err := application.QuickSubscribe(ctx, "bogus", "x", QuickSubscribeOptions{}); err == nil {
+		t.Fatal("unsupported quick kind must be rejected")
+	}
+}

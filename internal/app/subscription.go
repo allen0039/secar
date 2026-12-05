@@ -2,13 +2,18 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"mgb-light/internal/discovery/avfan"
 	"mgb-light/internal/domain"
+	"mgb-light/internal/match"
 	"mgb-light/internal/proxy"
+	"mgb-light/internal/store"
 	"mgb-light/internal/subscription"
 	"mgb-light/internal/tasks"
 )
@@ -22,6 +27,7 @@ func (a *App) runSubscription(ctx context.Context, id string, progress func(int,
 	if err != nil {
 		return nil, err
 	}
+	item.Normalize()
 	run := &subscription.Run{
 		SubscriptionID: item.ID,
 		Status:         "running",
@@ -49,52 +55,31 @@ func (a *App) runSubscription(ctx context.Context, id string, progress func(int,
 		return finish(err)
 	}
 	run.Scanned = len(movies)
-	baseline := item.State == subscription.StateNew
+	baseline := item.State == subscription.StateNew && subscriptionBaselineApplies(item.Kind)
 	for index, movie := range movies {
 		if err := ctx.Err(); err != nil {
 			return finish(err)
 		}
-		progress(40+index*55/len(movies), fmt.Sprintf("正在检查 %d/%d 部影片，已匹配 %d 部",
+		progress(40+index*55/max(1, len(movies)), fmt.Sprintf("正在检查 %d/%d 部影片，已匹配 %d 部",
 			index+1, len(movies), run.Matched))
-		if !item.Conditions.Match(movie) {
+		resources, resourceErr := a.Store.ResourcesForMovie(ctx, movie.ID)
+		if resourceErr != nil {
+			return finish(resourceErr)
+		}
+		activeEmby, _ := a.Store.EmbyItemsForMovie(ctx, movie.ID)
+		evaluation, evalErr := a.evaluateSubscriptionMovie(ctx, *item, movie, resources, activeEmby, baseline, item.Notify)
+		if evalErr != nil {
+			return finish(evalErr)
+		}
+		if !evaluation.Matched {
 			continue
 		}
 		run.Matched++
-		itemKey := "movie:" + movie.ID
-		seen, err := a.Store.SubscriptionItemSeen(ctx, item.ID, itemKey)
-		if err != nil {
-			return finish(err)
+		if evaluation.NewItem {
+			run.NewItems++
 		}
-		if seen {
-			continue
-		}
-		run.NewItems++
-		state := "seen"
-		metadata := map[string]any{
-			"code": movie.NormalizedCode, "title": movie.Title,
-			"source": item.Kind, "query": item.Query,
-		}
-		switch {
-		case baseline:
-			state = "baseline"
-		case item.AutoPush:
-			plan, pushErr := a.ApplyAutoPush(ctx, movie.ID)
-			if pushErr != nil {
-				state = "push_failed"
-				metadata["push_error"] = proxy.RedactText(pushErr.Error())
-			} else {
-				run.Pushed += plan.Applied
-				if plan.Applied > 0 {
-					state = "pushed"
-					metadata["delivery_jobs"] = deliveryJobIDs(plan)
-				}
-			}
-		}
-		if err := a.Store.RecordSubscriptionItem(ctx, item.ID, itemKey, movie.ID, "", state, metadata); err != nil {
-			return finish(err)
-		}
-		if item.Notify && !baseline {
-			a.Notify(ctx, formatSubscriptionNotification(*item, movie, state, metadata))
+		if evaluation.Pushed {
+			run.Pushed++
 		}
 	}
 	completed := time.Now().UTC()
@@ -109,6 +94,19 @@ func (a *App) runSubscription(ctx context.Context, id string, progress func(int,
 	}
 	progress(98, fmt.Sprintf("匹配 %d 部影片，新增 %d 项，推送 %d 项", run.Matched, run.NewItems, run.Pushed))
 	return finish(nil)
+}
+
+// subscriptionBaselineApplies applies the first-run baseline to discovery and
+// pool subscriptions only. A single-movie or entity subscription the operator
+// created explicitly must act immediately instead of swallowing its backlog.
+func subscriptionBaselineApplies(kind string) bool {
+	switch kind {
+	case subscription.KindPoolRule, subscription.KindAVFanRanking, subscription.KindAVFanSearch,
+		subscription.KindJavDBSearch, subscription.KindJavDBAPISearch, subscription.KindSeHuaTang:
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *App) StartSubscriptionRun(id string) (*tasks.Operation, error) {
@@ -191,9 +189,213 @@ func (a *App) subscriptionCandidates(ctx context.Context, item subscription.Subs
 			return nil, err
 		}
 		return outcome.Movies, nil
+	case subscription.KindMovie:
+		return a.movieSubscriptionCandidate(ctx, item)
+	case subscription.KindActor, subscription.KindMaker, subscription.KindSeries:
+		return a.entitySubscriptionCandidates(ctx, item)
+	case subscription.KindPoolRule:
+		movies, _, err := a.Store.QueryPoolPreviewCandidates(ctx, item, 100)
+		return movies, err
 	default:
 		return nil, fmt.Errorf("unsupported subscription kind %q", item.Kind)
 	}
+}
+
+// movieSubscriptionCandidate resolves or creates the anchor movie for a single
+// movie subscription, so the subscription keeps waiting for a future pool entry
+// even when no resource exists yet.
+func (a *App) movieSubscriptionCandidate(ctx context.Context, item subscription.Subscription) ([]domain.Movie, error) {
+	code := match.NormalizeCode(item.TargetValue)
+	if code == "" && len(item.Conditions.Codes) > 0 {
+		code = match.NormalizeCode(item.Conditions.Codes[0])
+	}
+	if code == "" {
+		return nil, errors.New("单部追片订阅缺少番号")
+	}
+	movie, err := a.Store.MovieByCode(ctx, code)
+	if errors.Is(err, store.ErrNotFound) {
+		if enriched := a.tryJavDBMovie(ctx, code); enriched != nil {
+			if upsertErr := a.Store.UpsertMovie(ctx, enriched); upsertErr != nil {
+				return nil, upsertErr
+			}
+			return []domain.Movie{*enriched}, nil
+		}
+		placeholder := &domain.Movie{
+			NormalizedCode: code,
+			Title:          code,
+			SourceID:       "subscription",
+			Metadata:       map[string]any{"subscription_anchor": true},
+		}
+		if upsertErr := a.Store.UpsertMovie(ctx, placeholder); upsertErr != nil {
+			return nil, upsertErr
+		}
+		return []domain.Movie{*placeholder}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	resources, resourceErr := a.Store.ResourcesForMovie(ctx, movie.ID)
+	if resourceErr == nil && len(resources) == 0 && a.javdbAuxiliaryEnabled() {
+		if enriched := a.tryJavDBMovie(ctx, code); enriched != nil {
+			mergeMovie(movie, enriched)
+			if upsertErr := a.Store.UpsertMovie(ctx, movie); upsertErr != nil {
+				return nil, upsertErr
+			}
+		}
+	}
+	return []domain.Movie{*movie}, nil
+}
+
+func (a *App) entitySubscriptionCandidates(ctx context.Context, item subscription.Subscription) ([]domain.Movie, error) {
+	target := strings.TrimSpace(item.TargetValue)
+	if target == "" {
+		switch item.Kind {
+		case subscription.KindActor:
+			if len(item.Conditions.Actors) > 0 {
+				target = item.Conditions.Actors[0]
+			}
+		case subscription.KindMaker:
+			if len(item.Conditions.Makers) > 0 {
+				target = item.Conditions.Makers[0]
+			}
+		case subscription.KindSeries:
+			if len(item.Conditions.Series) > 0 {
+				target = item.Conditions.Series[0]
+			}
+		}
+	}
+	if target == "" {
+		return nil, nil
+	}
+	movies, err := a.Store.SearchMoviesByEntity(ctx, item.Kind, target, 100)
+	if err != nil {
+		return nil, err
+	}
+	out := []domain.Movie{}
+	seen := map[string]bool{}
+	appendMovie := func(movie domain.Movie) {
+		if movie.ID == "" || seen[movie.ID] {
+			return
+		}
+		seen[movie.ID] = true
+		out = append(out, movie)
+	}
+	for _, movie := range movies {
+		appendMovie(movie)
+	}
+	settings := a.Integrations.Settings()
+	if strings.TrimSpace(settings.AVFanCookie) != "" &&
+		(item.Kind == subscription.KindActor || item.Kind == subscription.KindMaker) {
+		if extra, _, extraErr := a.SearchAVFan(ctx, target, false, 20, nil); extraErr == nil {
+			for _, movie := range extra {
+				appendMovie(movie)
+			}
+		}
+	}
+	return out, nil
+}
+
+type QuickSubscribeOptions struct {
+	Name             string
+	AutoPush         bool
+	Notify           bool
+	DeliveryTarget   string
+	SavePath         string
+	IntervalMinutes  int
+	SkipEmbyExisting *bool
+}
+
+// QuickSubscribe creates a one-click subscription. It is idempotent by kind and
+// value: a repeated call returns the existing subscription and created=false.
+func (a *App) QuickSubscribe(ctx context.Context, kind, value string, options QuickSubscribeOptions) (*subscription.Subscription, bool, error) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	switch kind {
+	case subscription.KindMovie, subscription.KindActor, subscription.KindMaker, subscription.KindSeries:
+	default:
+		return nil, false, errors.New("kind must be movie, actor, maker, or series")
+	}
+	value = strings.TrimSpace(value)
+	if kind == subscription.KindMovie {
+		value = match.NormalizeCode(value)
+	}
+	if value == "" {
+		return nil, false, errors.New("value is required")
+	}
+	id := quickSubscriptionKey(kind, value)
+	if existing, err := a.Store.SubscriptionByID(ctx, id); err == nil && existing != nil {
+		return existing, false, nil
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, false, err
+	}
+	name := strings.TrimSpace(options.Name)
+	if name == "" {
+		name = value
+	}
+	interval := options.IntervalMinutes
+	if interval < 5 {
+		interval = 60
+	}
+	skipEmby := true
+	if options.SkipEmbyExisting != nil {
+		skipEmby = *options.SkipEmbyExisting
+	}
+	item := subscription.Subscription{
+		ID:               id,
+		Name:             name,
+		Enabled:          true,
+		Kind:             kind,
+		Query:            value,
+		TargetValue:      value,
+		DeliveryTarget:   options.DeliveryTarget,
+		SavePath:         options.SavePath,
+		SkipEmbyExisting: skipEmby,
+		IntervalMinutes:  interval,
+		InitialMode:      subscription.ModeWatch,
+		MaxPages:         1,
+		AutoPush:         options.AutoPush,
+		Notify:           options.Notify,
+		State:            subscription.StateNew,
+		NextRunAt:        time.Now().UTC(),
+	}
+	if err := a.Store.SaveSubscription(ctx, &item); err != nil {
+		return nil, false, err
+	}
+	return &item, true, nil
+}
+
+func quickSubscriptionKey(kind, value string) string {
+	sum := sha256.Sum256([]byte("quick\x00" + kind + "\x00" + strings.ToUpper(strings.TrimSpace(value))))
+	return "sub_" + hex.EncodeToString(sum[:])[:16]
+}
+
+func (a *App) javdbAuxiliaryEnabled() bool {
+	if a.Integrations == nil {
+		return false
+	}
+	settings := a.Integrations.Settings()
+	if !settings.JavDBEnabled {
+		return false
+	}
+	return settings.JavDBSearch || settings.JavDBMetadata
+}
+
+func (a *App) tryJavDBMovie(ctx context.Context, code string) *domain.Movie {
+	if !a.javdbAuxiliaryEnabled() {
+		return nil
+	}
+	results, err := a.SearchJavDB(ctx, code, 5)
+	if err != nil {
+		a.Logger.Warn("JavDB auxiliary subscription lookup failed", "code", code,
+			"error", proxy.RedactText(err.Error()))
+		return nil
+	}
+	wanted := match.NormalizeCode(code)
+	for index := range results {
+		if strings.EqualFold(match.NormalizeCode(results[index].NormalizedCode), wanted) {
+			return &results[index]
+		}
+	}
+	return nil
 }
 
 func deliveryJobIDs(plan *PushPlan) []string {
@@ -207,17 +409,4 @@ func deliveryJobIDs(plan *PushPlan) []string {
 		}
 	}
 	return out
-}
-
-func formatSubscriptionNotification(item subscription.Subscription, movie domain.Movie, state string, metadata map[string]any) string {
-	var builder strings.Builder
-	fmt.Fprintf(&builder, "[%s] %s", item.Name, movie.NormalizedCode)
-	if movie.Title != "" {
-		fmt.Fprintf(&builder, " %s", movie.Title)
-	}
-	fmt.Fprintf(&builder, "\nstate=%s", state)
-	if jobs, ok := metadata["delivery_jobs"]; ok {
-		fmt.Fprintf(&builder, "\njobs=%v", jobs)
-	}
-	return builder.String()
 }

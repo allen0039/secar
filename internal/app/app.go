@@ -328,6 +328,8 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 	}
 	outcome := &sehuatangSyncOutcome{Summary: summary, Movies: []domain.Movie{}}
 	seenMovies := map[string]bool{}
+	ingestedMovieIDs := []string{}
+	ingestedResourceIDs := []string{}
 	for index := range result.Posts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -371,6 +373,14 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 		if err := a.Store.SaveContentBundle(ctx, &parsed.Post, parsed.Resources); err != nil {
 			return nil, err
 		}
+		if movie != nil {
+			ingestedMovieIDs = append(ingestedMovieIDs, movie.ID)
+		}
+		for resourceIndex := range parsed.Resources {
+			if id := strings.TrimSpace(parsed.Resources[resourceIndex].ID); id != "" {
+				ingestedResourceIDs = append(ingestedResourceIDs, id)
+			}
+		}
 		if movie != nil && !seenMovies[movie.ID] {
 			if refreshed, refreshErr := a.Store.MovieByID(ctx, movie.ID); refreshErr == nil {
 				movie = refreshed
@@ -398,6 +408,12 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 				percent = 80 + (15*(index+1))/len(result.Posts)
 			}
 			progress(percent, fmt.Sprintf("正在保存帖子 %d/%d", index+1, len(result.Posts)))
+		}
+	}
+	if len(ingestedMovieIDs) > 0 || len(ingestedResourceIDs) > 0 {
+		if err := a.OnResourcesIngested(ctx, ingestedMovieIDs, ingestedResourceIDs); err != nil {
+			a.Logger.Warn("subscription ingestion hook failed after sehuatang sync",
+				"error", proxy.RedactText(err.Error()))
 		}
 	}
 	return outcome, nil
@@ -648,6 +664,8 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 			autoPushed := 0
 			autoFailed := 0
 			seenMovies := map[string]bool{}
+			ingestedMovieIDs := []string{}
+			ingestedSeen := map[string]bool{}
 			result, err := momo.Import(ctx, a.Store, func() (io.ReadCloser, error) {
 				return os.Open(path)
 			}, momo.Options{
@@ -656,6 +674,14 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 					progress(1, fmt.Sprintf("正在分析 CSV，已读取 %d 行", rows))
 				},
 				OnBatch: func(_ []domain.ImportRow, results []domain.ImportRowResult) {
+					for _, rowResult := range results {
+						if rowResult.ResourcesCreated == 0 || rowResult.MovieID == "" ||
+							ingestedSeen[rowResult.MovieID] {
+							continue
+						}
+						ingestedSeen[rowResult.MovieID] = true
+						ingestedMovieIDs = append(ingestedMovieIDs, rowResult.MovieID)
+					}
 					if !a.Config.Automation.PushAutoOnImport || ctx.Err() != nil {
 						return
 					}
@@ -706,6 +732,12 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 						"applied", autoPushed, "failed", autoFailed)
 				}
 				a.Notify(ctx, message)
+			}
+			if !dryRun && len(ingestedMovieIDs) > 0 {
+				if ingestErr := a.OnResourcesIngested(ctx, ingestedMovieIDs, nil); ingestErr != nil {
+					a.Logger.Warn("subscription ingestion hook failed after x1080 import",
+						"error", proxy.RedactText(ingestErr.Error()))
+				}
 			}
 			return result, nil
 		}, options)

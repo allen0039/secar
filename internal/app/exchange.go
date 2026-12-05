@@ -12,6 +12,7 @@ import (
 
 	"mgb-light/internal/domain"
 	"mgb-light/internal/exchange"
+	"mgb-light/internal/proxy"
 	"mgb-light/internal/store"
 )
 
@@ -135,6 +136,8 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 	rows := make([]domain.ImportRow, 0, options.BatchSize)
 	rowIndex := map[string]int{}
 	usedPosts := map[string]bool{}
+	ingestedMovieIDs := []string{}
+	ingestedSeen := map[string]bool{}
 	flush := func() error {
 		if len(rows) == 0 || options.DryRun {
 			if options.DryRun {
@@ -154,6 +157,10 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 			stats.PostsUpdated += boolToInt(!result.PostCreated)
 			stats.ResourcesCreated += result.ResourcesCreated
 			stats.ResourcesSkipped += result.ResourcesSkipped
+			if result.ResourcesCreated > 0 && result.MovieID != "" && !ingestedSeen[result.MovieID] {
+				ingestedSeen[result.MovieID] = true
+				ingestedMovieIDs = append(ingestedMovieIDs, result.MovieID)
+			}
 		}
 		rows = rows[:0]
 		rowIndex = map[string]int{}
@@ -242,6 +249,12 @@ func (a *App) ImportExchange(ctx context.Context, bundle *domain.ExchangeBundle,
 	}
 	if err := flush(); err != nil {
 		return nil, err
+	}
+	if len(ingestedMovieIDs) > 0 {
+		if ingestErr := a.OnResourcesIngested(ctx, ingestedMovieIDs, nil); ingestErr != nil {
+			a.Logger.Warn("subscription ingestion hook failed after exchange import",
+				"error", proxy.RedactText(ingestErr.Error()))
+		}
 	}
 	return stats, nil
 }
