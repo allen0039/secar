@@ -2478,6 +2478,18 @@ td small { display: block; color: var(--muted); font-size: .67rem; max-width: 34
 .preview-sample-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .subscription-item-card .rule-card-head h3 { font-size: .95rem; }
 
+.upgrade-card .upgrade-paths,
+.upgrade-card .upgrade-report {
+  margin: .35rem 0 0;
+  word-break: break-all;
+}
+
+.upgrade-card .upgrade-report {
+  color: var(--text-muted, #64748b);
+}
+
+#upgrade-tab-badge { margin-left: .35rem; }
+
 @media (max-width: 560px) {
   .form-grid-two { grid-template-columns: 1fr; }
 }

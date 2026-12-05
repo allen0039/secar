@@ -1320,3 +1320,96 @@ func TestConsoleEmbyCardAndLibraryHealth(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleUpgradeQueueAndSubscriptionSettings(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markup := string(page)
+	for _, want := range []string{
+		// Fifth rule tab with a pending badge.
+		`data-rule-tab="upgrades"`,
+		`id="upgrade-tab-badge"`,
+		`id="rule-panel-upgrades"`,
+		// Global quick switch and the allow-delete hint.
+		`id="upgrade-default-switch"`,
+		`data-upgrade-default="confirm"`,
+		`data-upgrade-default="auto"`,
+		`id="upgrade-allow-delete-hint"`,
+		// Status filters and the queue container.
+		`id="upgrade-status-tabs"`,
+		`data-upgrade-status="waiting_emby"`,
+		`data-upgrade-status="pending_confirm"`,
+		`data-upgrade-status="partial_failed"`,
+		`id="upgrade-list"`,
+		// Subscription drawer upgrade + cooling-period block.
+		`<h3 class="drawer-subtitle">洗版与冷静期</h3>`,
+		`id="subscription-upgrade-enabled"`,
+		`id="subscription-upgrade-cutoff"`,
+		`<option value="4" selected>无码破解+中字（默认，不含 4K）</option>`,
+		`id="subscription-delay-hours"`,
+		`<option value="72">72 小时</option>`,
+		`id="subscription-upgrade-cleanup-mode"`,
+		`<option value="default">跟随全局默认</option>`,
+		`<option value="keep">保留两版</option>`,
+	} {
+		if !strings.Contains(markup, want) {
+			t.Fatalf("console upgrade markup is missing %q", want)
+		}
+	}
+	// The fifth tab must come after the four existing rule tabs.
+	for _, order := range [][2]string{
+		{`data-rule-tab="health"`, `data-rule-tab="upgrades"`},
+		{`id="rule-panel-health"`, `id="rule-panel-upgrades"`},
+	} {
+		first, second := strings.Index(markup, order[0]), strings.Index(markup, order[1])
+		if first < 0 || second <= first {
+			t.Fatalf("upgrade UI is out of order: %q at %d, %q at %d", order[0], first, order[1], second)
+		}
+	}
+
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(script)
+	for _, want := range []string{
+		`async function loadUpgrades()`,
+		`function syncUpgradeChrome(counts)`,
+		`function renderUpgrades(items)`,
+		`function upgradeTierLine(item)`,
+		`function upgradeReportLine(item)`,
+		`function upgradeStatusTone(status)`,
+		`async function upgradeAction(item, action, button)`,
+		`async function setUpgradeDefault(mode, button)`,
+		`if (state.ruleTab === "upgrades") return loadUpgrades();`,
+		"`/api/upgrades?${params.toString()}`",
+		"`/api/upgrades/${encodeURIComponent(item.id)}/${action}`",
+		`"confirm-cleanup"`,
+		`"dismiss"`,
+		`"retry-cleanup"`,
+		`api("/api/settings/upgrade-defaults", {`,
+		`upgrade_enabled: q("#subscription-upgrade-enabled").checked,`,
+		`upgrade_cutoff_tier: Number(q("#subscription-upgrade-cutoff").value) || 4,`,
+		`delay_hours: Number(q("#subscription-delay-hours").value) || 0,`,
+		`upgrade_cleanup_mode: q("#subscription-upgrade-cleanup-mode").value || "default",`,
+		// The default switch and status filters reload the queue.
+		`button.dataset.upgradeDefault`,
+		`state.upgradeStatus = button.dataset.upgradeStatus || "";`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("console upgrade wiring is missing %q", want)
+		}
+	}
+
+	css, err := Files.ReadFile("console/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`.upgrade-card .upgrade-paths`, `.upgrade-card .upgrade-report`, `#upgrade-tab-badge`} {
+		if !strings.Contains(string(css), want) {
+			t.Fatalf("console upgrade styles are missing %q", want)
+		}
+	}
+}

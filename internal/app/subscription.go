@@ -121,6 +121,11 @@ func (a *App) StartSubscriptionRun(id string) (*tasks.Operation, error) {
 }
 
 func (a *App) RunDueSubscriptions(ctx context.Context) ([]subscription.Run, error) {
+	// Release cooling-period items first: they are driven by the resource pool
+	// rather than the scheduler and must not wait for the next subscription run.
+	if err := a.ProcessDueDelayedSubscriptionItems(ctx); err != nil {
+		a.Logger.Warn("delayed subscription release failed", "error", proxy.RedactText(err.Error()))
+	}
 	items, err := a.Store.DueSubscriptions(ctx, time.Now().UTC(), 20)
 	if err != nil {
 		return nil, err

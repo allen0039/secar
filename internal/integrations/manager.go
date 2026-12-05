@@ -68,67 +68,72 @@ type Settings struct {
 	EmbyLibraryIDs      []string          `json:"emby_library_ids,omitempty"`
 	EmbyLibraryNames    map[string]string `json:"emby_library_names,omitempty"`
 	EmbyAllowDelete     bool              `json:"emby_allow_delete"`
+	// UpgradeCleanupDefaultMode is the global default for upgrading a title:
+	// "confirm" (notify + one-click delete), "auto" (delete after verification)
+	// or "keep" (keep both versions).
+	UpgradeCleanupDefaultMode string `json:"upgrade_cleanup_default_mode,omitempty"`
 }
 
 type View struct {
-	AVFanBaseURL            string            `json:"avfan_base_url"`
-	AVFanCookiePresent      bool              `json:"avfan_cookie_present"`
-	SehuatangBaseURL        string            `json:"sehuatang_base_url"`
-	SehuatangCookiePresent  bool              `json:"sehuatang_cookie_present"`
-	SehuatangForumID        string            `json:"sehuatang_forum_id"`
-	QBittorrentURL          string            `json:"qbittorrent_url"`
-	QBittorrentUser         string            `json:"qbittorrent_user"`
-	QBittorrentPassPresent  bool              `json:"qbittorrent_password_present"`
-	QBittorrentSaveDir      string            `json:"qbittorrent_save_dir"`
-	CD2URL                  string            `json:"cd2_url"`
-	CD2AuthMode             string            `json:"cd2_auth_mode"`
-	CD2TokenPresent         bool              `json:"cd2_token_present"`
-	CD2Username             string            `json:"cd2_username"`
-	CD2PasswordPresent      bool              `json:"cd2_password_present"`
-	CD2SaveDir              string            `json:"cd2_save_dir"`
-	AutoSync                bool              `json:"auto_sync"`
-	SyncIntervalMin         int               `json:"sync_interval_minutes"`
-	IntegratedSourcesReady  bool              `json:"integrated_sources_ready"`
-	QBittorrentReady        bool              `json:"qbittorrent_ready"`
-	CD2Ready                bool              `json:"cd2_ready"`
-	JavDBEnabled            bool              `json:"javdb_enabled"`
-	JavDBMetadata           bool              `json:"javdb_metadata"`
-	JavDBSearch             bool              `json:"javdb_search"`
-	JavDBRanking            bool              `json:"javdb_ranking"`
-	JavDBBaseURL            string            `json:"javdb_base_url"`
-	JavDBAppBaseURL         string            `json:"javdb_app_base_url"`
-	JavDBCookiePresent      bool              `json:"javdb_cookie_present"`
-	JavDBAppKeyPresent      bool              `json:"javdb_app_key_present"`
-	JavDBAppUsernamePresent bool              `json:"javdb_app_username_present"`
-	JavDBAppPasswordPresent bool              `json:"javdb_app_password_present"`
-	JavDBAppReady           bool              `json:"javdb_app_ready"`
-	JavDBHasLogin           bool              `json:"javdb_has_login"`
-	JavDBActiveChannel      string            `json:"javdb_active_channel"`
-	JavDBConfigured         bool              `json:"javdb_configured"`
-	JavDBMinIntervalSec     int               `json:"javdb_min_interval_seconds"`
-	JavDBHourlyLimit        int               `json:"javdb_hourly_limit"`
-	JavDBGuardState         string            `json:"javdb_guard_state,omitempty"`
-	JavDBGuardReason        string            `json:"javdb_guard_reason,omitempty"`
-	JavDBCooldownUntil      string            `json:"javdb_cooldown_until,omitempty"`
-	JavDBMinuteUsed         int               `json:"javdb_minute_used"`
-	JavDBMinuteLimit        int               `json:"javdb_minute_limit"`
-	JavDBHourUsed           int               `json:"javdb_hour_used"`
-	JavDBHourLimit          int               `json:"javdb_hour_limit"`
-	FlareSolverrEnabled     bool              `json:"flaresolverr_enabled"`
-	FlareSolverrEndpoint    string            `json:"flaresolverr_endpoint"`
-	FlareSolverrConfigured  bool              `json:"flaresolverr_configured"`
-	EmbyEnabled             bool              `json:"emby_enabled"`
-	EmbyURL                 string            `json:"emby_url"`
-	EmbyAPIKeyPresent       bool              `json:"emby_api_key_present"`
-	EmbyUserID              string            `json:"emby_user_id"`
-	EmbyWebhookTokenPresent bool              `json:"emby_webhook_token_present"`
-	EmbyAutoSync            bool              `json:"emby_auto_sync"`
-	EmbySyncIntervalMin     int               `json:"emby_sync_interval_minutes"`
-	EmbyLibraryIDs          []string          `json:"emby_library_ids"`
-	EmbyLibraryNames        map[string]string `json:"emby_library_names,omitempty"`
-	EmbyAllowDelete         bool              `json:"emby_allow_delete"`
-	EmbyReady               bool              `json:"emby_ready"`
-	LoadWarning             string            `json:"load_warning,omitempty"`
+	AVFanBaseURL              string            `json:"avfan_base_url"`
+	AVFanCookiePresent        bool              `json:"avfan_cookie_present"`
+	SehuatangBaseURL          string            `json:"sehuatang_base_url"`
+	SehuatangCookiePresent    bool              `json:"sehuatang_cookie_present"`
+	SehuatangForumID          string            `json:"sehuatang_forum_id"`
+	QBittorrentURL            string            `json:"qbittorrent_url"`
+	QBittorrentUser           string            `json:"qbittorrent_user"`
+	QBittorrentPassPresent    bool              `json:"qbittorrent_password_present"`
+	QBittorrentSaveDir        string            `json:"qbittorrent_save_dir"`
+	CD2URL                    string            `json:"cd2_url"`
+	CD2AuthMode               string            `json:"cd2_auth_mode"`
+	CD2TokenPresent           bool              `json:"cd2_token_present"`
+	CD2Username               string            `json:"cd2_username"`
+	CD2PasswordPresent        bool              `json:"cd2_password_present"`
+	CD2SaveDir                string            `json:"cd2_save_dir"`
+	AutoSync                  bool              `json:"auto_sync"`
+	SyncIntervalMin           int               `json:"sync_interval_minutes"`
+	IntegratedSourcesReady    bool              `json:"integrated_sources_ready"`
+	QBittorrentReady          bool              `json:"qbittorrent_ready"`
+	CD2Ready                  bool              `json:"cd2_ready"`
+	JavDBEnabled              bool              `json:"javdb_enabled"`
+	JavDBMetadata             bool              `json:"javdb_metadata"`
+	JavDBSearch               bool              `json:"javdb_search"`
+	JavDBRanking              bool              `json:"javdb_ranking"`
+	JavDBBaseURL              string            `json:"javdb_base_url"`
+	JavDBAppBaseURL           string            `json:"javdb_app_base_url"`
+	JavDBCookiePresent        bool              `json:"javdb_cookie_present"`
+	JavDBAppKeyPresent        bool              `json:"javdb_app_key_present"`
+	JavDBAppUsernamePresent   bool              `json:"javdb_app_username_present"`
+	JavDBAppPasswordPresent   bool              `json:"javdb_app_password_present"`
+	JavDBAppReady             bool              `json:"javdb_app_ready"`
+	JavDBHasLogin             bool              `json:"javdb_has_login"`
+	JavDBActiveChannel        string            `json:"javdb_active_channel"`
+	JavDBConfigured           bool              `json:"javdb_configured"`
+	JavDBMinIntervalSec       int               `json:"javdb_min_interval_seconds"`
+	JavDBHourlyLimit          int               `json:"javdb_hourly_limit"`
+	JavDBGuardState           string            `json:"javdb_guard_state,omitempty"`
+	JavDBGuardReason          string            `json:"javdb_guard_reason,omitempty"`
+	JavDBCooldownUntil        string            `json:"javdb_cooldown_until,omitempty"`
+	JavDBMinuteUsed           int               `json:"javdb_minute_used"`
+	JavDBMinuteLimit          int               `json:"javdb_minute_limit"`
+	JavDBHourUsed             int               `json:"javdb_hour_used"`
+	JavDBHourLimit            int               `json:"javdb_hour_limit"`
+	FlareSolverrEnabled       bool              `json:"flaresolverr_enabled"`
+	FlareSolverrEndpoint      string            `json:"flaresolverr_endpoint"`
+	FlareSolverrConfigured    bool              `json:"flaresolverr_configured"`
+	EmbyEnabled               bool              `json:"emby_enabled"`
+	EmbyURL                   string            `json:"emby_url"`
+	EmbyAPIKeyPresent         bool              `json:"emby_api_key_present"`
+	EmbyUserID                string            `json:"emby_user_id"`
+	EmbyWebhookTokenPresent   bool              `json:"emby_webhook_token_present"`
+	EmbyAutoSync              bool              `json:"emby_auto_sync"`
+	EmbySyncIntervalMin       int               `json:"emby_sync_interval_minutes"`
+	EmbyLibraryIDs            []string          `json:"emby_library_ids"`
+	EmbyLibraryNames          map[string]string `json:"emby_library_names,omitempty"`
+	EmbyAllowDelete           bool              `json:"emby_allow_delete"`
+	EmbyReady                 bool              `json:"emby_ready"`
+	UpgradeCleanupDefaultMode string            `json:"upgrade_cleanup_default_mode"`
+	LoadWarning               string            `json:"load_warning,omitempty"`
 }
 
 type Update struct {
@@ -167,16 +172,17 @@ type Update struct {
 	FlareSolverrEndpoint *string `json:"flaresolverr_endpoint,omitempty"`
 	// Emby fields use pointers for booleans so a partial save from another card
 	// never silently flips the monitoring switches.
-	EmbyEnabled         *bool             `json:"emby_enabled,omitempty"`
-	EmbyURL             string            `json:"emby_url"`
-	EmbyAPIKey          string            `json:"emby_api_key,omitempty"`
-	EmbyUserID          string            `json:"emby_user_id"`
-	EmbyWebhookToken    string            `json:"emby_webhook_token,omitempty"`
-	EmbyAutoSync        *bool             `json:"emby_auto_sync,omitempty"`
-	EmbySyncIntervalMin *int              `json:"emby_sync_interval_minutes,omitempty"`
-	EmbyLibraryIDs      []string          `json:"emby_library_ids,omitempty"`
-	EmbyLibraryNames    map[string]string `json:"emby_library_names,omitempty"`
-	EmbyAllowDelete     *bool             `json:"emby_allow_delete,omitempty"`
+	EmbyEnabled               *bool             `json:"emby_enabled,omitempty"`
+	EmbyURL                   string            `json:"emby_url"`
+	EmbyAPIKey                string            `json:"emby_api_key,omitempty"`
+	EmbyUserID                string            `json:"emby_user_id"`
+	EmbyWebhookToken          string            `json:"emby_webhook_token,omitempty"`
+	EmbyAutoSync              *bool             `json:"emby_auto_sync,omitempty"`
+	EmbySyncIntervalMin       *int              `json:"emby_sync_interval_minutes,omitempty"`
+	EmbyLibraryIDs            []string          `json:"emby_library_ids,omitempty"`
+	EmbyLibraryNames          map[string]string `json:"emby_library_names,omitempty"`
+	EmbyAllowDelete           *bool             `json:"emby_allow_delete,omitempty"`
+	UpgradeCleanupDefaultMode *string           `json:"upgrade_cleanup_default_mode,omitempty"`
 }
 
 type SettingStore interface {
@@ -241,46 +247,47 @@ func Bootstrap(cfg config.Config) Settings {
 	}
 	embyInterval = clampInt(embyInterval, 5, 1440)
 	return Settings{
-		AVFanBaseURL:         strings.TrimRight(avfanURL, "/"),
-		AVFanCookie:          strings.TrimSpace(cfg.AVFanCookie),
-		SehuatangBaseURL:     strings.TrimRight(sehuatangURL, "/"),
-		SehuatangCookie:      cfg.SehuatangCookie,
-		SehuatangForumID:     "103",
-		QBittorrentURL:       strings.TrimRight(cfg.Qbittorrent.URL, "/"),
-		QBittorrentUser:      cfg.Qbittorrent.Username,
-		QBittorrentPass:      cfg.Qbittorrent.Password,
-		QBittorrentSaveDir:   strings.TrimRight(qbRoot, "/"),
-		CD2URL:               strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_URL")), "/"),
-		CD2AuthMode:          strings.ToLower(strings.TrimSpace(os.Getenv("MGB_CD2_AUTH_MODE"))),
-		CD2Token:             strings.TrimSpace(os.Getenv("MGB_CD2_TOKEN")),
-		CD2Username:          strings.TrimSpace(os.Getenv("MGB_CD2_USERNAME")),
-		CD2Password:          os.Getenv("MGB_CD2_PASSWORD"),
-		CD2SaveDir:           strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_SAVE_DIR")), "/"),
-		AutoSync:             envBool("MGB_AVFAN_AUTO_SYNC", true),
-		SyncIntervalMin:      envInt("MGB_AVFAN_SYNC_INTERVAL_MINUTES", 30),
-		JavDBEnabled:         javdbEnabled,
-		JavDBMetadata:        javdbMetadata,
-		JavDBSearch:          javdbSearch,
-		JavDBRanking:         cfg.JavDB.Ranking,
-		JavDBBaseURL:         strings.TrimRight(javdbBaseURL, "/"),
-		JavDBCookie:          strings.TrimSpace(cfg.JavDB.Cookie),
-		JavDBAppBaseURL:      strings.TrimRight(javdbAppBaseURL, "/"),
-		JavDBAppKey:          strings.TrimSpace(cfg.JavDB.AppKey),
-		JavDBAppUsername:     strings.TrimSpace(cfg.JavDB.AppUsername),
-		JavDBAppPassword:     strings.TrimSpace(cfg.JavDB.AppPassword),
-		JavDBMinIntervalSec:  javdbInterval,
-		JavDBHourlyLimit:     javdbHourly,
-		FlareSolverrEnabled:  cfg.FlareSolverr.Enabled,
-		FlareSolverrEndpoint: strings.TrimRight(strings.TrimSpace(cfg.FlareSolverr.Endpoint), "/"),
-		EmbyEnabled:          cfg.Emby.Enabled,
-		EmbyURL:              strings.TrimRight(strings.TrimSpace(cfg.Emby.BaseURL), "/"),
-		EmbyAPIKey:           strings.TrimSpace(cfg.Emby.APIKey),
-		EmbyUserID:           strings.TrimSpace(cfg.Emby.UserID),
-		EmbyWebhookToken:     strings.TrimSpace(cfg.Emby.WebhookToken),
-		EmbyAutoSync:         cfg.Emby.AutoSync,
-		EmbySyncIntervalMin:  embyInterval,
-		EmbyLibraryIDs:       []string{},
-		EmbyAllowDelete:      false,
+		AVFanBaseURL:              strings.TrimRight(avfanURL, "/"),
+		AVFanCookie:               strings.TrimSpace(cfg.AVFanCookie),
+		SehuatangBaseURL:          strings.TrimRight(sehuatangURL, "/"),
+		SehuatangCookie:           cfg.SehuatangCookie,
+		SehuatangForumID:          "103",
+		QBittorrentURL:            strings.TrimRight(cfg.Qbittorrent.URL, "/"),
+		QBittorrentUser:           cfg.Qbittorrent.Username,
+		QBittorrentPass:           cfg.Qbittorrent.Password,
+		QBittorrentSaveDir:        strings.TrimRight(qbRoot, "/"),
+		CD2URL:                    strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_URL")), "/"),
+		CD2AuthMode:               strings.ToLower(strings.TrimSpace(os.Getenv("MGB_CD2_AUTH_MODE"))),
+		CD2Token:                  strings.TrimSpace(os.Getenv("MGB_CD2_TOKEN")),
+		CD2Username:               strings.TrimSpace(os.Getenv("MGB_CD2_USERNAME")),
+		CD2Password:               os.Getenv("MGB_CD2_PASSWORD"),
+		CD2SaveDir:                strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_SAVE_DIR")), "/"),
+		AutoSync:                  envBool("MGB_AVFAN_AUTO_SYNC", true),
+		SyncIntervalMin:           envInt("MGB_AVFAN_SYNC_INTERVAL_MINUTES", 30),
+		JavDBEnabled:              javdbEnabled,
+		JavDBMetadata:             javdbMetadata,
+		JavDBSearch:               javdbSearch,
+		JavDBRanking:              cfg.JavDB.Ranking,
+		JavDBBaseURL:              strings.TrimRight(javdbBaseURL, "/"),
+		JavDBCookie:               strings.TrimSpace(cfg.JavDB.Cookie),
+		JavDBAppBaseURL:           strings.TrimRight(javdbAppBaseURL, "/"),
+		JavDBAppKey:               strings.TrimSpace(cfg.JavDB.AppKey),
+		JavDBAppUsername:          strings.TrimSpace(cfg.JavDB.AppUsername),
+		JavDBAppPassword:          strings.TrimSpace(cfg.JavDB.AppPassword),
+		JavDBMinIntervalSec:       javdbInterval,
+		JavDBHourlyLimit:          javdbHourly,
+		FlareSolverrEnabled:       cfg.FlareSolverr.Enabled,
+		FlareSolverrEndpoint:      strings.TrimRight(strings.TrimSpace(cfg.FlareSolverr.Endpoint), "/"),
+		EmbyEnabled:               cfg.Emby.Enabled,
+		EmbyURL:                   strings.TrimRight(strings.TrimSpace(cfg.Emby.BaseURL), "/"),
+		EmbyAPIKey:                strings.TrimSpace(cfg.Emby.APIKey),
+		EmbyUserID:                strings.TrimSpace(cfg.Emby.UserID),
+		EmbyWebhookToken:          strings.TrimSpace(cfg.Emby.WebhookToken),
+		EmbyAutoSync:              cfg.Emby.AutoSync,
+		EmbySyncIntervalMin:       embyInterval,
+		EmbyLibraryIDs:            []string{},
+		EmbyAllowDelete:           false,
+		UpgradeCleanupDefaultMode: "confirm",
 	}
 }
 
@@ -300,6 +307,12 @@ func NewManager(ctx context.Context, settingStore SettingStore, cfg config.Confi
 		return manager
 	}
 	applyJavDBDefaults(&settings, manager.bootstrap)
+	if strings.TrimSpace(settings.UpgradeCleanupDefaultMode) == "" {
+		settings.UpgradeCleanupDefaultMode = manager.bootstrap.UpgradeCleanupDefaultMode
+	}
+	if strings.TrimSpace(settings.UpgradeCleanupDefaultMode) == "" {
+		settings.UpgradeCleanupDefaultMode = "confirm"
+	}
 	if !jsonHasFlareSolverr(data) {
 		applyFlareSolverrDefaults(&settings, manager.bootstrap)
 	}
@@ -465,38 +478,39 @@ func makeView(settings Settings, loadWarning string) View {
 		QBittorrentReady: strings.TrimSpace(settings.QBittorrentURL) != "" &&
 			strings.TrimSpace(settings.QBittorrentUser) != "" &&
 			strings.TrimSpace(settings.QBittorrentPass) != "",
-		CD2Ready:                strings.TrimSpace(settings.CD2URL) != "" && cd2CredentialsPresent(settings),
-		JavDBEnabled:            settings.JavDBEnabled,
-		JavDBMetadata:           settings.JavDBMetadata,
-		JavDBSearch:             settings.JavDBSearch,
-		JavDBRanking:            settings.JavDBRanking,
-		JavDBBaseURL:            firstNonEmpty(settings.JavDBBaseURL, "https://javdb.com"),
-		JavDBAppBaseURL:         firstNonEmpty(settings.JavDBAppBaseURL, "https://jdforrepam.com/api"),
-		JavDBCookiePresent:      cookiePresent,
-		JavDBAppKeyPresent:      keyPresent,
-		JavDBAppUsernamePresent: userPresent,
-		JavDBAppPasswordPresent: passPresent,
-		JavDBAppReady:           appReady,
-		JavDBHasLogin:           hasLogin,
-		JavDBActiveChannel:      activeChannel,
-		JavDBConfigured:         configured,
-		JavDBMinIntervalSec:     intervalSec,
-		JavDBHourlyLimit:        hourlyLimit,
-		JavDBMinuteLimit:        minuteLimit,
-		JavDBHourLimit:          hourlyLimit,
-		FlareSolverrEnabled:     settings.FlareSolverrEnabled,
-		FlareSolverrEndpoint:    strings.TrimSpace(settings.FlareSolverrEndpoint),
-		FlareSolverrConfigured:  strings.TrimSpace(settings.FlareSolverrEndpoint) != "",
-		EmbyEnabled:             settings.EmbyEnabled,
-		EmbyURL:                 settings.EmbyURL,
-		EmbyAPIKeyPresent:       strings.TrimSpace(settings.EmbyAPIKey) != "",
-		EmbyUserID:              settings.EmbyUserID,
-		EmbyWebhookTokenPresent: strings.TrimSpace(settings.EmbyWebhookToken) != "",
-		EmbyAutoSync:            settings.EmbyAutoSync,
-		EmbySyncIntervalMin:     embyInterval(settings),
-		EmbyLibraryIDs:          append([]string(nil), settings.EmbyLibraryIDs...),
-		EmbyLibraryNames:        settings.EmbyLibraryNames,
-		EmbyAllowDelete:         settings.EmbyAllowDelete,
+		CD2Ready:                  strings.TrimSpace(settings.CD2URL) != "" && cd2CredentialsPresent(settings),
+		JavDBEnabled:              settings.JavDBEnabled,
+		JavDBMetadata:             settings.JavDBMetadata,
+		JavDBSearch:               settings.JavDBSearch,
+		JavDBRanking:              settings.JavDBRanking,
+		JavDBBaseURL:              firstNonEmpty(settings.JavDBBaseURL, "https://javdb.com"),
+		JavDBAppBaseURL:           firstNonEmpty(settings.JavDBAppBaseURL, "https://jdforrepam.com/api"),
+		JavDBCookiePresent:        cookiePresent,
+		JavDBAppKeyPresent:        keyPresent,
+		JavDBAppUsernamePresent:   userPresent,
+		JavDBAppPasswordPresent:   passPresent,
+		JavDBAppReady:             appReady,
+		JavDBHasLogin:             hasLogin,
+		JavDBActiveChannel:        activeChannel,
+		JavDBConfigured:           configured,
+		JavDBMinIntervalSec:       intervalSec,
+		JavDBHourlyLimit:          hourlyLimit,
+		JavDBMinuteLimit:          minuteLimit,
+		JavDBHourLimit:            hourlyLimit,
+		FlareSolverrEnabled:       settings.FlareSolverrEnabled,
+		FlareSolverrEndpoint:      strings.TrimSpace(settings.FlareSolverrEndpoint),
+		FlareSolverrConfigured:    strings.TrimSpace(settings.FlareSolverrEndpoint) != "",
+		EmbyEnabled:               settings.EmbyEnabled,
+		EmbyURL:                   settings.EmbyURL,
+		EmbyAPIKeyPresent:         strings.TrimSpace(settings.EmbyAPIKey) != "",
+		EmbyUserID:                settings.EmbyUserID,
+		EmbyWebhookTokenPresent:   strings.TrimSpace(settings.EmbyWebhookToken) != "",
+		EmbyAutoSync:              settings.EmbyAutoSync,
+		EmbySyncIntervalMin:       embyInterval(settings),
+		EmbyLibraryIDs:            append([]string(nil), settings.EmbyLibraryIDs...),
+		EmbyLibraryNames:          settings.EmbyLibraryNames,
+		EmbyAllowDelete:           settings.EmbyAllowDelete,
+		UpgradeCleanupDefaultMode: UpgradeCleanupDefaultMode(settings),
 		EmbyReady: strings.TrimSpace(settings.EmbyURL) != "" &&
 			strings.TrimSpace(settings.EmbyAPIKey) != "",
 		LoadWarning: loadWarning,
@@ -514,6 +528,21 @@ func embyInterval(settings Settings) int {
 		return 1440
 	}
 	return minutes
+}
+
+// UpgradeCleanupDefaultMode returns the effective global cleanup mode, falling
+// back to "confirm" for legacy settings rows that predate the field.
+func UpgradeCleanupDefaultMode(settings Settings) string {
+	switch strings.ToLower(strings.TrimSpace(settings.UpgradeCleanupDefaultMode)) {
+	case "auto":
+		return "auto"
+	case "keep":
+		return "keep"
+	case "confirm":
+		return "confirm"
+	default:
+		return "confirm"
+	}
 }
 
 func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
@@ -595,6 +624,9 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	}
 	if update.EmbyAllowDelete != nil {
 		next.EmbyAllowDelete = *update.EmbyAllowDelete
+	}
+	if update.UpgradeCleanupDefaultMode != nil {
+		next.UpgradeCleanupDefaultMode = strings.ToLower(strings.TrimSpace(*update.UpgradeCleanupDefaultMode))
 	}
 	// An Emby card without a URL cannot monitor anything, so keep the effective
 	// switch off instead of silently saving a half-configured integration.
@@ -816,6 +848,11 @@ func Validate(settings Settings) error {
 		if len(id) > 256 || strings.ContainsAny(id, "\r\n") {
 			return errors.New("Emby library id is invalid")
 		}
+	}
+	switch strings.ToLower(strings.TrimSpace(settings.UpgradeCleanupDefaultMode)) {
+	case "", "confirm", "auto", "keep":
+	default:
+		return errors.New("upgrade cleanup default mode must be confirm, auto, or keep")
 	}
 	return nil
 }

@@ -544,6 +544,7 @@
           <button class="segment" type="button" data-rule-tab="push">自动推送</button>
           <button class="segment" type="button" data-rule-tab="archive">自动解压</button>
           <button class="segment" type="button" data-rule-tab="health">媒体库健康</button>
+          <button class="segment" type="button" data-rule-tab="upgrades">洗版队列<span id="upgrade-tab-badge" class="count-pill" hidden></span></button>
         </div>
       </div>
 
@@ -590,6 +591,29 @@
         <div id="emby-stats" class="stat-grid loading-block">正在读取…</div>
         <h2 class="section-title">最近媒体库变更</h2>
         <div id="emby-event-list" class="compact-list loading-block">正在读取…</div>
+      </section>
+
+      <section id="rule-panel-upgrades" class="rule-panel" hidden>
+        <div class="panel-toolbar">
+          <span class="fine-print">新版进入 Emby 验收通过后才清理旧版：先删 115 云盘旧版隔离子目录，再删 Emby 旧条目，最后清理旧种子。默认仅清理版本隔离子目录，绝不触碰共享父目录。</span>
+          <div class="heading-actions">
+            <div id="upgrade-default-switch" class="segmented compact" role="group" aria-label="全局删旧策略">
+              <button class="segment" type="button" data-upgrade-default="confirm">确认后删旧</button>
+              <button class="segment" type="button" data-upgrade-default="auto">自动删旧</button>
+            </div>
+          </div>
+        </div>
+        <p id="upgrade-allow-delete-hint" class="fine-print"></p>
+        <div id="upgrade-status-tabs" class="segmented compact" role="group" aria-label="洗版状态筛选">
+          <button class="segment is-active" type="button" data-upgrade-status="">全部</button>
+          <button class="segment" type="button" data-upgrade-status="waiting_emby">等待入 Emby</button>
+          <button class="segment" type="button" data-upgrade-status="pending_confirm">待确认删旧</button>
+          <button class="segment" type="button" data-upgrade-status="cleaning">清理中</button>
+          <button class="segment" type="button" data-upgrade-status="completed">已完成</button>
+          <button class="segment" type="button" data-upgrade-status="partial_failed">部分失败</button>
+          <button class="segment" type="button" data-upgrade-status="dismissed">已保留</button>
+        </div>
+        <div id="upgrade-list" class="card-list loading-block">正在读取洗版队列…</div>
       </section>
     </section>
 
@@ -1365,6 +1389,37 @@
           </select>
         </label>
         <label>自定义保存路径<input id="subscription-save-path" type="text" placeholder="留空使用默认路径"></label>
+        <h3 class="drawer-subtitle">洗版与冷静期</h3>
+        <div class="switch-list">
+          <label class="switch-row">
+            <span class="switch-text"><b>Emby 闭环洗版</b><small>发现更高版本时投递到独立子目录，验收通过后清理旧版</small></span>
+            <input id="subscription-upgrade-enabled" class="switch-input" type="checkbox">
+          </label>
+        </div>
+        <label>洗版封顶版本
+          <select id="subscription-upgrade-cutoff">
+            <option value="1">普通版</option>
+            <option value="2">中文字幕</option>
+            <option value="3">无码破解</option>
+            <option value="4" selected>无码破解+中字（默认，不含 4K）</option>
+          </select>
+        </label>
+        <label>冷静期
+          <select id="subscription-delay-hours">
+            <option value="0">不等待</option>
+            <option value="24">24 小时</option>
+            <option value="48">48 小时</option>
+            <option value="72">72 小时</option>
+          </select>
+        </label>
+        <label>删旧策略
+          <select id="subscription-upgrade-cleanup-mode">
+            <option value="default">跟随全局默认</option>
+            <option value="confirm">确认后删旧</option>
+            <option value="auto">自动删除旧版</option>
+            <option value="keep">保留两版</option>
+          </select>
+        </label>
         <div class="switch-list">
           <label class="switch-row">
             <span class="switch-text"><b>跳过 Emby 已有</b><small>Emby 中已存在的影片不重复下载</small></span>

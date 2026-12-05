@@ -326,9 +326,9 @@ func (s Subscription) Validate() error {
 		return errors.New("subscription upgrade_cutoff_tier must be between 1 and 4")
 	}
 	switch s.UpgradeCleanupMode {
-	case "confirm", "auto", "keep":
+	case "default", "confirm", "auto", "keep":
 	default:
-		return errors.New("subscription upgrade_cleanup_mode must be confirm, auto, or keep")
+		return errors.New("subscription upgrade_cleanup_mode must be default, confirm, auto, or keep")
 	}
 	if s.DelayHours < 0 || s.DelayHours > 168 {
 		return errors.New("subscription delay_hours must be between 0 and 168")

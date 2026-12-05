@@ -91,6 +91,12 @@ var (
 	uncensoredSuffixUC = regexp.MustCompile(`(?i)[-_]uc([^a-z0-9]|$)`)
 	uncensoredSuffixU  = regexp.MustCompile(`(?i)[-_]u([^a-z0-9]|$)`)
 
+	// versionedTierZhSub recognises the isolated upgrade folders written by
+	// VersionedCD2Path. Without this signal an Emby item living at
+	// .../v2_zh_sub/ would be classified as the base tier during a library
+	// sync, and the upgrade verification could never confirm the new version.
+	versionedTierZhSub = regexp.MustCompile(`(?i)(^|[/\\])v[24]_(uncensored_)?zh_sub([/\\]|$)`)
+
 	resolution4K   = regexp.MustCompile(`(?i)(^|[^0-9a-z])(4k|2160p|uhd)([^0-9a-z]|$)`)
 	resolution1080 = regexp.MustCompile(`(?i)(^|[^0-9a-z])(1080p|fhd)([^0-9a-z]|$)`)
 	resolution720  = regexp.MustCompile(`(?i)(^|[^0-9a-z])(720p|hd)([^0-9a-z]|$)`)
@@ -206,6 +212,10 @@ func ClassifyEmbyItem(item domain.EmbyItem) Profile {
 	if zhSubSuffix.MatchString(text) || zhSubExplicit.MatchString(text) {
 		profile.HasZhSub = true
 		profile.Signals = appendSignal(profile.Signals, "文件名或标签含中字")
+	}
+	if versionedTierZhSub.MatchString(text) {
+		profile.HasZhSub = true
+		profile.Signals = appendSignal(profile.Signals, "版本隔离目录：中字")
 	}
 	if uncensoredSuffixUC.MatchString(text) {
 		profile.IsUncensored = true

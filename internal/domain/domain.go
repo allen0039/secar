@@ -285,6 +285,68 @@ type EmbyStats struct {
 	LastSyncAt           *time.Time `json:"last_sync_at,omitempty"`
 }
 
+// Upgrade cleanup lifecycle states.
+const (
+	UpgradeWaitingEmby    = "waiting_emby"
+	UpgradePendingConfirm = "pending_confirm"
+	UpgradeCleaning       = "cleaning"
+	UpgradeCompleted      = "completed"
+	UpgradePartialFailed  = "partial_failed"
+	UpgradeDismissed      = "dismissed"
+	UpgradeFailed         = "failed"
+)
+
+// UpgradeCleanup is one Emby closed-loop upgrade job. It records the old and
+// new versions of a movie, waits for the new version to be verified inside
+// Emby, then drives the three-layer cleanup: CloudDrive2 folder, Emby item and
+// the original qBittorrent torrent.
+type UpgradeCleanup struct {
+	ID                  string         `json:"id"`
+	SubscriptionID      string         `json:"subscription_id"`
+	SubscriptionItemKey string         `json:"subscription_item_key"`
+	MovieID             string         `json:"movie_id"`
+	Code                string         `json:"code,omitempty"`
+	OldTier             int            `json:"old_tier"`
+	NewTier             int            `json:"new_tier"`
+	OldResourceID       string         `json:"old_resource_id,omitempty"`
+	NewResourceID       string         `json:"new_resource_id,omitempty"`
+	OldDeliveryJobID    string         `json:"old_delivery_job_id,omitempty"`
+	NewDeliveryJobID    string         `json:"new_delivery_job_id,omitempty"`
+	OldEmbyIDs          []string       `json:"old_emby_ids,omitempty"`
+	NewEmbyIDs          []string       `json:"new_emby_ids,omitempty"`
+	OldEmbyPaths        []string       `json:"old_emby_paths,omitempty"`
+	NewEmbyPaths        []string       `json:"new_emby_paths,omitempty"`
+	OldCD2Path          string         `json:"old_cd2_path,omitempty"`
+	NewCD2Path          string         `json:"new_cd2_path,omitempty"`
+	OldQBHash           string         `json:"old_qb_hash,omitempty"`
+	Mode                string         `json:"mode"`
+	Status              string         `json:"status"`
+	CleanupReport       map[string]any `json:"cleanup_report,omitempty"`
+	Error               string         `json:"error,omitempty"`
+	CreatedAt           time.Time      `json:"created_at,omitempty"`
+	VerifiedAt          *time.Time     `json:"verified_at,omitempty"`
+	ExecutedAt          *time.Time     `json:"executed_at,omitempty"`
+	UpdatedAt           time.Time      `json:"updated_at,omitempty"`
+
+	// Read-only display enrichment filled by the store.
+	MovieTitle       string `json:"movie_title,omitempty"`
+	SubscriptionName string `json:"subscription_name,omitempty"`
+	OldTierLabel     string `json:"old_tier_label,omitempty"`
+	NewTierLabel     string `json:"new_tier_label,omitempty"`
+}
+
+// UpgradeCleanupCounts is the per-status badge snapshot for the console queue.
+type UpgradeCleanupCounts struct {
+	Total          int `json:"total"`
+	WaitingEmby    int `json:"waiting_emby"`
+	PendingConfirm int `json:"pending_confirm"`
+	Cleaning       int `json:"cleaning"`
+	Completed      int `json:"completed"`
+	PartialFailed  int `json:"partial_failed"`
+	Dismissed      int `json:"dismissed"`
+	Failed         int `json:"failed"`
+}
+
 type WatchEvent struct {
 	ID        string         `json:"id"`
 	MovieID   string         `json:"movie_id"`

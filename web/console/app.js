@@ -62,6 +62,9 @@ const state = {
   editingSubscription: null,
   subscriptionItemsId: "",
   subscriptionItemsState: "",
+  upgradeStatus: "",
+  upgradeDefaults: { mode: "confirm", allowDelete: false },
+  upgradeCounts: {},
 };
 
 let collectionSearchTimer = 0;
@@ -117,6 +120,36 @@ const subscriptionCountFields = [
   ["skipped_emby", "已跳过"],
   ["user_deleted", "用户已删"],
 ];
+
+const upgradeStatusLabels = {
+  waiting_emby: "等待入 Emby",
+  pending_confirm: "待确认删旧",
+  cleaning: "清理中",
+  completed: "已完成",
+  partial_failed: "部分失败",
+  failed: "失败",
+  dismissed: "已保留",
+};
+
+const upgradeCleanupModeLabels = {
+  default: "跟随全局默认",
+  confirm: "确认后删旧",
+  auto: "自动删除旧版",
+  keep: "保留两版",
+};
+
+const upgradeLayerLabels = {
+  deleted: "已删除",
+  failed: "失败",
+  skipped_no_path: "无旧路径",
+  skipped_same_path: "新旧同路径",
+  skipped_unsafe_path: "非隔离子目录，已拒绝",
+  skipped_merged_version: "Emby 已合并多版本，跳过",
+  skipped_no_ids: "无旧条目",
+  skipped_delete_disabled: "Emby 删除未开启",
+  skipped_no_hash: "无旧种子",
+  skipped_keep_mode: "保留两版",
+};
 
 const viewTitles = {
   home: "工作台",
@@ -2554,6 +2587,7 @@ async function loadRules() {
   if (state.ruleTab === "subscription") return loadSubscriptions();
   if (state.ruleTab === "push") return loadPushRules();
   if (state.ruleTab === "archive") return loadArchiveRules();
+  if (state.ruleTab === "upgrades") return loadUpgrades();
   return loadHealth();
 }
 
@@ -2639,6 +2673,150 @@ function renderSubscriptions(items) {
       el("div", { className: "rule-card-actions" }, details, edit, run, toggle, remove),
     ));
   }
+}
+
+async function loadUpgrades() {
+  const container = q("#upgrade-list");
+  showLoading(container, "正在读取洗版队列…");
+  try {
+    const params = new URLSearchParams({ limit: "100" });
+    if (state.upgradeStatus) params.set("status", state.upgradeStatus);
+    const data = await api(`/api/upgrades?${params.toString()}`);
+    state.upgradeDefaults = {
+      mode: data.default_cleanup_mode || "confirm",
+      allowDelete: Boolean(data.emby_allow_delete),
+    };
+    syncUpgradeChrome(data.counts || {});
+    renderUpgrades(data.upgrades || []);
+  } catch (error) {
+    clear(container);
+    container.className = "card-list";
+    container.append(emptyState(error.message));
+  }
+}
+
+function syncUpgradeChrome(counts) {
+  if (counts) state.upgradeCounts = counts;
+  const badge = q("#upgrade-tab-badge");
+  const pending = Number((state.upgradeCounts || {}).pending_confirm || 0);
+  if (badge) {
+    badge.hidden = pending <= 0;
+    badge.textContent = pending > 0 ? String(pending) : "";
+  }
+  const defaults = state.upgradeDefaults || { mode: "confirm", allowDelete: false };
+  for (const button of qAll("#upgrade-default-switch [data-upgrade-default]")) {
+    button.classList.toggle("is-active", button.dataset.upgradeDefault === defaults.mode);
+  }
+  const hint = q("#upgrade-allow-delete-hint");
+  if (hint) {
+    hint.textContent = defaults.allowDelete
+      ? "Emby 删除已允许：确认删旧后会调用 Emby DELETE /Items/{旧条目}。"
+      : "Emby 删除未允许：仅清理 115 云盘旧版目录；如需同时删除 Emby 旧条目，请在「设置 → 媒体库」开启允许删除。";
+  }
+  for (const button of qAll("#upgrade-status-tabs [data-upgrade-status]")) {
+    button.classList.toggle("is-active", (button.dataset.upgradeStatus || "") === state.upgradeStatus);
+  }
+}
+
+function upgradeTierLine(item) {
+  const oldLabel = item.old_tier_label || "未识别";
+  const newLabel = item.new_tier_label || "未识别";
+  return `${oldLabel} → ${newLabel}`;
+}
+
+function upgradeReportLine(item) {
+  const report = item.cleanup_report || {};
+  const parts = [];
+  for (const [key, label] of [["cd2", "云盘"], ["emby", "Emby"], ["qb", "种子"]]) {
+    if (!report[key]) continue;
+    parts.push(`${label}：${upgradeLayerLabels[report[key]] || report[key]}`);
+  }
+  if (report.verify_signal) parts.push(`验收：${report.verify_signal}`);
+  return parts.join(" · ");
+}
+
+function renderUpgrades(items) {
+  const container = q("#upgrade-list");
+  clear(container);
+  container.className = "card-list";
+  if (!items.length) {
+    container.append(emptyState("洗版队列为空。订阅开启「Emby 闭环洗版」后，发现更高版本会自动进入这里。"));
+    return;
+  }
+  for (const item of items) {
+    const buttons = el("div", { className: "rule-card-actions" });
+    if (item.status === "pending_confirm") {
+      const confirm = el("button", { className: "button primary small-button", type: "button", text: "确认删除旧版" });
+      confirm.addEventListener("click", () => upgradeAction(item, "confirm-cleanup", confirm).catch(reportError));
+      const dismiss = el("button", { className: "button subtle small-button", type: "button", text: "保留两版" });
+      dismiss.addEventListener("click", () => upgradeAction(item, "dismiss", dismiss).catch(reportError));
+      buttons.append(confirm, dismiss);
+    }
+    if (item.status === "partial_failed" || item.status === "failed") {
+      const retry = el("button", { className: "button subtle small-button", type: "button", text: "重试清理" });
+      retry.addEventListener("click", () => upgradeAction(item, "retry-cleanup", retry).catch(reportError));
+      buttons.append(retry);
+    }
+    const paths = [];
+    if (item.old_cd2_path) paths.push(`旧 ${item.old_cd2_path}`);
+    if (item.new_cd2_path) paths.push(`新 ${item.new_cd2_path}`);
+    const reportLine = upgradeReportLine(item);
+    container.append(el(
+      "article",
+      { className: "rule-card upgrade-card" },
+      el("div", { className: "rule-card-head" },
+        el("span", { className: `status-badge ${upgradeStatusTone(item.status)}`, text: upgradeStatusLabels[item.status] || item.status }),
+        el("span", { className: "status-badge", text: upgradeTierLine(item) }),
+        el("h3", { text: `${item.code || item.movie_id || "未知番号"} · ${item.movie_title || "未命名影片"}` })),
+      el("div", { className: "meta-grid compact" },
+        el("div", { className: "meta-item" }, el("span", { text: "订阅" }), el("b", { text: item.subscription_name || "—" })),
+        el("div", { className: "meta-item" }, el("span", { text: "删旧策略" }), el("b", { text: upgradeCleanupModeLabels[item.mode] || item.mode || "跟随全局" })),
+        el("div", { className: "meta-item" }, el("span", { text: "创建时间" }), el("b", { text: formatTime(item.created_at) })),
+        el("div", { className: "meta-item" }, el("span", { text: "更新时间" }), el("b", { text: formatTime(item.updated_at) })),
+      ),
+      el("p", { className: "fine-print upgrade-paths", text: paths.join(" · ") || "暂无版本隔离路径记录" }),
+      reportLine ? el("p", { className: "fine-print upgrade-report", text: reportLine }) : null,
+      buttons,
+    ));
+  }
+}
+
+function upgradeStatusTone(status) {
+  switch (status) {
+    case "completed":
+      return "succeeded";
+    case "partial_failed":
+    case "failed":
+      return "failed";
+    case "pending_confirm":
+      return "review";
+    default:
+      return "running";
+  }
+}
+
+async function upgradeAction(item, action, button) {
+  const labels = { "confirm-cleanup": "已提交清理", dismiss: "已保留两版", "retry-cleanup": "已重试清理" };
+  await withBusy(button, async () => {
+    await api(`/api/upgrades/${encodeURIComponent(item.id)}/${action}`, { method: "POST", body: {} });
+    toast(labels[action] || "操作完成");
+    await loadUpgrades();
+  });
+}
+
+async function setUpgradeDefault(mode, button) {
+  await withBusy(button, async () => {
+    const result = await api("/api/settings/upgrade-defaults", {
+      method: "PUT",
+      body: { upgrade_cleanup_default_mode: mode },
+    });
+    state.upgradeDefaults = {
+      mode: result.default_cleanup_mode || mode,
+      allowDelete: Boolean(result.emby_allow_delete),
+    };
+    toast(`全局删旧策略：${upgradeCleanupModeLabels[state.upgradeDefaults.mode] || state.upgradeDefaults.mode}`);
+    await loadUpgrades();
+  });
 }
 
 async function loadPushRules() {
@@ -3182,6 +3360,10 @@ function subscriptionFormPayload() {
     min_size_bytes: subscriptionGBToBytes(q("#subscription-min-size").value),
     max_size_bytes: subscriptionGBToBytes(q("#subscription-max-size").value),
     required_tier: Number(q("#subscription-required-tier").value) || 0,
+    upgrade_enabled: q("#subscription-upgrade-enabled").checked,
+    upgrade_cutoff_tier: Number(q("#subscription-upgrade-cutoff").value) || 4,
+    delay_hours: Number(q("#subscription-delay-hours").value) || 0,
+    upgrade_cleanup_mode: q("#subscription-upgrade-cleanup-mode").value || "default",
     interval_minutes: Number(q("#subscription-interval").value) || 60,
     initial_mode: "watch",
     max_pages: state.editingSubscription?.max_pages || 1,
@@ -3209,6 +3391,10 @@ function fillSubscriptionForm(item) {
   q("#subscription-exclude-keywords").value = (item?.exclude_keywords || []).join(",");
   q("#subscription-title-regex").value = item?.conditions?.title_regex || "";
   q("#subscription-required-tier").value = String(item?.required_tier || 0);
+  q("#subscription-upgrade-enabled").checked = Boolean(item?.upgrade_enabled);
+  q("#subscription-upgrade-cutoff").value = String(item?.upgrade_cutoff_tier || 4);
+  q("#subscription-delay-hours").value = String(item?.delay_hours || 0);
+  q("#subscription-upgrade-cleanup-mode").value = item?.upgrade_cleanup_mode || "default";
   q("#subscription-min-size").value = item?.min_size_bytes ? String(Math.round((item.min_size_bytes / (1024 * 1024 * 1024)) * 10) / 10) : "0";
   q("#subscription-max-size").value = item?.max_size_bytes ? String(Math.round((item.max_size_bytes / (1024 * 1024 * 1024)) * 10) / 10) : "0";
   q("#subscription-interval").value = String(item?.interval_minutes || 60);
@@ -3236,6 +3422,10 @@ function resetSubscriptionForm() {
   q("#subscription-exclude-keywords").value = "";
   q("#subscription-title-regex").value = "";
   q("#subscription-required-tier").value = "0";
+  q("#subscription-upgrade-enabled").checked = false;
+  q("#subscription-upgrade-cutoff").value = "4";
+  q("#subscription-delay-hours").value = "0";
+  q("#subscription-upgrade-cleanup-mode").value = "default";
   q("#subscription-min-size").value = "0";
   q("#subscription-max-size").value = "0";
   q("#subscription-interval").value = "60";
@@ -4048,6 +4238,11 @@ function fillSettings(settings) {
   syncCD2AuthFields();
   q("#flaresolverr-endpoint").value = settings.flaresolverr_endpoint || "";
   fillEmbySettings(settings);
+  state.upgradeDefaults = {
+    mode: settings.upgrade_cleanup_default_mode || "confirm",
+    allowDelete: Boolean(settings.emby_allow_delete),
+  };
+  syncUpgradeChrome();
   setCardStatus(
     q("#avfan-status"),
     settings.avfan_cookie_present ? "已登录" : "未配置登录态",
@@ -5805,6 +6000,16 @@ function bindEvents() {
     button.addEventListener("click", async () => {
       state.ruleTab = button.dataset.ruleTab;
       await loadRules();
+    });
+  }
+  for (const button of qAll("#upgrade-default-switch [data-upgrade-default]")) {
+    button.addEventListener("click", () => setUpgradeDefault(button.dataset.upgradeDefault, button).catch(reportError));
+  }
+  for (const button of qAll("#upgrade-status-tabs [data-upgrade-status]")) {
+    button.addEventListener("click", () => {
+      state.upgradeStatus = button.dataset.upgradeStatus || "";
+      syncUpgradeChrome();
+      loadUpgrades().catch(reportError);
     });
   }
   q("#new-subscription").addEventListener("click", () => {

@@ -181,6 +181,7 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 		}
 		if linked.Item != nil && (linked.Event == "added" || linked.Event == "updated") {
 			a.handleEmbyArrivalForSubscriptions(ctx, linked.Item)
+			a.VerifyPendingUpgradesOnEmbyArrival(ctx, linked.Item)
 		}
 		if run.Scanned%10 == 0 || run.Scanned == len(items) {
 			tasks.Report(ctx, 40+run.Scanned*50/max(1, len(items)), fmt.Sprintf("已同步 %d/%d 项，匹配 %d 项",
@@ -333,6 +334,7 @@ func (a *App) handleEmbyItemArrived(ctx context.Context, event *emby.WebhookEven
 	}
 	if linked.Item != nil {
 		a.handleEmbyArrivalForSubscriptions(ctx, linked.Item)
+		a.VerifyPendingUpgradesOnEmbyArrival(ctx, linked.Item)
 	}
 	if linked.Linked {
 		a.autoPushEmbyMovie(ctx, linked.MovieID)

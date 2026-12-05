@@ -566,6 +566,94 @@ func (s *Store) SubscriptionItemsByMovieOrCode(ctx context.Context, movieID, cod
 	return s.hydrateSubscriptionItems(ctx, out), nil
 }
 
+// UpgradeableSubscriptionItemsForMovies returns items already settled in Emby
+// for subscriptions that still want higher versions. They are evaluated when a
+// new resource enters the pool, exactly like waiting items.
+func (s *Store) UpgradeableSubscriptionItemsForMovies(ctx context.Context, movieIDs []string, codes []string) ([]subscription.Item, error) {
+	movieIDs = uniqueNonEmpty(movieIDs)
+	codes = uniqueNonEmpty(codes)
+	if len(movieIDs) == 0 && len(codes) == 0 {
+		return nil, nil
+	}
+	if len(movieIDs) > 500 {
+		movieIDs = movieIDs[:500]
+	}
+	if len(codes) > 500 {
+		codes = codes[:500]
+	}
+	var clauses []string
+	var args []any
+	if len(movieIDs) > 0 {
+		clauses = append(clauses, fmt.Sprintf(`si.movie_id IN (%s)`, inPlaceholders(len(args)+1, len(movieIDs))))
+		for _, id := range movieIDs {
+			args = append(args, id)
+		}
+	}
+	if len(codes) > 0 {
+		placeholders := inPlaceholders(len(args)+1, len(codes))
+		clauses = append(clauses, fmt.Sprintf(`upper(btrim(si.code)) IN (%s)`, placeholders))
+		for _, code := range codes {
+			args = append(args, strings.ToUpper(strings.TrimSpace(code)))
+		}
+	}
+	query := `SELECT ` + qualifiedSubscriptionItemColumns("si") + `
+		FROM subscription_items si
+		JOIN subscriptions s ON s.id = si.subscription_id
+		WHERE si.state IN ('completed','pushed','skipped_emby')
+			AND s.enabled = TRUE AND s.state <> 'paused' AND s.upgrade_enabled = TRUE
+			AND (` + strings.Join(clauses, " OR ") + `)
+		ORDER BY si.last_seen_at DESC LIMIT 500`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []subscription.Item{}
+	for rows.Next() {
+		item, err := scanSubscriptionItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
+}
+
+// DueDelayedSubscriptionItems lists items whose cooling period has elapsed.
+func (s *Store) DueDelayedSubscriptionItems(ctx context.Context, at time.Time, limit int) ([]subscription.Item, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+subscriptionItemColumns+`
+		FROM subscription_items
+		WHERE state = 'waiting_delay' AND eligible_at IS NOT NULL AND eligible_at <= $1
+		ORDER BY eligible_at, item_key LIMIT $2`, at.UTC(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []subscription.Item{}
+	for rows.Next() {
+		item, err := scanSubscriptionItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
+}
+
+// qualifiedSubscriptionItemColumns is the alias-prefixed select list used when
+// subscription_items is joined with subscriptions (both tables hold `state`).
+func qualifiedSubscriptionItemColumns(alias string) string {
+	return alias + `.subscription_id, ` + alias + `.item_key,
+		coalesce(` + alias + `.movie_id,''), coalesce(` + alias + `.resource_id,''),
+		` + alias + `.state, coalesce(` + alias + `.code,''), coalesce(` + alias + `.delivery_job_id,''),
+		` + alias + `.current_tier, ` + alias + `.desired_tier, ` + alias + `.eligible_at,
+		` + alias + `.emby_item_ids_json::text, ` + alias + `.first_seen_at,
+		` + alias + `.last_seen_at, ` + alias + `.updated_at, ` + alias + `.metadata_json::text`
+}
+
 // MovieHasActiveDelivery reports whether a non-failed delivery job already
 // exists for the movie. It prevents a new subscription from downloading the
 // same title twice.

@@ -16,18 +16,6 @@ import (
 	"mgb-light/internal/subscription"
 )
 
-// subscriptionTerminalStates are the item states that Phase 2 must never
-// re-evaluate. Phase 3 will add the upgrade transitions on top of them.
-var subscriptionTerminalStates = map[string]bool{
-	subscription.ItemUserDeleted:    true,
-	subscription.ItemIgnored:        true,
-	subscription.ItemPushed:         true,
-	subscription.ItemUpgrading:      true,
-	subscription.ItemPendingCleanup: true,
-	subscription.ItemCompleted:      true,
-	subscription.ItemBaseline:       true,
-}
-
 type subscriptionEvaluation struct {
 	Matched       bool
 	NewItem       bool
@@ -39,8 +27,14 @@ type subscriptionEvaluation struct {
 
 // DeliverForSubscription submits one resource for a subscription. It is the
 // single delivery entry point shared by the scheduler, the ingestion hook and
-// the per-item action API.
+// the per-item action API. When the subscription has upgrading enabled and no
+// hard override path is supplied, the target path gains an isolated tier folder
+// so an upgrade can later clean the old version without touching the new one.
 func (a *App) DeliverForSubscription(ctx context.Context, sub subscription.Subscription, movie domain.Movie, resource domain.Resource, overrideSavePath string) (string, string, error) {
+	return a.deliverForSubscription(ctx, sub, movie, resource, overrideSavePath, "")
+}
+
+func (a *App) deliverForSubscription(ctx context.Context, sub subscription.Subscription, movie domain.Movie, resource domain.Resource, overrideSavePath, uniqueSuffix string) (string, string, error) {
 	if sub.DeliveryTarget == subscription.DeliveryPushRules {
 		plan, err := a.ApplyAutoPush(ctx, movie.ID)
 		if err != nil {
@@ -75,6 +69,8 @@ func (a *App) DeliverForSubscription(ctx context.Context, sub subscription.Subsc
 	if !capability.Supported {
 		return "", target, fmt.Errorf("投递目标 %s 不支持 %s：%s", target, resource.AssetType, capability.Reason)
 	}
+	versioned := sub.UpgradeEnabled && strings.TrimSpace(overrideSavePath) == ""
+	tier := int(quality.ClassifyResource(movie, resource).Tier)
 	savePath := strings.TrimSpace(overrideSavePath)
 	if savePath == "" {
 		savePath = strings.TrimSpace(sub.SavePath)
@@ -95,6 +91,13 @@ func (a *App) DeliverForSubscription(ctx context.Context, sub subscription.Subsc
 				savePath = root
 			}
 		}
+		if versioned && savePath != "" {
+			isolated, isolateErr := delivery.VersionedCD2Path(savePath, tier, uniqueSuffix)
+			if isolateErr != nil {
+				return "", target, isolateErr
+			}
+			savePath = isolated
+		}
 		result, err := service.Apply(ctx, movie, resource, savePath)
 		if err != nil {
 			return "", target, err
@@ -111,6 +114,9 @@ func (a *App) DeliverForSubscription(ctx context.Context, sub subscription.Subsc
 		if savePath == "" {
 			savePath = delivery.SavePathForResource(resource.SourceID, movie.ReleaseDate,
 				movie.NormalizedCode, settings.QBittorrentSaveDir)
+		}
+		if versioned {
+			savePath = delivery.VersionedQBPath(savePath, tier)
 		}
 		result, err := service.ApplyTo(ctx, movie, resource, savePath)
 		if err != nil {
@@ -267,6 +273,29 @@ func (a *App) OnResourcesIngested(ctx context.Context, movieIDs []string, resour
 		}
 	}
 
+	// A title already delivered and settled in Emby can still be upgraded when
+	// a higher-tier resource enters the pool. Evaluate those items too so the
+	// upgrade ladder is driven by ingestion, not only by the scheduler.
+	upgradeable, upgradeErr := a.Store.UpgradeableSubscriptionItemsForMovies(ctx, movieIDs, codes)
+	if upgradeErr != nil {
+		a.Logger.Warn("subscription ingest could not list upgradeable items", "error", proxy.RedactText(upgradeErr.Error()))
+	} else {
+		for _, item := range upgradeable {
+			sub := loadSubscription(item.SubscriptionID)
+			if sub == nil {
+				continue
+			}
+			movie := movieByID[item.MovieID]
+			if movie == nil {
+				movie = movieByCode[strings.ToUpper(strings.TrimSpace(item.Code))]
+			}
+			if movie == nil {
+				continue
+			}
+			evaluate(sub, *movie)
+		}
+	}
+
 	active, err := a.Store.ActiveEventDrivenSubscriptions(ctx)
 	if err != nil {
 		a.Logger.Warn("subscription ingest could not list active subscriptions", "error", proxy.RedactText(err.Error()))
@@ -298,13 +327,21 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 	previousState := ""
 	if existing != nil {
 		previousState = existing.State
-		if subscriptionTerminalStates[existing.State] {
+		switch existing.State {
+		case subscription.ItemUserDeleted, subscription.ItemIgnored, subscription.ItemUpgrading,
+			subscription.ItemPendingCleanup, subscription.ItemBaseline:
 			evaluation.State = existing.State
 			evaluation.ResourceID = existing.ResourceID
 			evaluation.DeliveryJobID = existing.DeliveryJobID
 			return evaluation, nil
 		}
 	}
+	settledStates := map[string]bool{
+		subscription.ItemCompleted:   true,
+		subscription.ItemPushed:      true,
+		subscription.ItemSkippedEmby: true,
+	}
+	settled := existing != nil && settledStates[existing.State]
 	evaluation.NewItem = existing == nil
 
 	item := &subscription.Item{
@@ -322,6 +359,11 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 	if existing != nil {
 		item.FirstSeenAt = existing.FirstSeenAt
 		item.CurrentTier = existing.CurrentTier
+		item.DesiredTier = existing.DesiredTier
+		item.EligibleAt = existing.EligibleAt
+		item.ResourceID = existing.ResourceID
+		item.DeliveryJobID = existing.DeliveryJobID
+		item.EmbyItemIDs = append([]string{}, existing.EmbyItemIDs...)
 	}
 	if len(matchReasons) > 0 {
 		item.Metadata["match_reasons"] = matchReasons
@@ -345,7 +387,14 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 		return evaluation, save(subscription.ItemBaseline)
 	}
 
-	if sub.SkipEmbyExisting && len(activeEmby) > 0 {
+	currentTier := maxEmbyTier(activeEmby)
+	if existing != nil && existing.CurrentTier > currentTier {
+		currentTier = existing.CurrentTier
+	}
+
+	// Legacy Emby de-duplication: a non-upgrading subscription simply skips a
+	// movie the library already holds.
+	if sub.SkipEmbyExisting && len(activeEmby) > 0 && !sub.UpgradeEnabled {
 		item.CurrentTier = maxEmbyTier(activeEmby)
 		item.EmbyItemIDs = embyItemIDs(activeEmby)
 		item.Metadata["emby_count"] = len(activeEmby)
@@ -354,12 +403,118 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 
 	best, profile, reasons := subscription.PickBestResource(sub, movie, resources)
 	if best == nil {
+		if settled {
+			return evaluation, nil
+		}
 		item.Metadata["waiting_reason"] = "no_matching_resource"
 		return evaluation, save(subscription.ItemWaitingResource)
 	}
+	desiredTier := int(profile.Tier)
+
+	if !sub.UpgradeEnabled {
+		// The settled item is left untouched: an already completed version is
+		// not re-downloaded unless upgrading is explicitly enabled.
+		if settled {
+			return evaluation, nil
+		}
+		item.ResourceID = best.ID
+		item.DesiredTier = desiredTier
+		item.CurrentTier = desiredTier
+		item.Metadata["resource_name"] = best.Name
+		item.Metadata["tier"] = quality.TierLabel(profile.Tier)
+		if len(reasons) > 0 {
+			item.Metadata["reasons"] = reasons
+		}
+		hasDelivery, deliveryErr := a.Store.MovieHasActiveDelivery(ctx, movie.ID)
+		if deliveryErr == nil && hasDelivery {
+			item.Metadata["delivery_state"] = "existing_delivery"
+			return evaluation, save(subscription.ItemPushed)
+		}
+		if !sub.AutoPush {
+			return evaluation, save(subscription.ItemPendingReview)
+		}
+		jobID, target, deliverErr := a.DeliverForSubscription(ctx, sub, movie, *best, "")
+		if deliverErr != nil {
+			item.Metadata["push_error"] = proxy.RedactText(deliverErr.Error())
+			item.Metadata["delivery_target"] = target
+			item.DeliveryJobID = ""
+			return evaluation, save(subscription.ItemPendingReview)
+		}
+		item.DeliveryJobID = jobID
+		item.Metadata["delivery_target"] = target
+		item.Metadata["delivery_job_id"] = jobID
+		evaluation.Pushed = true
+		return evaluation, save(subscription.ItemPushed)
+	}
+
+	// Upgrading enabled: an item already in Emby still gets an anchor row so the
+	// upgrade ladder knows what version is owned.
+	if existing == nil && len(activeEmby) > 0 {
+		item.CurrentTier = maxEmbyTier(activeEmby)
+		item.EmbyItemIDs = embyItemIDs(activeEmby)
+		item.Metadata["emby_count"] = len(activeEmby)
+		if err := save(subscription.ItemSkippedEmby); err != nil {
+			return evaluation, err
+		}
+		existing = item
+		settled = true
+		currentTier = item.CurrentTier
+	}
+
+	if settled {
+		if currentTier >= sub.UpgradeCutoffTier {
+			return evaluation, nil
+		}
+		if desiredTier <= currentTier {
+			return evaluation, nil
+		}
+		if active, activeErr := a.Store.HasActiveUpgradeForMovie(ctx, movie.ID); activeErr == nil && active {
+			return evaluation, nil
+		}
+		item.Metadata["resource_name"] = best.Name
+		item.Metadata["tier"] = quality.TierLabel(profile.Tier)
+		item.Metadata["upgrade_old_tier"] = currentTier
+		item.Metadata["upgrade_new_tier"] = desiredTier
+		if len(reasons) > 0 {
+			item.Metadata["reasons"] = reasons
+		}
+		if !sub.AutoPush {
+			item.State = subscription.ItemPendingReview
+			item.DesiredTier = desiredTier
+			item.ResourceID = best.ID
+			item.Metadata["upgrade_pending"] = true
+			return evaluation, save(subscription.ItemPendingReview)
+		}
+		cleanup, upgradeErr := a.startMovieUpgrade(ctx, sub, existing, movie, *best, profile, activeEmby)
+		if upgradeErr != nil {
+			a.Logger.Warn("subscription upgrade delivery failed", "subscription_id", sub.ID,
+				"movie_id", movie.ID, "error", proxy.RedactText(upgradeErr.Error()))
+			return evaluation, nil
+		}
+		evaluation.State = subscription.ItemUpgrading
+		evaluation.ResourceID = best.ID
+		evaluation.DeliveryJobID = cleanup.NewDeliveryJobID
+		return evaluation, nil
+	}
+
+	// First delivery. A cooling period holds the version below the cutoff for a
+	// short window so a better release can still win without downloading twice.
+	if sub.DelayHours > 0 && desiredTier < sub.UpgradeCutoffTier && shouldDelayFirstDelivery(existing) {
+		eligibleAt := time.Now().UTC().Add(time.Duration(sub.DelayHours) * time.Hour)
+		if existing != nil && existing.EligibleAt != nil {
+			eligibleAt = *existing.EligibleAt
+		}
+		item.EligibleAt = &eligibleAt
+		item.ResourceID = best.ID
+		item.DesiredTier = desiredTier
+		item.Metadata["delay_hours"] = sub.DelayHours
+		item.Metadata["tier"] = quality.TierLabel(profile.Tier)
+		return evaluation, save(subscription.ItemWaitingDelay)
+	}
+	item.EligibleAt = nil
 	item.ResourceID = best.ID
-	item.DesiredTier = int(profile.Tier)
-	item.CurrentTier = int(profile.Tier)
+	item.DesiredTier = desiredTier
+	item.CurrentTier = desiredTier
 	item.Metadata["resource_name"] = best.Name
 	item.Metadata["tier"] = quality.TierLabel(profile.Tier)
 	if len(reasons) > 0 {
@@ -367,15 +522,13 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 	}
 
 	hasDelivery, deliveryErr := a.Store.MovieHasActiveDelivery(ctx, movie.ID)
-	if deliveryErr == nil && hasDelivery && !sub.UpgradeEnabled {
+	if deliveryErr == nil && hasDelivery {
 		item.Metadata["delivery_state"] = "existing_delivery"
 		return evaluation, save(subscription.ItemPushed)
 	}
-
 	if !sub.AutoPush {
 		return evaluation, save(subscription.ItemPendingReview)
 	}
-
 	jobID, target, deliverErr := a.DeliverForSubscription(ctx, sub, movie, *best, "")
 	if deliverErr != nil {
 		item.Metadata["push_error"] = proxy.RedactText(deliverErr.Error())
@@ -388,6 +541,61 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 	item.Metadata["delivery_job_id"] = jobID
 	evaluation.Pushed = true
 	return evaluation, save(subscription.ItemPushed)
+}
+
+// shouldDelayFirstDelivery reports whether a cooling period still applies. Once
+// eligible_at has elapsed the item must be delivered so the scheduler cannot
+// stall forever.
+func shouldDelayFirstDelivery(existing *subscription.Item) bool {
+	if existing == nil {
+		return true
+	}
+	switch existing.State {
+	case subscription.ItemWaitingResource, subscription.ItemWaitingDelay:
+	default:
+		return false
+	}
+	if existing.EligibleAt == nil {
+		return true
+	}
+	return time.Now().UTC().Before(*existing.EligibleAt)
+}
+
+// ProcessDueDelayedSubscriptionItems releases cooling-period items whose window
+// elapsed and delivers the best resource available at that moment.
+func (a *App) ProcessDueDelayedSubscriptionItems(ctx context.Context) error {
+	items, err := a.Store.DueDelayedSubscriptionItems(ctx, time.Now().UTC(), 100)
+	if err != nil {
+		return err
+	}
+	for index := range items {
+		subItem := items[index]
+		sub, subErr := a.Store.SubscriptionByID(ctx, subItem.SubscriptionID)
+		if subErr != nil {
+			if !errors.Is(subErr, store.ErrNotFound) {
+				a.Logger.Warn("due delayed item could not read subscription",
+					"subscription_id", subItem.SubscriptionID, "error", proxy.RedactText(subErr.Error()))
+			}
+			continue
+		}
+		if !sub.Enabled || sub.State == subscription.StatePaused {
+			continue
+		}
+		movie, movieErr := a.movieForItem(ctx, &subItem)
+		if movieErr != nil {
+			continue
+		}
+		resources, resourceErr := a.Store.ResourcesForMovie(ctx, movie.ID)
+		if resourceErr != nil {
+			continue
+		}
+		activeEmby, _ := a.Store.EmbyItemsForMovie(ctx, movie.ID)
+		if _, evalErr := a.evaluateSubscriptionMovie(ctx, *sub, *movie, resources, activeEmby, false, sub.Notify); evalErr != nil {
+			a.Logger.Warn("due delayed item evaluation failed", "subscription_id", sub.ID,
+				"movie_id", movie.ID, "error", proxy.RedactText(evalErr.Error()))
+		}
+	}
+	return nil
 }
 
 // handleEmbyArrivalForSubscriptions converges waiting and pushed items once the
@@ -420,9 +628,11 @@ func (a *App) handleEmbyArrivalForSubscriptions(ctx context.Context, item *domai
 		if item.VersionTier > tier {
 			tier = item.VersionTier
 		}
-		if sub.UpgradeEnabled && tier < sub.UpgradeCutoffTier {
-			continue
-		}
+		// Converge both non-upgrading and upgrading subscriptions to completed.
+		// A V1 below the cutoff still owns the title; the upgrade ladder uses
+		// current_tier to decide when a future higher-tier resource wins. Items
+		// already in upgrading / pending_cleanup are handled by the upgrade
+		// verification hook instead and never reach this switch.
 		subItem.CurrentTier = tier
 		subItem.State = subscription.ItemCompleted
 		subItem.EmbyItemIDs = appendUniqueString(subItem.EmbyItemIDs, item.EmbyID)
@@ -551,6 +761,20 @@ func (a *App) ActOnSubscriptionItem(ctx context.Context, subscriptionID, itemKey
 				return nil, errors.New("没有可投递的资源，请等待资源入池后重试")
 			}
 			resource = best
+		}
+		// A console-confirmed upgrade must go through the snapshotted upgrade
+		// path, never a plain delivery that would lose the old-version record.
+		if upgradePending, _ := item.Metadata["upgrade_pending"].(bool); upgradePending && sub.UpgradeEnabled {
+			activeEmby, _ := a.Store.EmbyItemsForMovie(ctx, movie.ID)
+			profile := quality.ClassifyResource(*movie, *resource)
+			if item.Metadata == nil {
+				item.Metadata = map[string]any{}
+			}
+			item.Metadata["upgrade_pending"] = false
+			if _, upgradeErr := a.startMovieUpgrade(ctx, *sub, item, *movie, *resource, profile, activeEmby); upgradeErr != nil {
+				return nil, upgradeErr
+			}
+			return a.Store.SubscriptionItemByKey(ctx, subscriptionID, itemKey)
 		}
 		jobID, target, err := a.DeliverForSubscription(ctx, *sub, *movie, *resource, "")
 		if err != nil {

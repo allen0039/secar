@@ -12,6 +12,93 @@ const DefaultRemoteRoot = "/AV"
 
 var normalizedCodeComponent = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
+// versionedTierSegment is the safe, isolated folder name for each version tier.
+// Every upgrade delivery lands in its own child directory so cleaning the old
+// version can never touch a shared parent or the new version.
+var versionedTierSegment = map[int]string{
+	1: "v1_base",
+	2: "v2_zh_sub",
+	3: "v3_uncensored",
+	4: "v4_uncensored_zh_sub",
+}
+
+var versionedSegmentPattern = regexp.MustCompile(`^v[0-4]_[a-z0-9_]+$`)
+var versionedSuffixPattern = regexp.MustCompile(`[^a-z0-9]+`)
+
+// TierFolderSegment returns the isolated folder name for a tier. Unknown tiers
+// still get a unique directory (v0_unknown) so they are never mixed with a
+// versioned directory.
+func TierFolderSegment(tier int) string {
+	if segment, ok := versionedTierSegment[tier]; ok {
+		return segment
+	}
+	return "v0_unknown"
+}
+
+// VersionedCD2Path appends the tier folder to a movie base path, producing a
+// physically isolated CloudDrive2 directory such as /AV/2026/SSIS-123/v2_zh_sub.
+// An optional suffix keeps two deliveries of the same tier from colliding.
+func VersionedCD2Path(basePath string, tier int, uniqueSuffix string) (string, error) {
+	base, err := cleanAbsolutePath(basePath, "")
+	if err != nil {
+		return "", err
+	}
+	segment := TierFolderSegment(tier)
+	if suffix := sanitizeVersionSuffix(uniqueSuffix); suffix != "" {
+		segment += "_" + suffix
+	}
+	return path.Join(base, segment), nil
+}
+
+func sanitizeVersionSuffix(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	value = versionedSuffixPattern.ReplaceAllString(value, "")
+	if len(value) > 16 {
+		value = value[:16]
+	}
+	return value
+}
+
+// IsSafeVersionedCD2Path reports whether cloudPath is a tier-isolated child of
+// saveRoot. It is the last line of defence before an upgrade cleanup deletes a
+// CloudDrive2 folder: a legacy layout (/AV/2026/CODE) or a shared root is
+// always rejected, even if it was recorded by an older delivery.
+func IsSafeVersionedCD2Path(cloudPath, saveRoot string) bool {
+	cloud, err := cleanAbsolutePath(cloudPath, "")
+	if err != nil {
+		return false
+	}
+	root, err := cleanAbsolutePath(saveRoot, "")
+	if err != nil {
+		return false
+	}
+	if cloud == root {
+		return false
+	}
+	if root == "/" {
+		if !strings.HasPrefix(cloud, "/") {
+			return false
+		}
+	} else if !strings.HasPrefix(cloud, root+"/") {
+		return false
+	}
+	base := path.Base(cloud)
+	if base == "." || base == "/" || base == ".." {
+		return false
+	}
+	return versionedSegmentPattern.MatchString(base)
+}
+
+// VersionedQBPath appends the tier folder to a qBittorrent save directory.
+func VersionedQBPath(basePath string, tier int) string {
+	segment := TierFolderSegment(tier)
+	base := strings.TrimSpace(basePath)
+	if base == "" || base == "/" {
+		return "/" + segment
+	}
+	return path.Join(base, segment)
+}
+
 type PathMapping struct {
 	RemotePrefix string
 	LocalPrefix  string
