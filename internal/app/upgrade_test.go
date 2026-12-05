@@ -2542,6 +2542,16 @@ func TestUpgradeStartWithReusedDeliveryJobWaitsWithoutIdentity(t *testing.T) {
 	if len(pending.NewEmbyIDs) != 0 {
 		t.Fatalf("reused suffix was accepted as the new version: %v", pending.NewEmbyIDs)
 	}
+	// A waiting row cannot be executed at all.
+	if _, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID); err == nil {
+		t.Fatal("waiting cleanup was executable")
+	}
+	// Even if an operator forces the row into an executable status, the missing
+	// identity must stop the cleanup before any delete.
+	pending.Status = domain.UpgradePendingConfirm
+	if err := env.app.Store.UpdateUpgradeCleanup(ctx, pending); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID); err == nil ||
 		!strings.Contains(err.Error(), "new version not active") {
 		t.Fatalf("expected refusal while the identity is unproven, got %v", err)
