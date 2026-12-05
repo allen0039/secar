@@ -14,6 +14,7 @@ func clearProxyEnv(t *testing.T) {
 		"MGB_CONFIG", "MGB_DATA_DIR", "MGB_LISTEN", "MGB_LOG_LEVEL",
 		"MGB_MASTER_KEY", "MGB_PROXY_URL", "MGB_NO_PROXY",
 		"MGB_PROXY_CONNECT_TIMEOUT", "MGB_PROXY_REQUEST_TIMEOUT", "MGB_PROXY_LOCK",
+		"MGB_FLARESOLVERR_URL", "MGB_FLARESOLVERR_ENABLED", "MGB_FLARESOLVERR_TIMEOUT",
 		"MGB_DATABASE_URL", "MGB_DB_HOST", "MGB_DB_PORT", "MGB_DB_NAME",
 		"MGB_DB_USER", "MGB_DB_PASSWORD", "MGB_DB_SSLMODE",
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
@@ -42,6 +43,27 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if !cfg.IsLoopback() {
 		t.Fatal("default listener should be loopback")
+	}
+}
+
+func TestFlareSolverrEnvironment(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("MGB_FLARESOLVERR_URL", "http://192.168.1.20:18191/v1")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.FlareSolverr.Enabled || cfg.FlareSolverr.Endpoint != "http://192.168.1.20:18191/v1" {
+		t.Fatalf("FlareSolverr env not applied: %#v", cfg.FlareSolverr)
+	}
+
+	t.Setenv("MGB_FLARESOLVERR_ENABLED", "false")
+	cfg, err = Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FlareSolverr.Enabled {
+		t.Fatalf("explicit false must win over URL auto-enable: %#v", cfg.FlareSolverr)
 	}
 }
 

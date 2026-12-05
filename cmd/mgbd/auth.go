@@ -2,19 +2,28 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"golang.org/x/crypto/bcrypt"
+
+	"mgb-light/internal/api"
+	"mgb-light/internal/store"
 	"mgb-light/web"
 )
 
@@ -23,6 +32,12 @@ const (
 	sessionTTL          = 30 * 24 * time.Hour
 	loginCSRFCookieName = "mgb_login_csrf"
 	loginCSRFTTL        = 15 * time.Minute
+	// credentialSettingKey stores the rotated web-login credentials encrypted at
+	// rest through store.SaveSetting. The record holds a bcrypt hash, never the
+	// plaintext password.
+	credentialSettingKey = "auth.credentials.v1"
+	minAccountPassword   = 8
+	maxAccountPassword   = 72 // bcrypt input limit in bytes
 )
 
 type sessionClaims struct {
@@ -37,19 +52,34 @@ type loginPageData struct {
 	CSRFToken string
 }
 
+// storedCredential is the persisted form of the web login. Only the username
+// and a bcrypt hash are stored; the hash remains secret inside the encrypted
+// settings blob and is never included in API responses or logs.
+type storedCredential struct {
+	Username     string `json:"username"`
+	PasswordHash string `json:"password_hash"`
+	UpdatedAt    string `json:"updated_at,omitempty"`
+}
+
+// credentialStore is the subset of *store.Store needed to persist rotated
+// credentials. Tests supply an in-memory implementation.
+type credentialStore interface {
+	LoadSetting(ctx context.Context, key string) ([]byte, bool, error)
+	SaveSetting(ctx context.Context, key string, value []byte, isSecret bool) error
+}
+
 type sessionAuth struct {
-	username string
-	password string
-	key      []byte
-	template *template.Template
-	now      func() time.Time
+	mu           sync.RWMutex
+	username     string
+	password     string
+	passwordHash string
+	key          []byte
+	store        credentialStore
+	template     *template.Template
+	now          func() time.Time
 }
 
 func newSessionAuth(username, password string) (*sessionAuth, error) {
-	keyMAC := hmac.New(sha256.New, []byte("mgb-light session v1"))
-	_, _ = keyMAC.Write([]byte(username))
-	_, _ = keyMAC.Write([]byte{0})
-	_, _ = keyMAC.Write([]byte(password))
 	page, err := template.New("login").ParseFS(web.Files, "login/index.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse login page: %w", err)
@@ -57,10 +87,218 @@ func newSessionAuth(username, password string) (*sessionAuth, error) {
 	return &sessionAuth{
 		username: username,
 		password: password,
-		key:      keyMAC.Sum(nil),
+		key:      deriveSessionKey(username, password),
 		template: page,
 		now:      time.Now,
 	}, nil
+}
+
+// deriveSessionKey binds the signed session cookie to the current username and
+// credential material. Rotating either value invalidates every existing cookie,
+// which is exactly the "log in again" behavior we want after an account change.
+func deriveSessionKey(username, secret string) []byte {
+	keyMAC := hmac.New(sha256.New, []byte("mgb-light session v1"))
+	_, _ = keyMAC.Write([]byte(username))
+	_, _ = keyMAC.Write([]byte{0})
+	_, _ = keyMAC.Write([]byte(secret))
+	return keyMAC.Sum(nil)
+}
+
+// SetStore attaches the encrypted settings store used to persist rotated
+// credentials. Without a store the account card can display the username but
+// refuses updates instead of pretending they were saved.
+func (a *sessionAuth) SetStore(credentials credentialStore) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.store = credentials
+}
+
+// Username returns the currently effective login name. It is safe to call from
+// HTTP handlers while a credential rotation is in flight.
+func (a *sessionAuth) Username() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.username
+}
+
+// LoadStoredCredential applies credentials persisted by an earlier update. A
+// missing record is not an error: the environment-provided login stays active.
+func (a *sessionAuth) LoadStoredCredential(ctx context.Context) error {
+	a.mu.RLock()
+	st := a.store
+	a.mu.RUnlock()
+	record, err := loadStoredCredential(ctx, st)
+	if err != nil || record == nil {
+		return err
+	}
+	return a.applyStoredCredential(record)
+}
+
+func loadStoredCredential(ctx context.Context, st credentialStore) (*storedCredential, error) {
+	if st == nil {
+		return nil, nil
+	}
+	data, _, err := st.LoadSetting(ctx, credentialSettingKey)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || store.IsMissingRelation(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("load stored credentials: %w", err)
+	}
+	var record storedCredential
+	if err := json.Unmarshal(data, &record); err != nil {
+		return nil, errors.New("decode stored credentials")
+	}
+	if strings.TrimSpace(record.Username) == "" || strings.TrimSpace(record.PasswordHash) == "" {
+		return nil, errors.New("stored credentials are incomplete")
+	}
+	return &record, nil
+}
+
+func (a *sessionAuth) applyStoredCredential(record *storedCredential) error {
+	if err := validateAccountUsername(strings.TrimSpace(record.Username)); err != nil {
+		return errors.New("stored credentials contain an invalid username")
+	}
+	if _, err := bcrypt.Cost([]byte(record.PasswordHash)); err != nil {
+		return errors.New("stored credentials contain an invalid password hash")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.username = strings.TrimSpace(record.Username)
+	a.password = ""
+	a.passwordHash = record.PasswordHash
+	a.key = deriveSessionKey(a.username, a.passwordHash)
+	return nil
+}
+
+// UpdateCredentials verifies the current password, validates the new
+// values, persists a bcrypt hash and rotates the session signing key. The key
+// rotation invalidates every existing session cookie, including the caller's,
+// so the UI must send the browser back to the login page.
+//
+// The username and password can be changed independently; at least one
+// must differ from the current credentials. An empty new password means "keep
+// the current password" and is re-hashed from the verified current value so the
+// stored record always contains a hash.
+func (a *sessionAuth) UpdateCredentials(ctx context.Context, currentPassword, newUsername, newPassword string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.verifyLocked(a.username, currentPassword) {
+		return api.ErrCurrentPasswordIncorrect
+	}
+	username := strings.TrimSpace(newUsername)
+	if username != "" {
+		if err := validateAccountUsername(username); err != nil {
+			return err
+		}
+	} else {
+		username = a.username
+	}
+	passwordChanged := newPassword != ""
+	if passwordChanged {
+		if err := validateAccountPassword(username, newPassword); err != nil {
+			return err
+		}
+	}
+	usernameChanged := username != a.username
+	if !usernameChanged && !passwordChanged {
+		return api.ErrAccountUnchanged
+	}
+	if !usernameChanged && a.verifyLocked(a.username, newPassword) {
+		// Re-submitting the existing password is not a change either.
+		return api.ErrAccountUnchanged
+	}
+	if a.store == nil {
+		return errors.New("credential storage is unavailable")
+	}
+	secret := newPassword
+	if secret == "" {
+		secret = currentPassword
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.DefaultCost)
+	if err != nil {
+		return errors.New("hash new password")
+	}
+	record := storedCredential{
+		Username:     username,
+		PasswordHash: string(hash),
+		UpdatedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return errors.New("encode stored credentials")
+	}
+	if err := a.store.SaveSetting(ctx, credentialSettingKey, encoded, true); err != nil {
+		return fmt.Errorf("save stored credentials: %w", err)
+	}
+	a.username = username
+	a.password = ""
+	a.passwordHash = string(hash)
+	a.key = deriveSessionKey(username, a.passwordHash)
+	return nil
+}
+
+func validateAccountUsername(username string) error {
+	if username == "" || utf8.RuneCountInString(username) > 64 {
+		return api.ErrInvalidAccountUsername
+	}
+	for _, r := range username {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return api.ErrInvalidAccountUsername
+		}
+	}
+	return nil
+}
+
+func validateAccountPassword(username, password string) error {
+	if len(password) < minAccountPassword || len(password) > maxAccountPassword {
+		return api.ErrInvalidAccountPassword
+	}
+	hasLetter, hasDigit, hasSymbol := false, false, false
+	for _, r := range password {
+		switch {
+		case unicode.IsControl(r):
+			return api.ErrInvalidAccountPassword
+		case unicode.IsLetter(r):
+			hasLetter = true
+		case unicode.IsDigit(r):
+			hasDigit = true
+		case !unicode.IsSpace(r):
+			hasSymbol = true
+		}
+	}
+	classes := 0
+	for _, present := range []bool{hasLetter, hasDigit, hasSymbol} {
+		if present {
+			classes++
+		}
+	}
+	if classes < 2 && utf8.RuneCountInString(password) < 12 {
+		return api.ErrInvalidAccountPassword
+	}
+	if strings.EqualFold(password, username) {
+		return api.ErrInvalidAccountPassword
+	}
+	return nil
+}
+
+func (a *sessionAuth) verify(username, password string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.verifyLocked(username, password)
+}
+
+// verifyLocked is called with a.mu held. It always performs both comparisons so
+// a wrong username does not short-circuit the password check.
+func (a *sessionAuth) verifyLocked(username, password string) bool {
+	userMatch := subtle.ConstantTimeCompare([]byte(username), []byte(a.username)) == 1
+	passMatch := false
+	if a.passwordHash != "" {
+		passMatch = bcrypt.CompareHashAndPassword([]byte(a.passwordHash), []byte(password)) == nil
+	} else {
+		passMatch = subtle.ConstantTimeCompare([]byte(password), []byte(a.password)) == 1
+	}
+	return userMatch && passMatch
 }
 
 func (a *sessionAuth) wrap(next http.Handler, webhookExempt bool) http.Handler {
@@ -131,9 +369,7 @@ func (a *sessionAuth) handleLogin(w http.ResponseWriter, r *http.Request) {
 		username := r.PostForm.Get("username")
 		password := r.PostForm.Get("password")
 		next := safeNext(r.PostForm.Get("next"))
-		userMatch := subtle.ConstantTimeCompare([]byte(username), []byte(a.username)) == 1
-		passMatch := subtle.ConstantTimeCompare([]byte(password), []byte(a.password)) == 1
-		if !userMatch || !passMatch {
+		if !a.verify(username, password) {
 			a.renderLogin(w, r, http.StatusUnauthorized, loginPageData{
 				Next:     next,
 				Username: username,
@@ -274,7 +510,7 @@ func (a *sessionAuth) cookieValid(r *http.Request) bool {
 		return false
 	}
 	return claims.Expires > a.now().Unix() &&
-		subtle.ConstantTimeCompare([]byte(claims.Username), []byte(a.username)) == 1
+		subtle.ConstantTimeCompare([]byte(claims.Username), []byte(a.Username())) == 1
 }
 
 func (a *sessionAuth) basicAuthValid(r *http.Request) bool {
@@ -282,15 +518,14 @@ func (a *sessionAuth) basicAuthValid(r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	userMatch := subtle.ConstantTimeCompare([]byte(username), []byte(a.username)) == 1
-	passMatch := subtle.ConstantTimeCompare([]byte(password), []byte(a.password)) == 1
-	return userMatch && passMatch
+	return a.verify(username, password)
 }
 
 func (a *sessionAuth) setSessionCookie(w http.ResponseWriter, r *http.Request) {
 	now := a.now()
+	username := a.Username()
 	payload, err := json.Marshal(sessionClaims{
-		Username: a.username,
+		Username: username,
 		Expires:  now.Add(sessionTTL).Unix(),
 	})
 	if err != nil {
@@ -335,7 +570,10 @@ func (a *sessionAuth) parseSession(token string) (sessionClaims, bool) {
 }
 
 func (a *sessionAuth) sign(payload string) string {
-	mac := hmac.New(sha256.New, a.key)
+	a.mu.RLock()
+	key := append([]byte(nil), a.key...)
+	a.mu.RUnlock()
+	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(payload))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }

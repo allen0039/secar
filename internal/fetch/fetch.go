@@ -80,6 +80,28 @@ type TransportProvider interface {
 	TransportFor(sourceID string) (*http.Transport, string, error)
 }
 
+// Solver is an optional out-of-band Cloudflare challenge solver (FlareSolverr).
+// When a normal request comes back as a challenge page, the fetcher asks the
+// solver to fetch the same URL and uses its HTML if it succeeds.
+type Solver interface {
+	Solve(ctx context.Context, req SolverRequest) (*SolverResult, error)
+}
+
+// SolverRequest mirrors a fetch.Request for the solver.
+type SolverRequest struct {
+	URL     string
+	Headers map[string]string
+}
+
+// SolverResult is what a successful solve returns. Status 0 means "unspecified"
+// and is treated as 200.
+type SolverResult struct {
+	Status   int
+	Body     []byte
+	FinalURL string
+	Header   http.Header
+}
+
 type SourceOptions struct {
 	MinInterval  time.Duration
 	Timeout      time.Duration
@@ -113,6 +135,7 @@ type transportLease struct {
 
 type Fetcher struct {
 	provider          TransportProvider
+	challengeSolver   Solver
 	states            map[string]*sourceState
 	mu                sync.RWMutex
 	cache             map[string]cacheEntry
@@ -167,6 +190,21 @@ func New(provider TransportProvider, cfg config.Config, logger *slog.Logger) *Fe
 		cacheMaxBytes:     defaultCacheMaxBytes,
 		cacheTTL:          defaultCacheTTL,
 	}
+}
+
+// SetSolver installs an optional challenge solver. Passing nil disables the
+// fallback; the fetcher keeps working exactly as before for every source.
+func (f *Fetcher) SetSolver(solver Solver) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.challengeSolver = solver
+}
+
+// Solver returns the currently installed solver, if any.
+func (f *Fetcher) Solver() Solver {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.challengeSolver
 }
 
 func newState(options SourceOptions) *sourceState {
@@ -360,6 +398,14 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 	}
 	httpResp, err := client.Do(httpReq)
 	if err != nil {
+		// A transport-level failure can still be a TLS/JS challenge injected at
+		// the connection layer. Give the solver one chance before classifying it
+		// as a plain network error.
+		if method == http.MethodGet {
+			if solved, ok := f.solveChallenge(ctx, req, state); ok {
+				return result(solved, nil)
+			}
+		}
 		message := "network error via " + mode + " transport"
 		if mode == "direct" {
 			message = "network error via direct transport"
@@ -392,6 +438,14 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 		return response, nil
 	}
 	challenge := DetectChallenge(httpResp.Request.URL, httpResp.Header, body)
+	// A Cloudflare/anti-bot challenge is not a hard failure when an operator has
+	// deployed FlareSolverr: retry that single GET through the solver and, if it
+	// returns real HTML, hand the caller a normal 200 response.
+	if challenge != "" && method == http.MethodGet && solverableChallenge(challenge) {
+		if solved, ok := f.solveChallenge(ctx, req, state); ok {
+			return result(solved, nil)
+		}
+	}
 	switch httpResp.StatusCode {
 	case http.StatusOK:
 		if challenge != "" {
@@ -429,6 +483,97 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 		response.Kind = NetworkError
 		return result(response, &Error{Kind: NetworkError, Status: httpResp.StatusCode, Message: "unexpected upstream status"})
 	}
+}
+
+// solverableChallenge limits the FlareSolverr fallback to challenges the service
+// can actually clear. Login pages and site-level network blocks must not be
+// routed through it: solving those would silently swap the operator's account
+// state or hide a regional block.
+func solverableChallenge(reason string) bool {
+	switch reason {
+	case "cloudflare challenge page", "cloudflare turnstile challenge page",
+		"site anti-bot challenge page", "captcha verification page":
+		return true
+	default:
+		return false
+	}
+}
+
+// solveChallenge asks the configured solver to fetch the URL. It returns a
+// ready-to-use response only when the solver produced a non-challenge body; any
+// error or leftover challenge marker means the original fetch error stands.
+func (f *Fetcher) solveChallenge(ctx context.Context, req Request, state *sourceState) (*Response, bool) {
+	solver := f.Solver()
+	if solver == nil {
+		return nil, false
+	}
+	headers := make(map[string]string, len(req.Headers))
+	for key, value := range req.Headers {
+		headers[key] = value
+	}
+	solved, err := solver.Solve(ctx, SolverRequest{URL: req.URL, Headers: headers})
+	if err != nil || solved == nil {
+		f.logger.Warn("challenge solver failed",
+			"source", req.SourceID,
+			"purpose", req.Purpose,
+		)
+		return nil, false
+	}
+	if len(solved.Body) == 0 || int64(len(solved.Body)) > state.options.MaxBodyBytes {
+		return nil, false
+	}
+	finalURL, parseErr := url.Parse(firstNonEmpty(solved.FinalURL, req.URL))
+	if parseErr != nil {
+		finalURL = nil
+	}
+	finalURL = nonNilURL(finalURL, req.URL)
+	challenge := DetectChallenge(finalURL, solved.Header, solved.Body)
+	if challenge != "" {
+		return nil, false
+	}
+	status := solved.Status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	if status < 200 || status >= 300 {
+		return nil, false
+	}
+	header := solved.Header
+	if header == nil {
+		header = make(http.Header)
+	}
+	response := &Response{
+		Status:   status,
+		Header:   header,
+		Body:     solved.Body,
+		FinalURL: finalURL.String(),
+		Kind:     OK,
+	}
+	f.logger.Info("challenge solved via FlareSolverr",
+		"source", req.SourceID,
+		"purpose", req.Purpose,
+	)
+	return response, true
+}
+
+func nonNilURL(parsed *url.URL, raw string) *url.URL {
+	if parsed != nil {
+		return parsed
+	}
+	fallback, err := url.Parse(raw)
+	if err != nil {
+		return &url.URL{}
+	}
+	return fallback
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func challengeKind(reason string) Kind {

@@ -42,6 +42,7 @@ func clearEnv(t *testing.T) {
 	for _, name := range []string{
 		"MGB_CONFIG", "MGB_PROXY_URL", "MGB_NO_PROXY", "MGB_PROXY_LOCK",
 		"MGB_PROXY_CONNECT_TIMEOUT", "MGB_PROXY_REQUEST_TIMEOUT",
+		"MGB_FLARESOLVERR_URL", "MGB_FLARESOLVERR_ENABLED", "MGB_FLARESOLVERR_TIMEOUT",
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
 	} {
 		t.Setenv(name, "")

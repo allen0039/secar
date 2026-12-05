@@ -533,6 +533,7 @@ func (s *Server) putIntegrations(w http.ResponseWriter, r *http.Request) {
 		prev.JavDBBaseURL != next.JavDBBaseURL ||
 		prev.JavDBAppBaseURL != next.JavDBAppBaseURL
 	s.App.ResetJavDBRuntime(clearBreaker)
+	s.App.EnableFlareSolverr()
 	token := s.ensureCSRF(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"settings": s.App.IntegrationsView(), "csrf_token": token})
 }
@@ -586,7 +587,8 @@ func (s *Server) loginAVFan(w http.ResponseWriter, r *http.Request) {
 }
 
 type integrationTestRequest struct {
-	Target string `json:"target"`
+	Target   string `json:"target"`
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
 func (s *Server) testIntegration(w http.ResponseWriter, r *http.Request) {
@@ -641,8 +643,19 @@ func (s *Server) testIntegration(w http.ResponseWriter, r *http.Request) {
 			"settings":   s.App.IntegrationsView(),
 		})
 		return
+	case "flaresolverr":
+		latency, err := s.App.TestFlareSolverr(r.Context(), request.Endpoint)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "flaresolverr_test_failed", proxy.RedactText(err.Error()))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"latency_ms": latency.Milliseconds(),
+		})
+		return
 	default:
-		writeError(w, http.StatusBadRequest, "invalid_target", "integration target must be qbittorrent, cd2, or javdb")
+		writeError(w, http.StatusBadRequest, "invalid_target", "integration target must be qbittorrent, cd2, javdb, or flaresolverr")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency_ms": time.Since(start).Milliseconds()})

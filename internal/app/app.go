@@ -22,6 +22,7 @@ import (
 	"mgb-light/internal/discovery/sehuatang"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/fetch"
+	"mgb-light/internal/flaresolverr"
 	"mgb-light/internal/importer/momo"
 	"mgb-light/internal/integrations"
 	"mgb-light/internal/match"
@@ -67,6 +68,9 @@ type App struct {
 	javdbAPIMu          sync.Mutex
 	javdbAPIClient      *javdbapi.Client
 	javdbAPIFingerprint string
+	flareSolverrMu      sync.Mutex
+	flareClient         *flaresolverr.Client
+	flareSolverrKey     string
 	poolWrites          sync.RWMutex
 }
 
@@ -96,7 +100,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	}
 	fetcher := fetch.New(manager.Registry(), cfg, logger)
 	integrationsManager := integrations.NewManager(ctx, st, cfg)
-	app := &App{
+	application := &App{
 		Config:       cfg,
 		Logger:       logger,
 		Store:        st,
@@ -117,7 +121,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			return err
 		}),
 	}
-	return app, nil
+	// Wire the optional FlareSolverr fallback after the App exists: the adapter
+	// reads live integration settings on every solve, so later saves take effect
+	// without a restart.
+	application.EnableFlareSolverr()
+	return application, nil
 }
 
 func (a *App) Close() error {
@@ -131,6 +139,7 @@ func (a *App) Close() error {
 	if a.Fetcher != nil {
 		a.Fetcher.Close()
 	}
+	a.closeFlareSolverrClient()
 	return a.Store.Close()
 }
 

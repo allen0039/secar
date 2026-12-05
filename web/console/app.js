@@ -3,6 +3,7 @@ const state = {
   view: "home",
   dashboard: null,
   settings: null,
+  account: null,
   rankingKind: "hot_24h",
   searchMode: "local",
   discoverKind: "hot_24h",
@@ -3430,15 +3431,17 @@ const settingsAnchorMap = {
   sources: "settings-section-sources",
   downloaders: "settings-section-downloaders",
   network: "settings-section-network",
+  account: "settings-section-account",
   appearance: "settings-section-appearance",
 };
 
 async function loadSettings() {
-  // Both endpoints are requested in parallel so every card and status pill is
+  // Every endpoint is requested in parallel so all cards and status pills are
   // ready at once; one failing endpoint must not blank the other cards.
-  const [integrations, proxy] = await Promise.allSettled([
+  const [integrations, proxy, account] = await Promise.allSettled([
     api("/api/settings/integrations"),
     api("/api/settings/proxy"),
+    api("/api/settings/account"),
   ]);
   if (integrations.status === "fulfilled") {
     const data = integrations.value;
@@ -3450,6 +3453,13 @@ async function loadSettings() {
     fillProxySettings(proxy.value);
   } else {
     showCardFeedback(q("#proxy-notice"), "读取网络代理配置失败，请稍后重试。", "is-error");
+  }
+  if (account.status === "fulfilled") {
+    state.csrf = account.value.csrf_token || state.csrf;
+    fillAccountSettings(account.value);
+  } else {
+    fillAccountSettings({ enabled: false });
+    showCardFeedback(q("#account-feedback"), "读取登录账号状态失败，请稍后重试。", "is-error");
   }
   if (state.settingsTab) {
     scrollToSettingsSection(state.settingsTab);
@@ -3484,6 +3494,84 @@ function showCardFeedback(node, message, tone = "") {
   node.textContent = message || "";
   node.className = `card-feedback ${tone}`.trim();
   node.hidden = !message;
+}
+
+function fillAccountSettings(account) {
+  if (!account) return;
+  state.account = account;
+  state.csrf = account.csrf_token || state.csrf;
+  const enabled = Boolean(account.enabled);
+  q("#setting-account-current-user").value = account.username || "";
+  for (const node of qAll('[data-settings-card="account"] input, [data-settings-card="account"] button')) {
+    node.disabled = !enabled;
+  }
+  setCardStatus(
+    q("#account-status"),
+    enabled ? "已启用" : "未启用",
+    enabled ? "is-configured" : "is-unconfigured",
+  );
+  const feedback = q("#account-feedback");
+  if (!enabled) {
+    showCardFeedback(
+      feedback,
+      "Web 登录未启用：请先在服务端配置 MGB_AUTH_USER 与 MGB_AUTH_PASSWORD，重启后即可在此修改账号。",
+      "is-error",
+    );
+  } else if (feedback && !feedback.hidden && feedback.textContent.startsWith("Web 登录未启用")) {
+    showCardFeedback(feedback, "");
+  }
+}
+
+// Account credentials never enter state or localStorage. The browser submits
+// them once over the same-origin JSON API and the fields are cleared.
+async function saveAccountCard(button) {
+  const feedback = q("#account-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    if (!state.account?.enabled) {
+      throw new Error("Web 登录未启用，无法修改账号");
+    }
+    const current = q("#setting-account-current-password").value;
+    const username = q("#setting-account-username").value.trim();
+    const password = q("#setting-account-password").value;
+    const confirm = q("#setting-account-confirm").value;
+    if (!current) {
+      throw new Error("请输入当前密码");
+    }
+    if (!username && !password) {
+      throw new Error("用户名和新密码至少修改一项");
+    }
+    if (password && password.length < 8) {
+      throw new Error("新密码至少需要 8 位");
+    }
+    if (password && password !== confirm) {
+      throw new Error("两次输入的新密码不一致");
+    }
+    const data = await api("/api/settings/account", {
+      method: "PUT",
+      body: {
+        current_password: current,
+        username,
+        password,
+      },
+    });
+    for (const id of [
+      "#setting-account-current-password",
+      "#setting-account-username",
+      "#setting-account-password",
+      "#setting-account-confirm",
+    ]) {
+      const node = q(id);
+      if (node) node.value = "";
+    }
+    const updatedUsername = data?.username || username || state.account.username;
+    state.account = { enabled: true, username: updatedUsername };
+    q("#setting-account-current-user").value = updatedUsername || "";
+    showCardFeedback(feedback, "账号已更新，当前会话已失效，正在转到登录页…", "is-ok");
+    toast("账号已更新，请使用新账号重新登录");
+    window.setTimeout(() => {
+      location.assign("/login");
+    }, 1500);
+  });
 }
 
 function fillSettings(settings) {
@@ -3536,6 +3624,7 @@ function fillSettings(settings) {
   setSecretPlaceholder(cd2TokenField, settings.cd2_token_present, "请输入 CloudDrive2 API Token");
   q("#setting-cd2-save").value = settings.cd2_save_dir || "";
   syncCD2AuthFields();
+  q("#flaresolverr-endpoint").value = settings.flaresolverr_endpoint || "";
   setCardStatus(
     q("#avfan-status"),
     settings.avfan_cookie_present ? "已登录" : "未配置登录态",
@@ -3555,6 +3644,15 @@ function fillSettings(settings) {
     q("#cd2-status"),
     settings.cd2_ready ? "已配置" : "未配置",
     settings.cd2_ready ? "is-configured" : "is-unconfigured",
+  );
+  setCardStatus(
+    q("#flaresolverr-status"),
+    settings.flaresolverr_configured
+      ? settings.flaresolverr_enabled
+        ? "已启用"
+        : "已配置 · 未启用"
+      : "未配置",
+    settings.flaresolverr_configured && settings.flaresolverr_enabled ? "is-configured" : "is-unconfigured",
   );
   syncJavDBVisibility();
   if (settings.load_warning) toast(settings.load_warning, true);
@@ -3640,6 +3738,7 @@ function integrationBaseline() {
     javdb_app_base_url: settings.javdb_app_base_url || "https://jdforrepam.com/api",
     javdb_min_interval_seconds: Number(settings.javdb_min_interval_seconds) || 5,
     javdb_hourly_limit: Number(settings.javdb_hourly_limit) || 60,
+    flaresolverr_enabled: Boolean(settings.flaresolverr_enabled),
   };
 }
 
@@ -3888,6 +3987,52 @@ async function testIntegration(target, button) {
       body: { target },
     });
     const message = `${downloaderLabel(target)} 连接正常 · ${result.latency_ms ?? 0} ms`;
+    showCardFeedback(feedback, message, "is-ok");
+    toast(message);
+  });
+}
+
+// FlareSolverrDraft owns only this card's fields so "test connection" can probe
+// the unsaved endpoint without touching any other integration settings.
+function flaresolverrDraft() {
+  const endpoint = q("#flaresolverr-endpoint").value.trim();
+  return {
+    // An endpoint is the on switch, matching the single-field config card:
+    // entering one enables the fallback, clearing it disables the feature.
+    flaresolverr_enabled: Boolean(endpoint),
+    flaresolverr_endpoint: endpoint,
+  };
+}
+
+async function saveFlareSolverrCard(button) {
+  const feedback = q("#flaresolverr-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    const draft = flaresolverrDraft();
+    await saveIntegrationPatch(draft);
+    showCardFeedback(
+      feedback,
+      draft.flaresolverr_enabled
+        ? "FlareSolverr 配置已保存，挑战页将自动回退求解。"
+        : "FlareSolverr 配置已保存（当前未启用）。",
+      "is-ok",
+    );
+    toast("FlareSolverr 配置已保存");
+  });
+}
+
+async function testFlareSolverrCard(button) {
+  const feedback = q("#flaresolverr-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    const endpoint = q("#flaresolverr-endpoint").value.trim();
+    if (!endpoint) {
+      throw new Error("请先填写 FlareSolverr 服务地址");
+    }
+    showCardFeedback(feedback, "正在测试 FlareSolverr 服务…");
+    const result = await api("/api/settings/integrations/test", {
+      method: "POST",
+      body: { target: "flaresolverr", endpoint },
+    });
+    const message = `FlareSolverr 连接正常 · ${result.latency_ms ?? 0} ms`;
     showCardFeedback(feedback, message, "is-ok");
     toast(message);
   });
@@ -5156,6 +5301,15 @@ function bindEvents() {
     event.preventDefault();
     saveDownloaderCard("cd2", q("#save-cd2")).catch(reportError);
   });
+  q('[data-settings-card="account"]').addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveAccountCard(q("#save-account")).catch(reportError);
+  });
+  q('[data-settings-card="flaresolverr"]').addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveFlareSolverrCard(q("#save-flaresolverr")).catch(reportError);
+  });
+  q("#test-flaresolverr").addEventListener("click", () => testFlareSolverrCard(q("#test-flaresolverr")).catch(reportError));
   for (const button of qAll("[data-test-integration]")) {
     button.addEventListener("click", () => testIntegration(button.dataset.testIntegration, button).catch(reportError));
   }

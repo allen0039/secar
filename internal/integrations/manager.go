@@ -20,21 +20,21 @@ import (
 const DBKey = "integrations.runtime"
 
 type Settings struct {
-	AVFanBaseURL       string `json:"avfan_base_url"`
-	AVFanCookie        string `json:"avfan_cookie,omitempty"`
-	SehuatangBaseURL   string `json:"sehuatang_base_url"`
-	SehuatangCookie    string `json:"sehuatang_cookie,omitempty"`
-	SehuatangForumID   string `json:"sehuatang_forum_id,omitempty"`
-	QBittorrentURL     string `json:"qbittorrent_url"`
-	QBittorrentUser    string `json:"qbittorrent_user,omitempty"`
-	QBittorrentPass    string `json:"qbittorrent_password,omitempty"`
-	QBittorrentSaveDir string `json:"qbittorrent_save_dir"`
-	CD2URL             string `json:"cd2_url"`
-	CD2AuthMode        string `json:"cd2_auth_mode,omitempty"`
-	CD2Token           string `json:"cd2_token,omitempty"`
-	CD2Username        string `json:"cd2_username,omitempty"`
-	CD2Password        string `json:"cd2_password,omitempty"`
-	CD2SaveDir         string `json:"cd2_save_dir"`
+	AVFanBaseURL           string `json:"avfan_base_url"`
+	AVFanCookie            string `json:"avfan_cookie,omitempty"`
+	SehuatangBaseURL       string `json:"sehuatang_base_url"`
+	SehuatangCookie        string `json:"sehuatang_cookie,omitempty"`
+	SehuatangForumID       string `json:"sehuatang_forum_id,omitempty"`
+	QBittorrentURL         string `json:"qbittorrent_url"`
+	QBittorrentUser        string `json:"qbittorrent_user,omitempty"`
+	QBittorrentPass        string `json:"qbittorrent_password,omitempty"`
+	QBittorrentSaveDir     string `json:"qbittorrent_save_dir"`
+	CD2URL                 string `json:"cd2_url"`
+	CD2AuthMode            string `json:"cd2_auth_mode,omitempty"`
+	CD2Token               string `json:"cd2_token,omitempty"`
+	CD2Username            string `json:"cd2_username,omitempty"`
+	CD2Password            string `json:"cd2_password,omitempty"`
+	CD2SaveDir             string `json:"cd2_save_dir"`
 	AutoSync               bool   `json:"auto_sync"`
 	SyncIntervalMin        int    `json:"sync_interval_minutes"`
 	JavDBEnabled           bool   `json:"javdb_enabled"`
@@ -52,6 +52,10 @@ type Settings struct {
 	JavDBAppTokenExpiresAt string `json:"javdb_app_token_expires_at,omitempty"`
 	JavDBMinIntervalSec    int    `json:"javdb_min_interval_seconds,omitempty"`
 	JavDBHourlyLimit       int    `json:"javdb_hourly_limit,omitempty"`
+	// FlareSolverr is an optional Cloudflare challenge solver. Empty Endpoint
+	// means the feature is off; the endpoint may point at any deployed service.
+	FlareSolverrEnabled  bool   `json:"flaresolverr_enabled"`
+	FlareSolverrEndpoint string `json:"flaresolverr_endpoint,omitempty"`
 }
 
 type View struct {
@@ -98,6 +102,9 @@ type View struct {
 	JavDBMinuteLimit        int    `json:"javdb_minute_limit"`
 	JavDBHourUsed           int    `json:"javdb_hour_used"`
 	JavDBHourLimit          int    `json:"javdb_hour_limit"`
+	FlareSolverrEnabled     bool   `json:"flaresolverr_enabled"`
+	FlareSolverrEndpoint    string `json:"flaresolverr_endpoint"`
+	FlareSolverrConfigured  bool   `json:"flaresolverr_configured"`
 	LoadWarning             string `json:"load_warning,omitempty"`
 }
 
@@ -131,6 +138,10 @@ type Update struct {
 	JavDBAppPassword    string `json:"javdb_app_password"`
 	JavDBMinIntervalSec *int   `json:"javdb_min_interval_seconds,omitempty"`
 	JavDBHourlyLimit    *int   `json:"javdb_hourly_limit,omitempty"`
+	// FlareSolverr is a pointer pair so "test connection" can probe an unsaved
+	// draft: a nil Enabled leaves the saved value untouched.
+	FlareSolverrEnabled  *bool   `json:"flaresolverr_enabled,omitempty"`
+	FlareSolverrEndpoint *string `json:"flaresolverr_endpoint,omitempty"`
 }
 
 type SettingStore interface {
@@ -190,35 +201,37 @@ func Bootstrap(cfg config.Config) Settings {
 	}
 	javdbHourly = clampInt(javdbHourly, 10, 120)
 	return Settings{
-		AVFanBaseURL:        strings.TrimRight(avfanURL, "/"),
-		AVFanCookie:         strings.TrimSpace(cfg.AVFanCookie),
-		SehuatangBaseURL:    strings.TrimRight(sehuatangURL, "/"),
-		SehuatangCookie:     cfg.SehuatangCookie,
-		SehuatangForumID:    "103",
-		QBittorrentURL:      strings.TrimRight(cfg.Qbittorrent.URL, "/"),
-		QBittorrentUser:     cfg.Qbittorrent.Username,
-		QBittorrentPass:     cfg.Qbittorrent.Password,
-		QBittorrentSaveDir:  strings.TrimRight(qbRoot, "/"),
-		CD2URL:              strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_URL")), "/"),
-		CD2AuthMode:         strings.ToLower(strings.TrimSpace(os.Getenv("MGB_CD2_AUTH_MODE"))),
-		CD2Token:            strings.TrimSpace(os.Getenv("MGB_CD2_TOKEN")),
-		CD2Username:         strings.TrimSpace(os.Getenv("MGB_CD2_USERNAME")),
-		CD2Password:         os.Getenv("MGB_CD2_PASSWORD"),
-		CD2SaveDir:          strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_SAVE_DIR")), "/"),
-		AutoSync:            envBool("MGB_AVFAN_AUTO_SYNC", true),
-		SyncIntervalMin:     envInt("MGB_AVFAN_SYNC_INTERVAL_MINUTES", 30),
-		JavDBEnabled:        javdbEnabled,
-		JavDBMetadata:       javdbMetadata,
-		JavDBSearch:         javdbSearch,
-		JavDBRanking:        cfg.JavDB.Ranking,
-		JavDBBaseURL:        strings.TrimRight(javdbBaseURL, "/"),
-		JavDBCookie:         strings.TrimSpace(cfg.JavDB.Cookie),
-		JavDBAppBaseURL:     strings.TrimRight(javdbAppBaseURL, "/"),
-		JavDBAppKey:         strings.TrimSpace(cfg.JavDB.AppKey),
-		JavDBAppUsername:    strings.TrimSpace(cfg.JavDB.AppUsername),
-		JavDBAppPassword:    strings.TrimSpace(cfg.JavDB.AppPassword),
-		JavDBMinIntervalSec: javdbInterval,
-		JavDBHourlyLimit:    javdbHourly,
+		AVFanBaseURL:         strings.TrimRight(avfanURL, "/"),
+		AVFanCookie:          strings.TrimSpace(cfg.AVFanCookie),
+		SehuatangBaseURL:     strings.TrimRight(sehuatangURL, "/"),
+		SehuatangCookie:      cfg.SehuatangCookie,
+		SehuatangForumID:     "103",
+		QBittorrentURL:       strings.TrimRight(cfg.Qbittorrent.URL, "/"),
+		QBittorrentUser:      cfg.Qbittorrent.Username,
+		QBittorrentPass:      cfg.Qbittorrent.Password,
+		QBittorrentSaveDir:   strings.TrimRight(qbRoot, "/"),
+		CD2URL:               strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_URL")), "/"),
+		CD2AuthMode:          strings.ToLower(strings.TrimSpace(os.Getenv("MGB_CD2_AUTH_MODE"))),
+		CD2Token:             strings.TrimSpace(os.Getenv("MGB_CD2_TOKEN")),
+		CD2Username:          strings.TrimSpace(os.Getenv("MGB_CD2_USERNAME")),
+		CD2Password:          os.Getenv("MGB_CD2_PASSWORD"),
+		CD2SaveDir:           strings.TrimRight(strings.TrimSpace(os.Getenv("MGB_CD2_SAVE_DIR")), "/"),
+		AutoSync:             envBool("MGB_AVFAN_AUTO_SYNC", true),
+		SyncIntervalMin:      envInt("MGB_AVFAN_SYNC_INTERVAL_MINUTES", 30),
+		JavDBEnabled:         javdbEnabled,
+		JavDBMetadata:        javdbMetadata,
+		JavDBSearch:          javdbSearch,
+		JavDBRanking:         cfg.JavDB.Ranking,
+		JavDBBaseURL:         strings.TrimRight(javdbBaseURL, "/"),
+		JavDBCookie:          strings.TrimSpace(cfg.JavDB.Cookie),
+		JavDBAppBaseURL:      strings.TrimRight(javdbAppBaseURL, "/"),
+		JavDBAppKey:          strings.TrimSpace(cfg.JavDB.AppKey),
+		JavDBAppUsername:     strings.TrimSpace(cfg.JavDB.AppUsername),
+		JavDBAppPassword:     strings.TrimSpace(cfg.JavDB.AppPassword),
+		JavDBMinIntervalSec:  javdbInterval,
+		JavDBHourlyLimit:     javdbHourly,
+		FlareSolverrEnabled:  cfg.FlareSolverr.Enabled,
+		FlareSolverrEndpoint: strings.TrimRight(strings.TrimSpace(cfg.FlareSolverr.Endpoint), "/"),
 	}
 }
 
@@ -238,12 +251,39 @@ func NewManager(ctx context.Context, settingStore SettingStore, cfg config.Confi
 		return manager
 	}
 	applyJavDBDefaults(&settings, manager.bootstrap)
+	if !jsonHasFlareSolverr(data) {
+		applyFlareSolverrDefaults(&settings, manager.bootstrap)
+	}
 	if err := Validate(settings); err != nil {
 		manager.loadWarning = "stored integration settings failed validation; environment defaults are active"
 		return manager
 	}
 	manager.current = settings
 	return manager
+}
+
+// jsonHasFlareSolverr reports whether a stored document already knows about the
+// FlareSolverr fields. A legacy document predating the feature lacks both keys,
+// so it can inherit the bootstrap endpoint; a document that saved an empty
+// endpoint keeps that explicit "disabled" state across restarts.
+func jsonHasFlareSolverr(data []byte) bool {
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return false
+	}
+	_, enabled := probe["flaresolverr_enabled"]
+	_, endpoint := probe["flaresolverr_endpoint"]
+	return enabled || endpoint
+}
+
+// applyFlareSolverrDefaults lets a stored document that predates the feature
+// inherit the environment bootstrap endpoint. An explicitly stored endpoint
+// always wins; an operator who saved an empty endpoint stays disabled.
+func applyFlareSolverrDefaults(settings *Settings, bootstrap Settings) {
+	if settings.FlareSolverrEndpoint == "" && !settings.FlareSolverrEnabled {
+		settings.FlareSolverrEndpoint = bootstrap.FlareSolverrEndpoint
+		settings.FlareSolverrEnabled = bootstrap.FlareSolverrEnabled
+	}
 }
 
 func applyJavDBDefaults(settings *Settings, bootstrap Settings) {
@@ -370,6 +410,9 @@ func makeView(settings Settings, loadWarning string) View {
 		JavDBHourlyLimit:        hourlyLimit,
 		JavDBMinuteLimit:        minuteLimit,
 		JavDBHourLimit:          hourlyLimit,
+		FlareSolverrEnabled:     settings.FlareSolverrEnabled,
+		FlareSolverrEndpoint:    strings.TrimSpace(settings.FlareSolverrEndpoint),
+		FlareSolverrConfigured:  strings.TrimSpace(settings.FlareSolverrEndpoint) != "",
 		LoadWarning:             loadWarning,
 	}
 }
@@ -420,6 +463,17 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	}
 	if update.JavDBHourlyLimit != nil && *update.JavDBHourlyLimit > 0 {
 		next.JavDBHourlyLimit = *update.JavDBHourlyLimit
+	}
+	if update.FlareSolverrEnabled != nil {
+		next.FlareSolverrEnabled = *update.FlareSolverrEnabled
+	}
+	if update.FlareSolverrEndpoint != nil {
+		next.FlareSolverrEndpoint = strings.TrimRight(strings.TrimSpace(*update.FlareSolverrEndpoint), "/")
+	}
+	// Do not leave the UI in a "enabled but unsolvable" state: an empty endpoint
+	// can never serve a challenge, so the effective flag drops to false.
+	if strings.TrimSpace(next.FlareSolverrEndpoint) == "" {
+		next.FlareSolverrEnabled = false
 	}
 	if next.JavDBAppBaseURL != m.current.JavDBAppBaseURL ||
 		next.JavDBAppKey != m.current.JavDBAppKey ||
@@ -609,6 +663,12 @@ func Validate(settings Settings) error {
 	}
 	if settings.JavDBHourlyLimit != 0 && (settings.JavDBHourlyLimit < 10 || settings.JavDBHourlyLimit > 120) {
 		return errors.New("JavDB hourly limit must be between 10 and 120 requests")
+	}
+	if endpoint := strings.TrimSpace(settings.FlareSolverrEndpoint); endpoint != "" {
+		parsed, err := url.Parse(endpoint)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return errors.New("FlareSolverr endpoint must be an http:// or https:// URL")
+		}
 	}
 	return nil
 }

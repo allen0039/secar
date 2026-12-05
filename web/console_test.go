@@ -1056,9 +1056,27 @@ func TestConsoleJavDBAuxiliaryControls(t *testing.T) {
 		}
 	}
 
-	// 4. FlareSolverr is never exposed in the UI or script.
-	if strings.Contains(strings.ToLower(html), "flaresolverr") || strings.Contains(strings.ToLower(js), "flaresolverr") {
-		t.Fatal("console UI must not expose FlareSolverr")
+	// 4. FlareSolverr ships as an explicit, operator-controlled settings card.
+	// It stays opt-in (the enable switch defaults off) rather than running
+	// implicitly, and the card wires the save/test endpoints.
+	for _, want := range []string{
+		`data-settings-card="flaresolverr"`,
+		`id="flaresolverr-endpoint"`,
+		`id="test-flaresolverr"`,
+		`id="save-flaresolverr"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("console/index.html is missing FlareSolverr markup %q", want)
+		}
+	}
+	for _, want := range []string{
+		`flaresolverr_endpoint:`,
+		`flaresolverr_enabled:`,
+		`testFlareSolverrCard`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("console/app.js is missing FlareSolverr wiring %q", want)
+		}
 	}
 
 	// 5. Console script preserves JavDB fields in integrationBaseline and wires all JavDB endpoints cleanly.
@@ -1080,5 +1098,66 @@ func TestConsoleJavDBAuxiliaryControls(t *testing.T) {
 	}
 	if strings.Contains(js, `.catch((error) => toast(`) {
 		t.Fatal("console/app.js surfaces raw errors without reportError")
+	}
+}
+
+func TestConsoleAccountSettingsKeepsCredentialsClientSide(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(page)
+	for _, want := range []string{
+		`data-settings-jump="account"`,
+		`id="settings-section-account"`,
+		`data-settings-card="account"`,
+		`id="account-status"`,
+		`id="setting-account-current-user"`,
+		`id="setting-account-current-password"`,
+		`id="setting-account-username"`,
+		`id="setting-account-password"`,
+		`id="setting-account-confirm"`,
+		`id="save-account"`,
+		`id="account-feedback"`,
+		`autocomplete="current-password"`,
+		`autocomplete="new-password"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("console/index.html is missing account settings markup %q", want)
+		}
+	}
+
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(script)
+	for _, want := range []string{
+		`account: "settings-section-account"`,
+		`api("/api/settings/account")`,
+		`function fillAccountSettings(account)`,
+		`async function saveAccountCard(button)`,
+		`method: "PUT"`,
+		`current_password: current,`,
+		`用户名和新密码至少修改一项`,
+		`两次输入的新密码不一致`,
+		`state.account = { enabled: true, username: updatedUsername }`,
+		`location.assign("/login")`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("console/app.js is missing account settings wiring %q", want)
+		}
+	}
+	// Passwords must never be persisted in browser storage or kept in state.
+	start := strings.Index(js, "async function saveAccountCard(button)")
+	end := strings.Index(js, "function fillProxySettings(data)")
+	if start < 0 || end <= start {
+		t.Fatal("saveAccountCard function could not be located")
+	}
+	body := js[start:end]
+	for _, unwanted := range []string{"localStorage", "sessionStorage", "state.account.password"} {
+		if strings.Contains(body, unwanted) {
+			t.Fatalf("account save path persists passwords: %q", unwanted)
+		}
 	}
 }

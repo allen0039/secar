@@ -14,7 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var buildVersion = "0.3.17"
+var buildVersion = "0.3.18"
 
 // validSSLModes mirrors the modes accepted by libpq/pgx.
 var validSSLModes = map[string]bool{
@@ -139,6 +139,18 @@ type Automation struct {
 	ArchivePasswords       []string `yaml:"archive_extract_passwords"`
 }
 
+// FlareSolverr configures an optional self-hosted Cloudflare solver service.
+// When Enabled is true and Endpoint is set, sources that hit a Cloudflare
+// challenge retry once through the service instead of failing outright.
+type FlareSolverr struct {
+	Enabled  bool     `yaml:"enabled"`
+	Endpoint string   `yaml:"endpoint"`
+	Timeout  Duration `yaml:"timeout"`
+	// EnabledSet records an explicit MGB_FLARESOLVERR_ENABLED so normalize does
+	// not re-enable the integration just because an endpoint is present.
+	EnabledSet bool `yaml:"-"`
+}
+
 // Database holds PostgreSQL connection settings. URL wins over the structured
 // fields when non-empty. Password is never rendered by any accessor except
 // DatabaseURL.
@@ -163,6 +175,7 @@ type Config struct {
 	Emby            Emby              `yaml:"emby"`
 	Telegram        Telegram          `yaml:"telegram"`
 	Automation      Automation        `yaml:"automation"`
+	FlareSolverr    FlareSolverr      `yaml:"flaresolverr"`
 	AVFanCookie     string            `yaml:"-"`
 	SehuatangCookie string            `yaml:"-"`
 
@@ -236,6 +249,9 @@ func Defaults() Config {
 			ArchiveIntervalMin:     5,
 			ArchiveMinAgeSeconds:   120,
 			ArchiveMaxTotalBytes:   32 << 30,
+		},
+		FlareSolverr: FlareSolverr{
+			Timeout: Duration(75 * time.Second),
 		},
 	}
 }
@@ -374,6 +390,24 @@ func applyEnvironment(cfg *Config) error {
 	}
 	if value, ok := os.LookupEnv("MGB_ARCHIVE_EXTRACT_PASSWORDS"); ok {
 		cfg.Automation.ArchivePasswords = splitList(value)
+	}
+	set("MGB_FLARESOLVERR_URL", &cfg.FlareSolverr.Endpoint)
+	if value, ok := os.LookupEnv("MGB_FLARESOLVERR_ENABLED"); ok {
+		// An empty value (the Compose default) must not count as an explicit
+		// "false": operators who only set the URL still get auto-enabled.
+		if strings.TrimSpace(value) != "" {
+			cfg.FlareSolverr.Enabled = parseEnvBool(value)
+			cfg.FlareSolverr.EnabledSet = true
+		}
+	}
+	if value, ok := os.LookupEnv("MGB_FLARESOLVERR_TIMEOUT"); ok {
+		if strings.TrimSpace(value) != "" {
+			d, err := time.ParseDuration(strings.TrimSpace(value))
+			if err != nil || d <= 0 {
+				return errors.New("invalid MGB_FLARESOLVERR_TIMEOUT")
+			}
+			cfg.FlareSolverr.Timeout = Duration(d)
+		}
 	}
 	if value, ok := os.LookupEnv("MGB_EMBY_ENABLED"); ok {
 		cfg.Emby.Enabled = parseEnvBool(value)
@@ -590,6 +624,12 @@ func normalize(cfg *Config) {
 	if cfg.Automation.ArchiveMaxTotalBytes <= 0 {
 		cfg.Automation.ArchiveMaxTotalBytes = 32 << 30
 	}
+	if strings.TrimSpace(cfg.FlareSolverr.Endpoint) != "" && !cfg.FlareSolverr.EnabledSet {
+		cfg.FlareSolverr.Enabled = true
+	}
+	if cfg.FlareSolverr.Timeout <= 0 {
+		cfg.FlareSolverr.Timeout = Duration(75 * time.Second)
+	}
 	normalizeDatabase(&cfg.Database)
 	for name, src := range cfg.Sources {
 		if src.Proxy == "" {
@@ -676,6 +716,16 @@ func Validate(cfg Config) error {
 	}
 	if cfg.Proxy.ConnectTimeout <= 0 || cfg.Proxy.RequestTimeout <= 0 {
 		return errors.New("proxy timeouts must be positive")
+	}
+	if endpoint := strings.TrimSpace(cfg.FlareSolverr.Endpoint); endpoint != "" {
+		parsed, err := url.Parse(endpoint)
+		if err != nil || parsed.Host == "" ||
+			(parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return errors.New("flaresolverr.endpoint must be an http:// or https:// URL")
+		}
+	}
+	if cfg.FlareSolverr.Timeout <= 0 {
+		return errors.New("flaresolverr.timeout must be positive")
 	}
 	if err := validateDatabase(cfg.Database); err != nil {
 		return err
