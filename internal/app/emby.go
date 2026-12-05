@@ -134,7 +134,8 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 		}
 	}
 
-	// De-duplicate by Emby id: an item can surface in more than one view.	unique := make([]emby.Item, 0, len(items))
+	// De-duplicate by Emby id: an item can surface in more than one view.
+	unique := make([]emby.Item, 0, len(items))
 	seen := map[string]bool{}
 	for _, item := range items {
 		if strings.TrimSpace(item.ID) == "" || seen[item.ID] {
