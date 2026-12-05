@@ -134,7 +134,7 @@ func TestAuthMiddlewareInternalHealthCheckIsLoopbackOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	protected := auth.wrap(next, false)
+	protected := auth.wrap(next, func() bool { return false })
 	cases := []struct {
 		name       string
 		method     string
