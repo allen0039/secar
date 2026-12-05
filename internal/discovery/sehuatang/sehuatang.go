@@ -372,8 +372,9 @@ func (c *Client) syncPageRange(ctx context.Context, listURL string, startPage, m
 			parsed, err := c.fetchThread(ctx, thread.summary)
 			if err != nil {
 				if !isRecoverableThreadError(err) {
-					// Login loss, a site-wide challenge or cancellation must stop
-					// the run; the caller still observes the posts committed so far.
+					// Login loss, rate limiting, a network failure, a site-wide
+					// challenge or cancellation must stop the run; the caller
+					// still observes the posts committed so far.
 					return result, err
 				}
 				parsed = placeholderParsedPost(thread.summary, thread.forumID, err)
@@ -381,7 +382,12 @@ func (c *Client) syncPageRange(ctx context.Context, listURL string, startPage, m
 			if parsed.Post.ForumID == "" {
 				parsed.Post.ForumID = thread.forumID
 			}
-			result.Posts = append(result.Posts, parsed)
+			if emit == nil {
+				// Preserve the historical slice contract for non-streaming
+				// callers. Streaming callers persist each post immediately and
+				// must not keep the whole run's full text resident here.
+				result.Posts = append(result.Posts, parsed)
+			}
 			if emit != nil {
 				if err := emit(parsed); err != nil {
 					return result, err
@@ -442,7 +448,11 @@ func isRecoverableThreadError(err error) bool {
 		return false
 	}
 	switch fetchErr.Kind {
-	case fetch.NotFound, fetch.Forbidden, fetch.ParseError, fetch.NetworkError, fetch.RateLimited:
+	// A missing or forbidden thread is a per-thread condition that can be
+	// recorded as a degraded post. Rate limiting and network failures are
+	// run-level conditions: they must surface instead of turning into dozens
+	// of placeholder posts.
+	case fetch.NotFound, fetch.Forbidden, fetch.ParseError:
 		return true
 	default:
 		return false

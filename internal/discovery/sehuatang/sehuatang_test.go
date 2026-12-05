@@ -452,14 +452,46 @@ func TestSyncPagesStreamEmitsThreadsAsTheyAreParsed(t *testing.T) {
 	var emitted []string
 	client := New(fixture.Fetcher(), fixture.BaseURL(), "")
 	client.listURL, _ = fixture.RoleURL("list")
-	if _, err := client.SyncPagesStream(context.Background(), 1, 1, func(parsed ParsedPost) error {
+	result, err := client.SyncPagesStream(context.Background(), 1, 1, func(parsed ParsedPost) error {
 		emitted = append(emitted, parsed.Post.ExternalID)
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(emitted, ",") != "100001,100003,100002" {
 		t.Fatalf("emitted threads = %#v", emitted)
+	}
+	if result == nil || len(result.Posts) != 0 {
+		t.Fatalf("streaming run retained full posts in result: %#v", result)
+	}
+}
+
+func TestRateLimitedThreadAbortsInsteadOfCreatingPlaceholder(t *testing.T) {
+	fixture := loadTestFixture(t)
+	threadURL := "https://sehuatang.invalid/thread-100001-1-1.html"
+	fetcher := &overrideFetcher{
+		base: fixture.Fetcher(), url: threadURL,
+		response: &fetch.Response{
+			Status: http.StatusTooManyRequests, Body: []byte("rate limited"),
+			Kind: fetch.RateLimited,
+		},
+	}
+	client := New(fetcher, fixture.BaseURL(), "")
+	client.listURL, _ = fixture.RoleURL("list")
+	emitted := 0
+	result, err := client.SyncPagesStream(context.Background(), 1, 1, func(ParsedPost) error {
+		emitted++
+		return nil
+	})
+	if err == nil {
+		t.Fatal("rate-limited thread was silently converted into a placeholder")
+	}
+	if emitted != 0 {
+		t.Fatalf("rate-limited run still emitted %d posts", emitted)
+	}
+	if result == nil || len(result.Posts) != 0 {
+		t.Fatalf("rate-limited result = %#v", result)
 	}
 }
 

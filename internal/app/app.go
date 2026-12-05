@@ -81,6 +81,9 @@ type App struct {
 
 	embyExpectMu     sync.Mutex
 	embyExpectations map[string]time.Time
+	// embyItemLocks stripes inbound webhook processing per Emby item so
+	// duplicate callbacks cannot both read the same pre-update snapshot.
+	embyItemLocks [64]sync.Mutex
 }
 
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
@@ -198,10 +201,12 @@ func (a *App) SyncSehuatang(ctx context.Context, fixtureManifest string) (*Sehua
 
 func (a *App) SyncSehuatangPages(ctx context.Context, fixtureManifest string, maxPages int) (*SehuatangSyncSummary, error) {
 	outcome, err := a.syncSehuatangPages(ctx, fixtureManifest, maxPages, "", "", nil)
-	if err != nil {
+	if outcome == nil {
 		return nil, err
 	}
-	return outcome.Summary, nil
+	// A partial run still reports what was committed; the error carries the
+	// stage and progress so callers never lose the outcome of a failed run.
+	return outcome.Summary, err
 }
 
 type SehuatangSyncOptions struct {
@@ -297,28 +302,32 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 		client = client.WithThreadType(typeID)
 	}
 	client = client.WithMaxPages(pages.EndPage - pages.StartPage + 1)
+	// Track the stage even when the caller has no progress sink (for example
+	// the collection CLI). A failed run must be able to say whether it died in
+	// the list, while fetching a thread, or while writing to the database.
 	stage := "list"
-	if progress != nil {
-		client = client.WithProgress(func(value sehuatang.SyncProgress) {
-			stage = value.Stage
-			switch value.Stage {
-			case "list":
-				if value.Page > pages.EndPage {
-					return
-				}
-				progress(8, fmt.Sprintf("正在读取%s%s第 %d 页", forumName, threadTypeLabel(threadTypeName), value.Page))
-			case "thread":
-				percent := 15
-				if value.ThreadsTotal > 0 {
-					percent = 10 + (70*value.ThreadsDone)/value.ThreadsTotal
-				}
-				current := value.ThreadsDone + 1
-				if current > value.ThreadsTotal {
-					current = value.ThreadsTotal
-				}
-				progress(percent, fmt.Sprintf("正在抓取帖子 %d/%d", current, value.ThreadsTotal))
+	trackProgress := func(value sehuatang.SyncProgress) {
+		stage = value.Stage
+		if progress == nil {
+			return
+		}
+		switch value.Stage {
+		case "list":
+			if value.Page > pages.EndPage {
+				return
 			}
-		})
+			progress(8, fmt.Sprintf("正在读取%s%s第 %d 页", forumName, threadTypeLabel(threadTypeName), value.Page))
+		case "thread":
+			percent := 15
+			if value.ThreadsTotal > 0 {
+				percent = 10 + (70*value.ThreadsDone)/value.ThreadsTotal
+			}
+			current := value.ThreadsDone + 1
+			if current > value.ThreadsTotal {
+				current = value.ThreadsTotal
+			}
+			progress(percent, fmt.Sprintf("正在抓取帖子 %d/%d", current, value.ThreadsTotal))
+		}
 	}
 	fixtureMode := strings.TrimSpace(fixtureManifest) != ""
 	if fixtureMode {
@@ -328,6 +337,7 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 		}
 		client = sehuatang.NewFromFixture(fixture)
 	}
+	client = client.WithProgress(trackProgress)
 	summary := &SehuatangSyncSummary{
 		Source: sehuatang.SourceID, Fixture: fixtureMode,
 		ForumID: forumID, ForumName: forumName,
@@ -381,10 +391,12 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 				return lookupErr
 			}
 		}
+		stage = "save"
 		saveResult, err := a.Store.SaveContentBundleWithResult(ctx, &parsed.Post, parsed.Resources)
 		if err != nil {
 			return err
 		}
+		stage = "thread"
 		summary.Posts++
 		if saveResult.PostCreated {
 			summary.NewPosts++
@@ -440,13 +452,29 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 	// Only committed posts reach subscriptions, and a later failure must not
 	// strand already-saved data without its event-driven follow-up.
 	if len(ingestedMovieIDs) > 0 || len(ingestedResourceIDs) > 0 {
-		if err := a.OnResourcesIngested(context.WithoutCancel(ctx), ingestedMovieIDs, ingestedResourceIDs); err != nil {
+		// The task context is often already canceled or timed out here; keep the
+		// follow-up running, but bound it so it cannot hold pool locks forever.
+		hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		if err := a.OnResourcesIngested(hookCtx, ingestedMovieIDs, ingestedResourceIDs); err != nil {
 			a.Logger.Warn("subscription ingestion hook failed after sehuatang sync",
 				"error", proxy.RedactText(err.Error()))
 		}
+		cancel()
 	}
 	if syncErr != nil {
-		return outcome, syncErr
+		// The task manager's failure branch discards the result, so the redacted
+		// error itself must carry the stage and the work already committed.
+		return outcome, fmt.Errorf("sehuatang sync failed at %s after %d posts and %d resources: %s",
+			stage, summary.Posts, summary.Resources, proxy.RedactText(syncErr.Error()))
+	}
+	// Placeholder posts (thread unavailable or permission denied) commit a row
+	// with no resources, so a run whose every thread degraded would otherwise
+	// look like a clean success. A run that parsed posts but extracted nothing
+	// must surface as a failure instead.
+	if summary.Resources == 0 && summary.Posts > 0 {
+		return outcome, fmt.Errorf(
+			"sehuatang sync failed at %s after %d posts and 0 resources: no resource was extracted (all threads may have degraded)",
+			stage, summary.Posts)
 	}
 	summary.Stage = "completed"
 	return outcome, nil
@@ -944,8 +972,14 @@ func (a *App) StartSehuatangSync(options SehuatangSyncOptions) (*tasks.Operation
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			progress(5, fmt.Sprintf("准备采集%s%s，最多 %d 页", forumName, threadTypeLabel(threadTypeName), maxPages))
 			outcome, err := a.syncSehuatangPages(ctx, "", maxPages, forumID, typeID, progress)
-			if err != nil {
+			if outcome == nil {
 				return nil, err
+			}
+			if err != nil {
+				// Return the partial summary too; even though the manager's
+				// failure branch keeps only the error, an API/CLI caller can
+				// still report committed progress.
+				return outcome.Summary, err
 			}
 			progress(97, fmt.Sprintf("已保存 %d 个帖子、%d 个资源", outcome.Summary.Posts, outcome.Summary.Resources))
 			return outcome.Summary, nil

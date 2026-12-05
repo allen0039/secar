@@ -1175,6 +1175,7 @@ func upsertContentPostTx(ctx context.Context, tx *sql.Tx, post *domain.ContentPo
 	}
 	warningsJSON, _ := json.Marshal(warnings)
 	metadataJSON := contentPostMetadataJSON(post)
+	degraded := contentPostIsDegraded(post)
 	t := now()
 	var created bool
 	if err := tx.QueryRowContext(ctx, `
@@ -1182,21 +1183,46 @@ func upsertContentPostTx(ctx context.Context, tx *sql.Tx, post *domain.ContentPo
 			published_at, body_text, content_hash, parse_warnings_json, metadata_json, fetched_at, import_job_id)
 	VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14)
 		ON CONFLICT(source_id, external_id) DO UPDATE SET forum_id=excluded.forum_id,
-			title=excluded.title, url=excluded.url, author=excluded.author,
-			published_at=excluded.published_at, body_text=excluded.body_text,
-			content_hash=excluded.content_hash, parse_warnings_json=excluded.parse_warnings_json,
-			metadata_json=content_posts.metadata_json || excluded.metadata_json,
+			-- A placeholder for a thread that could not be fetched only fills an
+			-- empty row. It must never replace an already parsed title/body/hash
+			-- or the metadata and links that accompany it.
+			title=CASE WHEN $15 AND btrim(coalesce(content_posts.body_text,'')) <> ''
+				THEN content_posts.title ELSE excluded.title END,
+			url=excluded.url, author=excluded.author,
+			published_at=excluded.published_at,
+			body_text=CASE WHEN $15 AND btrim(coalesce(content_posts.body_text,'')) <> ''
+				THEN content_posts.body_text ELSE excluded.body_text END,
+			content_hash=CASE WHEN $15 AND btrim(coalesce(content_posts.body_text,'')) <> ''
+				THEN content_posts.content_hash ELSE excluded.content_hash END,
+			parse_warnings_json=CASE WHEN $15 AND btrim(coalesce(content_posts.body_text,'')) <> ''
+				THEN content_posts.parse_warnings_json ELSE excluded.parse_warnings_json END,
+			metadata_json=CASE WHEN $15 AND btrim(coalesce(content_posts.body_text,'')) <> ''
+				THEN content_posts.metadata_json
+				ELSE content_posts.metadata_json || excluded.metadata_json END,
 			import_job_id=CASE WHEN content_posts.import_job_id = excluded.import_job_id
 				THEN content_posts.import_job_id END,
 			fetched_at=excluded.fetched_at
 		RETURNING id, (xmax = 0)
 	`, post.ID, post.SourceID, post.ExternalID, nullable(post.ForumID), post.Title,
 		post.URL, nullable(post.Author), nullable(post.PublishedAt), nullable(post.BodyText),
-		post.ContentHash, string(warningsJSON), metadataJSON, t, nullable(jobID)).Scan(&post.ID, &created); err != nil {
+		post.ContentHash, string(warningsJSON), metadataJSON, t, nullable(jobID), degraded).Scan(&post.ID, &created); err != nil {
 		return false, mapError(err)
 	}
 	post.FetchedAt = t
 	return created, nil
+}
+
+// contentPostIsDegraded reports whether the incoming row stands in for a thread
+// that could not be parsed. Only these rows are barred from overwriting an
+// existing parsed body.
+func contentPostIsDegraded(post *domain.ContentPost) bool {
+	for _, warning := range post.ParseWarnings {
+		switch warning {
+		case "thread_unavailable", "thread_permission_denied":
+			return true
+		}
+	}
+	return false
 }
 
 func contentPostMetadataJSON(post *domain.ContentPost) string {
@@ -1276,6 +1302,38 @@ func (s *Store) SaveContentBundleWithResult(ctx context.Context, post *domain.Co
 	}
 	s.bumpCollectionVersion()
 	return result, nil
+}
+
+// ContentPostByID loads one full post for the authenticated detail view. The
+// list endpoint returns only excerpts in lightweight mode; this is the explicit
+// on-demand read that restores the complete body, warnings and metadata.
+func (s *Store) ContentPostByID(ctx context.Context, id string) (*domain.ContentPost, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, ErrNotFound
+	}
+	var post domain.ContentPost
+	var forumID, author, published, body, warningsJSON, metadataJSON string
+	var fetched time.Time
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, source_id, external_id, coalesce(forum_id,''), title, url,
+			coalesce(author,''), coalesce(published_at,''), coalesce(body_text,''),
+			content_hash, coalesce(parse_warnings_json,'[]'::jsonb)::text,
+			coalesce(metadata_json,'{}'::jsonb)::text, fetched_at
+		FROM content_posts WHERE id = $1`, id,
+	).Scan(&post.ID, &post.SourceID, &post.ExternalID, &forumID, &post.Title, &post.URL,
+		&author, &published, &body, &post.ContentHash, &warningsJSON, &metadataJSON, &fetched)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	post.ForumID = forumID
+	post.Author = author
+	post.PublishedAt = published
+	post.BodyText = body
+	post.FetchedAt = fetched
+	_ = json.Unmarshal([]byte(warningsJSON), &post.ParseWarnings)
+	decodeContentPostMetadata(metadataJSON, &post)
+	return &post, nil
 }
 
 func (s *Store) ContentPostByExternalID(ctx context.Context, sourceID, externalID string) (*domain.ContentPost, error) {

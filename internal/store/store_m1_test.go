@@ -342,3 +342,59 @@ func deliveryFixture(t *testing.T, st *Store) (domain.Movie, domain.Resource) {
 	}
 	return movie, resource
 }
+
+func TestDegradedPostDoesNotOverwriteParsedBody(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	full := domain.ContentPost{
+		SourceID: "sehuatang", ExternalID: "fixture-preserve-1",
+		ForumID: "103", Title: "parsed title", URL: "https://sehuatang.invalid/thread-preserve-1.html",
+		BodyText: "full parsed body with links and magnet details", ContentHash: "parsed-hash",
+		Metadata: map[string]any{"forum_group": "hd", "parsed": true},
+	}
+	if err := st.SaveContentBundle(ctx, &full, nil); err != nil {
+		t.Fatal(err)
+	}
+	degraded := domain.ContentPost{
+		SourceID: "sehuatang", ExternalID: "fixture-preserve-1",
+		ForumID: "103", Title: "parsed title", URL: "https://sehuatang.invalid/thread-preserve-1.html",
+		BodyText: "", ParseWarnings: []string{"thread_unavailable"},
+		Metadata: map[string]any{"forum_group": "hd"},
+	}
+	if _, err := st.SaveContentBundleWithResult(ctx, &degraded, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := st.ContentPostByExternalID(ctx, "sehuatang", "fixture-preserve-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.BodyText != full.BodyText || stored.ContentHash != "parsed-hash" || stored.Title != full.Title {
+		t.Fatalf("degraded placeholder overwrote parsed content: %#v", stored)
+	}
+	if parsed, _ := stored.Metadata["parsed"].(bool); !parsed {
+		t.Fatalf("degraded placeholder dropped parsed metadata: %#v", stored.Metadata)
+	}
+	for _, warning := range stored.ParseWarnings {
+		if warning == "thread_unavailable" {
+			t.Fatalf("degraded warning replaced the parsed state: %#v", stored.ParseWarnings)
+		}
+	}
+
+	// A later successful parse with a new body must still update the row.
+	reparsed := domain.ContentPost{
+		SourceID: "sehuatang", ExternalID: "fixture-preserve-1",
+		ForumID: "103", Title: "parsed title", URL: "https://sehuatang.invalid/thread-preserve-1.html",
+		BodyText: "refreshed body", ContentHash: "refreshed-hash",
+		Metadata: map[string]any{"forum_group": "hd", "parsed": true},
+	}
+	if _, err := st.SaveContentBundleWithResult(ctx, &reparsed, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = st.ContentPostByExternalID(ctx, "sehuatang", "fixture-preserve-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.BodyText != "refreshed body" || stored.ContentHash != "refreshed-hash" {
+		t.Fatalf("successful reparse did not update the row: %#v", stored)
+	}
+}
