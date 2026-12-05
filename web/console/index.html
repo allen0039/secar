@@ -543,7 +543,7 @@
           <button class="segment is-active" type="button" data-rule-tab="subscription">订阅追踪</button>
           <button class="segment" type="button" data-rule-tab="push">自动推送</button>
           <button class="segment" type="button" data-rule-tab="archive">自动解压</button>
-          <button class="segment" type="button" data-rule-tab="health">媒体库健康</button>
+          <button class="segment" type="button" data-rule-tab="health">资源库健康</button>
         </div>
       </div>
 
@@ -578,14 +578,20 @@
 
       <section id="rule-panel-health" class="rule-panel" hidden>
         <div class="panel-toolbar">
-          <span class="fine-print">媒体库以实际抓取到的本地数据为准，不再计算元数据完整度。Emby 连接需通过环境变量配置。</span>
+          <span class="fine-print">统计来自 SECAR 本地资源库，由抓取任务写入本地数据库，不依赖外部媒体服务。</span>
           <div class="heading-actions">
-            <button id="emby-sync" class="button subtle" type="button">立即同步 Emby</button>
             <button id="repair-covers" class="button subtle" type="button">批量修复封面</button>
           </div>
         </div>
-        <h2 class="section-title">本地影片</h2>
+        <h2 class="section-title">SECAR 本地资源库</h2>
         <div id="library-stats" class="stat-grid loading-block">正在读取…</div>
+        <section id="emby-integration" class="emby-integration" aria-labelledby="emby-integration-title" hidden>
+          <h2 id="emby-integration-title" class="section-title">Emby 集成</h2>
+          <p class="fine-print">Emby 为可选集成，需同时配置 MGB_EMBY_URL 与 MGB_EMBY_API_KEY 后才显示同步入口；未配置不影响本地资源库统计。</p>
+          <div class="heading-actions">
+            <button id="emby-sync" class="button subtle" type="button">同步 Emby 媒体库</button>
+          </div>
+        </section>
       </section>
     </section>
 
