@@ -156,6 +156,9 @@ func TestAPIJavDBSearchEnrichMagnetsDeliverRankingsAndCooldown(t *testing.T) {
 	var return429 atomic.Bool
 	var searchHits atomic.Int32
 	mockJavDB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/search") {
+			searchHits.Add(1)
+		}
 		if return429.Load() {
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = w.Write([]byte("rate limited"))
@@ -163,7 +166,6 @@ func TestAPIJavDBSearchEnrichMagnetsDeliverRankingsAndCooldown(t *testing.T) {
 		}
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/search"):
-			searchHits.Add(1)
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<html><div class="movie-list"><div class="item">
 <a href="/v/jdb1" title="SSIS-001 JavDB Title"><div class="video-title">SSIS-001 JavDB Title</div>
