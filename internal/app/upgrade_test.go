@@ -2471,13 +2471,14 @@ func TestUpgradeStartQBRecordsDeliveryPathToken(t *testing.T) {
 }
 
 // TestUpgradeStartWithReusedDeliveryJobWaitsWithoutIdentity reuses a qB
-// delivery job whose save path cannot carry this upgrade's token. The cleanup
-// must record no identity and verification must wait instead of accepting that
-// path as the new version.
+// delivery job whose suffixed save path does not carry this upgrade's expected
+// token. The cleanup must persist the expected token, but verification must
+// still wait because the actual job path carries a different identity. No old
+// version may be deleted while that identity is unproven.
 func TestUpgradeStartWithReusedDeliveryJobWaitsWithoutIdentity(t *testing.T) {
 	env := newUpgradeTestEnv(t)
 	ctx := context.Background()
-	env.configureQB(t, false)
+	qb := env.configureQB(t, false)
 	code := "SSIS-127"
 	movie := seedUpgradeMovie(t, env.app, code)
 	oldResource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
@@ -2486,11 +2487,11 @@ func TestUpgradeStartWithReusedDeliveryJobWaitsWithoutIdentity(t *testing.T) {
 		sub.DeliveryTarget = subscription.DeliveryQB
 		sub.SavePath = "/downloads/2026/" + code
 	})
-	// Pre-deliver the new resource: ApplyTo reuses this submitted job and
-	// ignores the unique suffix entirely.
+	// Pre-deliver the new resource into a suffixed folder from an earlier
+	// delivery. ApplyTo reuses this submitted job and ignores the new suffix.
 	reused, _, err := env.app.Store.CreateOrGetDeliveryJob(ctx, domain.DeliveryJob{
 		MovieID: movie.ID, ResourceID: newResource.ID, TargetID: delivery.TargetQBittorrent,
-		SavePath: "/downloads/2026/SSIS-127/v2_zh_sub", ExternalID: "reusedhash127",
+		SavePath: "/downloads/2026/SSIS-127/v2_zh_sub_legacy9", ExternalID: "reusedhash127",
 		DeliveryKey: delivery.DeliveryKey(delivery.TargetQBittorrent, *newResource),
 	})
 	if err != nil {
@@ -2507,6 +2508,12 @@ func TestUpgradeStartWithReusedDeliveryJobWaitsWithoutIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := env.app.Store.TransitionDeliveryJob(ctx, oldJob.ID, domain.DeliveryPending, "oldhash127"); err != nil {
+		t.Fatal(err)
+	}
+	oldItem := seedUpgradeEmbyItem(t, env.app, movie, "emby-old-127", 1, "/mnt/nas/SSIS-127/v1_base/a.strm")
+	// The reused delivery path is already visible in Emby under its old suffix.
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-reused-127", 2, "/mnt/nas/SSIS-127/v2_zh_sub_legacy9/a.strm")
 	existing := &subscription.Item{
 		SubscriptionID: sub.ID, ItemKey: "movie:" + movie.ID, MovieID: movie.ID,
 		Code: movie.NormalizedCode, State: subscription.ItemCompleted,
@@ -2516,23 +2523,37 @@ func TestUpgradeStartWithReusedDeliveryJobWaitsWithoutIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleanup, err := env.app.startMovieUpgrade(ctx, *sub, existing, *movie, *newResource,
-		quality.Profile{Tier: quality.TierZhSub, HasZhSub: true},
-		[]domain.EmbyItem{{EmbyID: "emby-old-127", VersionTier: 1, Path: "/mnt/nas/SSIS-127/v1_base/a.strm"}})
+		quality.Profile{Tier: quality.TierZhSub, HasZhSub: true}, []domain.EmbyItem{*oldItem})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cleanup.NewPathToken != "" {
-		t.Fatalf("reused delivery job produced a path identity: %q", cleanup.NewPathToken)
+	if cleanup.NewPathToken == "" {
+		t.Fatal("new cleanup did not persist the expected delivery path token")
 	}
-	seedUpgradeEmbyItem(t, env.app, movie, "emby-reused-127", 2, "/mnt/nas/SSIS-127/v2_zh_sub/a.strm")
 	env.app.verifyUpgradeCleanup(ctx, *cleanup)
 	pending, err := env.app.Store.UpgradeCleanupByID(ctx, cleanup.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if pending.Status != domain.UpgradeWaitingEmby || pending.VerifiedAt != nil {
-		t.Fatalf("reused job path verified without identity: status=%q verified=%v",
-			pending.Status, pending.VerifiedAt)
+		t.Fatalf("reused job path verified without this delivery's identity: status=%q verified=%v ids=%v",
+			pending.Status, pending.VerifiedAt, pending.NewEmbyIDs)
+	}
+	if len(pending.NewEmbyIDs) != 0 {
+		t.Fatalf("reused suffix was accepted as the new version: %v", pending.NewEmbyIDs)
+	}
+	if _, err := env.app.ExecuteUpgradeCleanup(ctx, cleanup.ID); err == nil ||
+		!strings.Contains(err.Error(), "new version not active") {
+		t.Fatalf("expected refusal while the identity is unproven, got %v", err)
+	}
+	if deleted := env.cd2.deletedPaths(); len(deleted) != 0 {
+		t.Fatalf("refused cleanup deleted CD2 paths: %v", deleted)
+	}
+	if calls := env.emby.deleteCalls(); len(calls) != 0 {
+		t.Fatalf("refused cleanup deleted Emby items: %v", calls)
+	}
+	if hashes := qb.deleteHashes(); len(hashes) != 0 {
+		t.Fatalf("refused cleanup deleted qB torrents: %v", hashes)
 	}
 }
 

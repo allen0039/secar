@@ -109,17 +109,20 @@ func (a *App) startMovieUpgrade(ctx context.Context, sub subscription.Subscripti
 	}
 
 	// Every upgrade delivery carries a per-delivery path token. The token is
-	// written into the versioned folder for both CloudDrive2 and qB, so a
-	// same-tier residue at the bare tier folder can never be accepted as this
-	// delivery. The token is only persisted when the actual delivery destination
-	// contains it; push-rule or reused-job deliveries that ignore the suffix
-	// leave it empty and verification waits safely.
+	// written into the versioned folder for both CloudDrive2 and qB and is
+	// always persisted as the identity this delivery expects. Verification
+	// additionally requires the actual delivery job's save path to carry it, so
+	// a push-rule or reused-job delivery that ignored the suffix waits safely
+	// instead of accepting an older same-tier folder. Only rows created before
+	// this column existed have an empty token and use the legacy suffix
+	// compatibility.
 	pathToken := newUpgradePathToken()
 	newJobID, target, err := a.deliverForSubscription(ctx, sub, movie, resource, "", pathToken)
 	if err != nil {
 		return nil, err
 	}
 	cleanup.NewDeliveryJobID = newJobID
+	cleanup.NewPathToken = pathToken
 	if newJobID != "" {
 		if job, jobErr := a.Store.DeliveryJobByID(ctx, newJobID); jobErr == nil && job != nil {
 			switch job.TargetID {
@@ -128,9 +131,6 @@ func (a *App) startMovieUpgrade(ctx context.Context, sub subscription.Subscripti
 			case delivery.TargetQBittorrent:
 				// The upgrade cleanup only removes an old qB torrent; the new one
 				// is intentionally kept.
-			}
-			if upgradeDeliveryCarriesToken(job.SavePath, cleanup.NewTier, pathToken) {
-				cleanup.NewPathToken = pathToken
 			}
 		}
 	}
@@ -179,20 +179,6 @@ func newUpgradePathToken() string {
 		return shortUpgradeSuffix(time.Now().UTC().Format(time.RFC3339Nano))
 	}
 	return hex.EncodeToString(buf)
-}
-
-// upgradeDeliveryCarriesToken reports whether the actual delivery destination
-// ends in the version folder minted for this upgrade. Deliveries that ignore
-// the suffix (push rules, a reused job) fail this check and therefore never
-// produce cleanup evidence.
-func upgradeDeliveryCarriesToken(deliveryPath string, tier int, token string) bool {
-	token = strings.ToLower(strings.TrimSpace(token))
-	normalized := normalizeUpgradePath(deliveryPath)
-	if token == "" || normalized == "" {
-		return false
-	}
-	component := path.Base(normalized)
-	return strings.EqualFold(component, delivery.TierFolderSegmentSuffix(tier, token))
 }
 
 // VerifyPendingUpgradesOnEmbyArrival checks every in-flight upgrade for the
