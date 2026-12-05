@@ -252,9 +252,9 @@ func normalizeDeliveryTarget(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", DeliveryAuto, "automatic":
 		return DeliveryAuto
-	case DeliveryCD2, "clouddrive2":
+	case DeliveryCD2:
 		return DeliveryCD2
-	case DeliveryQB, "qb", "qbittorrent":
+	case DeliveryQB, "qb":
 		return DeliveryQB
 	case DeliveryPushRules, "push", "rules":
 		return DeliveryPushRules
