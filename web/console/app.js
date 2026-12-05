@@ -3969,6 +3969,23 @@ function openQuickAccessDialog() {
   refreshQuickHealth().catch(reportError);
 }
 
+function renderTaskPill() {
+  const pill = q("#task-pill");
+  const label = q("#task-pill-text");
+  if (!pill || !label) return;
+  const running = state.tasks.filter((task) => task.state === "running");
+  if (!running.length) {
+    pill.className = "task-pill is-idle";
+    label.textContent = "任务";
+    pill.title = "没有运行中的后台任务 · 查看全部任务";
+    return;
+  }
+  const progress = Math.round(running.reduce((sum, task) => sum + Number(task.progress || 0), 0) / running.length);
+  pill.className = "task-pill is-running";
+  label.textContent = `${running.length > 1 ? `${running.length} 个任务` : "任务"} ${progress}%`;
+  pill.title = running.map((task) => `${taskDisplayLabel(task)} ${task.progress || 0}%`).join("\n");
+}
+
 function closeQuickAccessDialog() {
   const dialog = q("#quick-access-dialog");
   if (dialog?.open) dialog.close();
@@ -4012,6 +4029,7 @@ function renderQuickTasks() {
       summary.textContent = state.tasks.length ? `最近 ${state.tasks.length} 条记录` : "暂无任务记录";
     }
   }
+  renderTaskPill();
   renderRecentTasks(state.tasks.slice(0, 5));
 }
 
