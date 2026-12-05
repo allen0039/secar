@@ -27,14 +27,15 @@ import (
 )
 
 type dashboardView struct {
-	CSRFToken    string                   `json:"csrf_token"`
-	Version      string                   `json:"version"`
-	Migration    string                   `json:"migration"`
-	Counts       map[string]int64         `json:"counts"`
-	Integrations integrations.View        `json:"integrations"`
-	Ranking      *domain.Ranking          `json:"ranking,omitempty"`
-	Tasks        []tasks.Operation        `json:"tasks"`
-	Deliveries   []domain.DeliveryJobView `json:"deliveries"`
+	CSRFToken      string                   `json:"csrf_token"`
+	Version        string                   `json:"version"`
+	Migration      string                   `json:"migration"`
+	Counts         map[string]int64         `json:"counts"`
+	Integrations   integrations.View        `json:"integrations"`
+	EmbyConfigured bool                     `json:"emby_configured"`
+	Ranking        *domain.Ranking          `json:"ranking,omitempty"`
+	Tasks          []tasks.Operation        `json:"tasks"`
+	Deliveries     []domain.DeliveryJobView `json:"deliveries"`
 }
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +55,8 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dashboardView{
 		CSRFToken: token, Version: s.Version, Migration: migration,
 		Counts: counts, Integrations: s.App.IntegrationsView(),
-		Ranking: ranking, Tasks: s.App.Tasks.Recent(12), Deliveries: deliveries,
+		EmbyConfigured: s.App.EmbyConfigured(),
+		Ranking:        ranking, Tasks: s.App.Tasks.Recent(12), Deliveries: deliveries,
 	})
 }
 
