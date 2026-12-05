@@ -31,10 +31,15 @@ func (a *App) EffectiveEmbySettings() config.Emby {
 	settings := a.Integrations.Settings()
 	effective := a.Config.Emby
 	effective.Enabled = settings.EmbyEnabled
-	effective.BaseURL = settings.EmbyURL
-	effective.APIKey = settings.EmbyAPIKey
-	effective.UserID = settings.EmbyUserID
-	effective.WebhookToken = settings.EmbyWebhookToken
+	// A stored value wins, but a bootstrap value that appeared after the
+	// settings row was first written (for example a newly exported env var or a
+	// test that adjusts Config) must still be visible. The manager never allows
+	// clearing these fields, so this fallback cannot resurrect a deliberate
+	// deletion.
+	effective.BaseURL = firstNonEmptyValue(settings.EmbyURL, a.Config.Emby.BaseURL)
+	effective.APIKey = firstNonEmptyValue(settings.EmbyAPIKey, a.Config.Emby.APIKey)
+	effective.UserID = firstNonEmptyValue(settings.EmbyUserID, a.Config.Emby.UserID)
+	effective.WebhookToken = firstNonEmptyValue(settings.EmbyWebhookToken, a.Config.Emby.WebhookToken)
 	effective.AutoSync = settings.EmbyAutoSync
 	if settings.EmbySyncIntervalMin >= 5 {
 		effective.SyncIntervalMin = settings.EmbySyncIntervalMin
