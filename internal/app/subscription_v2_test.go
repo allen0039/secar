@@ -504,10 +504,25 @@ func TestEmbyHistoryDoesNotSuppressCurrentSubscription(t *testing.T) {
 		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
 			t.Fatal(err)
 		}
+		// The new connection has no trusted baseline yet, so its empty scoped read
+		// is not proof of absence and the first automatic push waits.
 		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
 		if item.State == subscription.ItemSkippedEmby {
 			t.Fatal("previous connection's active item suppressed the current subscription")
 		}
+		if item.State != subscription.ItemPendingReview || fake.AddCount() != 0 {
+			t.Fatalf("before baseline state=%q adds=%d, want pending_review/0", item.State, fake.AddCount())
+		}
+		if item.Metadata["waiting_reason"] != "emby_baseline_pending" {
+			t.Fatalf("waiting_reason = %#v", item.Metadata["waiting_reason"])
+		}
+		// Once the new connection has a trusted full baseline, the previous
+		// connection's history must still not suppress the delivery.
+		recordCompletedEmbyBaseline(t, application, nil)
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
 		if item.State != subscription.ItemPushed || fake.AddCount() != 1 {
 			t.Fatalf("state=%q adds=%d, want pushed/1", item.State, fake.AddCount())
 		}
