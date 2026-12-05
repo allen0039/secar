@@ -106,7 +106,7 @@ func TestSubscriptionNameOnlyUpdateKeepsSavedBehavior(t *testing.T) {
 		DeliveryTarget: subscription.DeliveryQB, SavePath: "/AV/keep",
 		SkipEmbyExisting: true, AutoPush: false, Notify: true,
 		UpgradeEnabled: true, UpgradeCutoffTier: 3, UpgradeCleanupMode: "keep", DelayHours: 48,
-		State: "running", Cursor: map[string]any{"page": 2},
+		State: subscription.StateWatch, Cursor: map[string]any{"page": 2},
 		NextRunAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 	}
 	if err := env.app.Store.SaveSubscription(ctx, &saved); err != nil {
@@ -119,7 +119,7 @@ func TestSubscriptionNameOnlyUpdateKeepsSavedBehavior(t *testing.T) {
 	// The drawer snapshot is now stale: a run advanced the scheduler state
 	// after the operator opened it.
 	advanced := saved
-	advanced.State = "idle"
+	advanced.State = subscription.StatePaused
 	advanced.Cursor = map[string]any{"page": 9}
 	advanced.NextRunAt = time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	lastRun := time.Date(2026, 1, 3, 4, 5, 6, 0, time.UTC)
@@ -160,8 +160,8 @@ func TestSubscriptionNameOnlyUpdateKeepsSavedBehavior(t *testing.T) {
 		t.Fatalf("conditions = %#v", reloaded.Conditions)
 	}
 	// The stale drawer payload must not rewind the scheduler.
-	if reloaded.State != "idle" || reloaded.Cursor["page"] != float64(9) {
-		t.Fatalf("scheduler state/cursor = %q/%#v, want idle/page 9", reloaded.State, reloaded.Cursor)
+	if reloaded.State != subscription.StatePaused || reloaded.Cursor["page"] != float64(9) {
+		t.Fatalf("scheduler state/cursor = %q/%#v, want paused/page 9", reloaded.State, reloaded.Cursor)
 	}
 	if !reloaded.NextRunAt.Equal(advanced.NextRunAt) {
 		t.Fatalf("next_run_at = %s, want %s", reloaded.NextRunAt, advanced.NextRunAt)

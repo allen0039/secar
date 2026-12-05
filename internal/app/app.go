@@ -476,7 +476,7 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 	// links is a legitimate empty result and stays successful.
 	if summary.Resources == 0 && summary.Posts > 0 && summary.FailedPosts == summary.Posts {
 		return outcome, fmt.Errorf(
-			"sehuatang sync failed at %s after %d posts and 0 resources: all threads were unavailable or denied",
+			"sehuatang sync failed at %s after %d posts and 0 resources: no resource was extracted (all threads were unavailable or denied)",
 			stage, summary.Posts)
 	}
 	summary.Stage = "completed"
