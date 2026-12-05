@@ -392,13 +392,6 @@ func nonNilMediaSources(values []domain.EmbyMediaSource) []domain.EmbyMediaSourc
 	return values
 }
 
-func nonNilStrings(values []string) []string {
-	if values == nil {
-		return []string{}
-	}
-	return values
-}
-
 func nonNilMap(values map[string]any) map[string]any {
 	if values == nil {
 		return map[string]any{}
