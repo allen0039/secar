@@ -70,6 +70,11 @@ type Settings struct {
 	EmbyLibraryIDs      []string          `json:"emby_library_ids,omitempty"`
 	EmbyLibraryNames    map[string]string `json:"emby_library_names,omitempty"`
 	EmbyAllowDelete     bool              `json:"emby_allow_delete"`
+	// EmbyConfigGeneration identifies one continuous operational Emby
+	// configuration period (enabled, connection and library scope). It is bumped
+	// whenever any of those change so a scan from an earlier period can never
+	// serve as a baseline after switching away and back.
+	EmbyConfigGeneration int64 `json:"emby_config_generation,omitempty"`
 	// EmbyWebhookVerifiedFor is a fingerprint of the URL and inbound token that
 	// a real callback was last accepted for. It is cleared when either changes,
 	// so a rotated token or a different server starts over as awaiting_callback.
@@ -715,6 +720,17 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 		next.EmbyWebhookVerifiedFor = ""
 		next.EmbyWebhookVerifiedAt = ""
 	}
+	// Any change to what the Emby connection actually monitors starts a new
+	// configuration period. Old scans may still describe the library, but they
+	// were taken under a different configuration and must not be trusted until
+	// the current period has its own complete scan.
+	if next.EmbyEnabled != m.current.EmbyEnabled ||
+		next.EmbyURL != m.current.EmbyURL ||
+		next.EmbyAPIKey != m.current.EmbyAPIKey ||
+		next.EmbyUserID != m.current.EmbyUserID ||
+		!sameLibraryIDs(next.EmbyLibraryIDs, m.current.EmbyLibraryIDs) {
+		next.EmbyConfigGeneration = m.current.EmbyConfigGeneration + 1
+	}
 	if next.JavDBAppBaseURL != m.current.JavDBAppBaseURL ||
 		next.JavDBAppKey != m.current.JavDBAppKey ||
 		next.JavDBAppUsername != m.current.JavDBAppUsername ||
@@ -823,7 +839,11 @@ func (m *Manager) Reset(ctx context.Context) (View, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	_ = m.store.DeleteSetting(ctx, DBKey)
-	m.current = m.bootstrap
+	next := m.bootstrap
+	// Returning to bootstrap settings is still a configuration change: scans
+	// from the period that was just discarded must not become trusted again.
+	next.EmbyConfigGeneration = m.current.EmbyConfigGeneration + 1
+	m.current = next
 	m.loadWarning = ""
 	return makeView(m.current, ""), nil
 }
@@ -988,6 +1008,32 @@ func normalizeIDs(values []string) []string {
 		out = append(out, value)
 	}
 	return out
+}
+
+// sameLibraryIDs compares two already-normalized library scopes as sets, so a
+// console save that only reorders the same ids is not a configuration change.
+func sameLibraryIDs(left, right []string) bool {
+	leftSet := map[string]bool{}
+	for _, id := range left {
+		if id = strings.TrimSpace(id); id != "" {
+			leftSet[id] = true
+		}
+	}
+	rightSet := map[string]bool{}
+	for _, id := range right {
+		if id = strings.TrimSpace(id); id != "" {
+			rightSet[id] = true
+		}
+	}
+	if len(leftSet) != len(rightSet) {
+		return false
+	}
+	for id := range leftSet {
+		if !rightSet[id] {
+			return false
+		}
+	}
+	return true
 }
 
 func isMissingTableOrSetting(err error) bool {

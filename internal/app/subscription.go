@@ -56,6 +56,10 @@ func (a *App) runSubscription(ctx context.Context, id string, progress func(int,
 	}
 	run.Scanned = len(movies)
 	baseline := item.State == subscription.StateNew && subscriptionBaselineApplies(item.Kind)
+	// One settings snapshot and its baseline readiness serve the whole batch:
+	// every movie's active read and the "confirmed absent" decision must come
+	// from the same Emby configuration.
+	emby := a.embyEvaluationSnapshot(ctx)
 	for index, movie := range movies {
 		if err := ctx.Err(); err != nil {
 			return finish(err)
@@ -66,8 +70,8 @@ func (a *App) runSubscription(ctx context.Context, id string, progress func(int,
 		if resourceErr != nil {
 			return finish(resourceErr)
 		}
-		activeEmby, _ := a.ActiveEmbyItemsForMovie(ctx, movie.ID)
-		evaluation, evalErr := a.evaluateSubscriptionMovie(ctx, *item, movie, resources, activeEmby, baseline, item.Notify)
+		activeEmby, _ := a.activeEmbyItemsForMovie(ctx, movie.ID, emby.scope)
+		evaluation, evalErr := a.evaluateSubscriptionMovie(ctx, *item, movie, resources, activeEmby, emby, baseline, item.Notify)
 		if evalErr != nil {
 			return finish(evalErr)
 		}

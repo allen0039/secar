@@ -175,6 +175,128 @@ func TestEmbyScopeNarrowingNeverRemovesUnscannedLibrary(t *testing.T) {
 	}
 }
 
+func TestEmbyTrustedBaselineRequiresNonAnomalousCompleteScan(t *testing.T) {
+	t.Run("first complete scan of a new scope is trusted", func(t *testing.T) {
+		fixture := newEmbyScanFixture()
+		fixture.libraries["lib-a"] = []emby.Item{
+			{ID: "emby-base-1", Name: "BASE-001", Type: "Movie", Path: "/media/BASE-001.mkv"},
+		}
+		application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
+		ctx := context.Background()
+		result, err := application.SyncEmby(ctx)
+		if err != nil || result.Run.Status != "completed" {
+			t.Fatalf("first sync = %#v err=%v", result, err)
+		}
+		if !result.Run.TrustedBaseline {
+			t.Fatalf("complete first scan was not trusted: %#v", result.Run)
+		}
+		if ready, reason := application.EmbyScopeBaselineReady(ctx); !ready {
+			t.Fatalf("complete first scan left the scope unready: %s", reason)
+		}
+	})
+
+	t.Run("abnormal empty scan is not a baseline", func(t *testing.T) {
+		fixture := newEmbyScanFixture()
+		application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
+		ctx := context.Background()
+		// Only a webhook-observed row exists; the library scan then returns an
+		// empty page. That must not be able to declare the library empty.
+		if err := application.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
+			EmbyID: "emby-webhook-only-1", Name: "WEB-001", Code: "WEB-001",
+			LibraryID: "lib-a", Status: "active",
+			ConnectionFingerprint: application.EmbyConnectionFingerprint(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		result, err := application.SyncEmby(ctx)
+		if err != nil || result.Run.Status != "completed" {
+			t.Fatalf("empty sync = %#v err=%v", result, err)
+		}
+		if !result.BreakerTripped {
+			t.Fatalf("empty scan did not trip the removal breaker: %#v", result.Run)
+		}
+		if result.Run.TrustedBaseline {
+			t.Fatalf("abnormal empty scan became a trusted baseline: %#v", result.Run)
+		}
+		if ready, reason := application.EmbyScopeBaselineReady(ctx); ready {
+			t.Fatalf("abnormal empty scan unlocked the scope (reason=%q)", reason)
+		}
+	})
+
+	t.Run("genuinely empty library is trusted", func(t *testing.T) {
+		fixture := newEmbyScanFixture()
+		application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
+		ctx := context.Background()
+		result, err := application.SyncEmby(ctx)
+		if err != nil || result.Run.Status != "completed" {
+			t.Fatalf("empty-library sync = %#v err=%v", result, err)
+		}
+		if !result.Run.TrustedBaseline {
+			t.Fatalf("a legal empty library was not trusted: %#v", result.Run)
+		}
+		if ready, reason := application.EmbyScopeBaselineReady(ctx); !ready {
+			t.Fatalf("legal empty library left the scope unready: %s", reason)
+		}
+	})
+}
+
+// A scan is only proof of absence for the configuration period it ran in.
+// Switching A→B→A without ever scanning B must not make A's old scan unlock the
+// scope again; a fresh complete scan of A does.
+func TestEmbyBaselineDoesNotSurviveConfigurationRoundTrip(t *testing.T) {
+	fixture := newEmbyScanFixture()
+	fixture.libraries["lib-a"] = []emby.Item{
+		{ID: "emby-a-rt", Name: "RT-001", Type: "Movie", Path: "/media/RT-001.mkv"},
+	}
+	application := newEmbySyncTestApp(t, fixture, []string{"lib-a"})
+	ctx := context.Background()
+	baseURL := application.EffectiveEmbySettings().BaseURL
+	if result, err := application.SyncEmby(ctx); err != nil || !result.Run.TrustedBaseline {
+		t.Fatalf("baseline sync = %#v err=%v", result, err)
+	}
+	if ready, reason := application.EmbyScopeBaselineReady(ctx); !ready {
+		t.Fatalf("baseline scope is not ready: %s", reason)
+	}
+
+	// Switch to B and back before B is ever scanned.
+	if _, err := application.Integrations.Update(ctx, integrations.Update{
+		EmbyURL: "http://emby-b.roundtrip.test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.Integrations.Update(ctx, integrations.Update{
+		EmbyURL: baseURL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ready, reason := application.EmbyScopeBaselineReady(ctx); ready {
+		t.Fatalf("round-tripped configuration reused an old scan (reason=%q)", reason)
+	}
+	if result, err := application.SyncEmby(ctx); err != nil || !result.Run.TrustedBaseline {
+		t.Fatalf("fresh scan after round trip = %#v err=%v", result, err)
+	}
+	if ready, reason := application.EmbyScopeBaselineReady(ctx); !ready {
+		t.Fatalf("fresh scan did not restore readiness: %s", reason)
+	}
+
+	// Disabling Emby imposes no Emby-based decision; re-enabling starts a new
+	// period and requires its own complete scan.
+	disabled := false
+	if _, err := application.Integrations.Update(ctx, integrations.Update{EmbyEnabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	if ready, reason := application.EmbyScopeBaselineReady(ctx); !ready {
+		t.Fatalf("disabled Emby was not ready: %s", reason)
+	}
+	enabled := true
+	if _, err := application.Integrations.Update(ctx, integrations.Update{EmbyEnabled: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	if ready, reason := application.EmbyScopeBaselineReady(ctx); ready {
+		t.Fatalf("re-enabled Emby reused an old scan (reason=%q)", reason)
+	}
+}
+
 func TestEmbyPartialScanIsNeverABaseline(t *testing.T) {
 	fixture := newEmbyScanFixture()
 	fixture.libraries["lib-a"] = []emby.Item{
@@ -335,6 +457,9 @@ func TestEmbyAnomalousDecreaseUsesScannedScopeDenominator(t *testing.T) {
 	}
 	if !result.BreakerTripped || result.Run.RemovedItems != 0 {
 		t.Fatalf("anomalous decrease was not deferred: %#v", result.Run)
+	}
+	if result.Run.TrustedBaseline {
+		t.Fatalf("an anomalous decrease became a trusted baseline: %#v", result.Run)
 	}
 	if global, err := application.Store.ActiveEmbyItemCount(ctx); err != nil || global < 200 {
 		t.Fatalf("global active count = %d err=%v; the test would not distinguish the scoped denominator", global, err)

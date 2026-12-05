@@ -70,17 +70,32 @@ func effectiveCD2SaveRoot(root string) string {
 // startMovieUpgrade snapshots the old version, delivers the new one into an
 // isolated tier folder and records a waiting_emby cleanup. The old version is
 // never touched here.
-func (a *App) startMovieUpgrade(ctx context.Context, sub subscription.Subscription, existing *subscription.Item, movie domain.Movie, resource domain.Resource, profile quality.Profile, activeEmby []domain.EmbyItem) (*domain.UpgradeCleanup, error) {
+func (a *App) startMovieUpgrade(ctx context.Context, sub subscription.Subscription, existing *subscription.Item, movie domain.Movie, resource domain.Resource, profile quality.Profile, activeEmby []domain.EmbyItem, evidence embyEvaluationScope) (*domain.UpgradeCleanup, error) {
 	if existing == nil {
 		return nil, errors.New("upgrade requires an existing subscription item")
 	}
 	// Bind the old-version snapshot to the exact Emby connection and library
-	// scope that observed it. Verification and every deletion layer later
-	// require the live configuration to still match these values; a snapshot
-	// without them could otherwise act on a same-id item in another server.
-	scope := a.embyScopeSnapshot()
+	// scope that observed it. The snapshot must be the one that produced
+	// activeEmby, never a fresh read: otherwise old evidence from connection A
+	// could be persisted as belonging to B and every later check would trust
+	// the wrong binding.
+	scope := evidence.scope
 	if !scope.configured || scope.fingerprint == "" {
 		return nil, errors.New("升级清理需要已启用且可识别的 Emby 连接")
+	}
+	if !a.embyScopeStillCurrent(scope) {
+		// The settings changed after the evidence was read. Do not push the new
+		// version or persist a cleanup whose old snapshot belongs to another
+		// live configuration; the next run can re-evaluate from scratch.
+		return nil, errUpgradeCleanupChanged
+	}
+	for _, item := range activeEmby {
+		if item.ConnectionFingerprint != scope.fingerprint {
+			return nil, errors.New("升级旧版证据与当前 Emby 连接不一致")
+		}
+		if len(scope.libraryIDs) > 0 && !scope.libraryAllowed(item.LibraryID) {
+			return nil, errors.New("升级旧版证据不在当前 Emby 媒体库范围内")
+		}
 	}
 	oldTier := existing.CurrentTier
 	if oldTier <= 0 {
@@ -512,15 +527,19 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 			setUpgradeLayerResult(report, "cd2", "skipped_merged_version")
 			break
 		}
-		if !scopeStillCurrent("CloudDrive2") {
-			return cleanup, nil
-		}
 		service, serviceErr := a.CD2Service(ctx)
 		if serviceErr != nil {
 			failed = true
 			setUpgradeLayerResult(report, "cd2", "failed")
 			report["cd2_error"] = proxy.RedactText(serviceErr.Error())
 			break
+		}
+		// Recheck the connection at the closest point before the actual delete,
+		// after the client is built. The durable marker is written only once the
+		// check has passed, so an abort here never looks like a sent delete.
+		if !scopeStillCurrent("CloudDrive2") {
+			_ = service.Close()
+			return cleanup, nil
 		}
 		// The marker is durable before the external delete: a crash between the
 		// call and the result write leaves a state recovery can reconcile.
@@ -759,15 +778,18 @@ func (a *App) ExecuteUpgradeCleanup(ctx context.Context, cleanupID string) (*dom
 			if _, liveOK := ensureLive("qB"); !liveOK {
 				return cleanup, nil
 			}
-			if !scopeStillCurrent("qB") {
-				return cleanup, nil
-			}
 			service, serviceErr := a.QBittorrentService()
 			if serviceErr != nil {
 				failed = true
 				setUpgradeLayerResult(report, "qb", "failed")
 				report["qb_error"] = proxy.RedactText(serviceErr.Error())
 			} else {
+				// Recheck immediately before the actual torrent delete, after the
+				// client is built and before the durable "deleting" marker, so an
+				// abort here is never mistaken for an attempted delete.
+				if !scopeStillCurrent("qB") {
+					return cleanup, nil
+				}
 				setUpgradeLayerResult(report, "qb", "deleting")
 				if err := persistProgress(); err != nil {
 					return nil, fmt.Errorf("persist upgrade cleanup progress: %w", err)

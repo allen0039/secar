@@ -376,6 +376,56 @@ func TestExplicitlyEmptyFlareSolverrStaysDisabled(t *testing.T) {
 	}
 }
 
+func TestEmbyConfigGenerationTracksOperationalChanges(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(ctx, &memorySettingStore{}, config.Defaults())
+	generation := func() int64 { return mgr.Settings().EmbyConfigGeneration }
+
+	base := generation()
+	enabled := true
+	if _, err := mgr.Update(ctx, Update{
+		EmbyEnabled: &enabled, EmbyURL: "http://emby.local:8096",
+		EmbyAPIKey: "{{SECRET_9f2ka7b1}}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterConnect := generation()
+	if afterConnect <= base {
+		t.Fatalf("connection change did not start a new period: %d -> %d", base, afterConnect)
+	}
+	// A re-save of the same operational values must not start a new period.
+	if _, err := mgr.Update(ctx, Update{
+		EmbyEnabled: &enabled, EmbyURL: "http://emby.local:8096/",
+		EmbyAPIKey: "{{SECRET_9f2ka7b1}}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := generation(); got != afterConnect {
+		t.Fatalf("same-value save changed generation: %d -> %d", afterConnect, got)
+	}
+	// The inbound webhook token is not part of what is monitored.
+	if _, err := mgr.Update(ctx, Update{EmbyWebhookToken: "{{SECRET_2bc4d9e0}}"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := generation(); got != afterConnect {
+		t.Fatalf("webhook token change bumped generation: %d -> %d", afterConnect, got)
+	}
+	// Library scope is operational; reordering the same ids is not.
+	if _, err := mgr.Update(ctx, Update{EmbyLibraryIDs: []string{"lib-b", "lib-a"}}); err != nil {
+		t.Fatal(err)
+	}
+	afterScope := generation()
+	if afterScope <= afterConnect {
+		t.Fatalf("scope change did not start a new period: %d -> %d", afterConnect, afterScope)
+	}
+	if _, err := mgr.Update(ctx, Update{EmbyLibraryIDs: []string{"lib-a", "lib-b"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := generation(); got != afterScope {
+		t.Fatalf("reordered scope changed generation: %d -> %d", afterScope, got)
+	}
+}
+
 func TestEmbyWebhookVerificationIsScopedAndMonotonic(t *testing.T) {
 	ctx := context.Background()
 	mgr := NewManager(ctx, &memorySettingStore{}, config.Defaults())

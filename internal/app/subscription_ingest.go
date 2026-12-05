@@ -263,6 +263,7 @@ func (a *App) OnResourcesIngested(ctx context.Context, movieIDs []string, resour
 
 	resourceMap := map[string][]domain.Resource{}
 	embyMap := map[string][]domain.EmbyItem{}
+	emby := a.embyEvaluationSnapshot(ctx)
 	for index := range movies {
 		movie := movies[index]
 		if !needed[movie.ID] {
@@ -275,7 +276,7 @@ func (a *App) OnResourcesIngested(ctx context.Context, movieIDs []string, resour
 			continue
 		}
 		resourceMap[movie.ID] = resources
-		if embyItems, embyErr := a.ActiveEmbyItemsForMovie(ctx, movie.ID); embyErr == nil {
+		if embyItems, embyErr := a.activeEmbyItemsForMovie(ctx, movie.ID, emby.scope); embyErr == nil {
 			embyMap[movie.ID] = embyItems
 		}
 	}
@@ -308,7 +309,7 @@ func (a *App) OnResourcesIngested(ctx context.Context, movieIDs []string, resour
 			return
 		}
 		handled[key] = true
-		if _, err := a.evaluateSubscriptionMovie(ctx, *sub, movie, resourceMap[movie.ID], embyMap[movie.ID], false, sub.Notify); err != nil {
+		if _, err := a.evaluateSubscriptionMovie(ctx, *sub, movie, resourceMap[movie.ID], embyMap[movie.ID], emby, false, sub.Notify); err != nil {
 			a.Logger.Warn("subscription evaluation failed", "subscription_id", sub.ID,
 				"movie_id", movie.ID, "error", proxy.RedactText(err.Error()))
 		}
@@ -362,7 +363,7 @@ func (a *App) OnResourcesIngested(ctx context.Context, movieIDs []string, resour
 // evaluateSubscriptionMovie applies the shared lifecycle rules to one movie for
 // one subscription. It returns an error only for persistence failures; delivery
 // failures become a pending_review item so the operator can retry.
-func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Subscription, movie domain.Movie, resources []domain.Resource, activeEmby []domain.EmbyItem, baseline bool, notify bool) (*subscriptionEvaluation, error) {
+func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Subscription, movie domain.Movie, resources []domain.Resource, activeEmby []domain.EmbyItem, emby embyEvaluationScope, baseline bool, notify bool) (*subscriptionEvaluation, error) {
 	matched, matchReasons := sub.MatchMovie(movie)
 	evaluation := &subscriptionEvaluation{Matched: matched}
 	if !matched {
@@ -470,13 +471,23 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 	}
 	desiredTier := int(profile.Tier)
 	// An empty scoped Emby read is only proof of absence after a trusted
-	// completed baseline for this exact connection and library scope. Until then,
-	// Emby-dependent automatic decisions (dedupe and upgrades) wait in visible
-	// pending review instead of downloading a movie the library may already hold.
+	// complete baseline for this exact connection, configuration period and
+	// library scope. Until then, Emby-dependent automatic decisions wait in
+	// visible pending review instead of downloading a movie the library may
+	// already hold.
+	//
+	// A positive in-scope hit is reliable evidence on its own: an ordinary
+	// de-duplication can skip immediately. An automatic upgrade may not: a
+	// single webhook-observed record is not a complete old-version snapshot, so
+	// it also waits for the trusted baseline.
 	embyPendingReason := ""
-	if len(activeEmby) == 0 && (sub.SkipEmbyExisting || sub.UpgradeEnabled) {
-		if ready, reason := a.EmbyScopeBaselineReady(ctx); !ready {
-			embyPendingReason = reason
+	if sub.UpgradeEnabled {
+		if !emby.baselineReady {
+			embyPendingReason = emby.baselineReason
+		}
+	} else if sub.SkipEmbyExisting && len(activeEmby) == 0 {
+		if !emby.baselineReady {
+			embyPendingReason = emby.baselineReason
 		}
 	}
 
@@ -570,7 +581,7 @@ func (a *App) evaluateSubscriptionMovie(ctx context.Context, sub subscription.Su
 			item.Metadata["upgrade_pending"] = true
 			return evaluation, save(subscription.ItemPendingReview)
 		}
-		cleanup, upgradeErr := a.startMovieUpgrade(ctx, sub, existing, movie, *best, profile, activeEmby)
+		cleanup, upgradeErr := a.startMovieUpgrade(ctx, sub, existing, movie, *best, profile, activeEmby, emby)
 		if upgradeErr != nil {
 			a.Logger.Warn("subscription upgrade delivery failed", "subscription_id", sub.ID,
 				"movie_id", movie.ID, "error", proxy.RedactText(upgradeErr.Error()))
@@ -658,6 +669,7 @@ func (a *App) ProcessDueDelayedSubscriptionItems(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	emby := a.embyEvaluationSnapshot(ctx)
 	for index := range items {
 		subItem := items[index]
 		sub, subErr := a.Store.SubscriptionByID(ctx, subItem.SubscriptionID)
@@ -679,8 +691,8 @@ func (a *App) ProcessDueDelayedSubscriptionItems(ctx context.Context) error {
 		if resourceErr != nil {
 			continue
 		}
-		activeEmby, _ := a.ActiveEmbyItemsForMovie(ctx, movie.ID)
-		if _, evalErr := a.evaluateSubscriptionMovie(ctx, *sub, *movie, resources, activeEmby, false, sub.Notify); evalErr != nil {
+		activeEmby, _ := a.activeEmbyItemsForMovie(ctx, movie.ID, emby.scope)
+		if _, evalErr := a.evaluateSubscriptionMovie(ctx, *sub, *movie, resources, activeEmby, emby, false, sub.Notify); evalErr != nil {
 			a.Logger.Warn("due delayed item evaluation failed", "subscription_id", sub.ID,
 				"movie_id", movie.ID, "error", proxy.RedactText(evalErr.Error()))
 		}
@@ -823,8 +835,10 @@ func (a *App) ActOnSubscriptionItem(ctx context.Context, subscriptionID, itemKey
 		if err != nil {
 			return nil, err
 		}
-		activeEmby, _ := a.ActiveEmbyItemsForMovie(ctx, movie.ID)
-		if _, err := a.evaluateSubscriptionMovie(ctx, *sub, *movie, resources, activeEmby, false, sub.Notify); err != nil {
+		embyScope := a.embyEvaluationSnapshot(ctx)
+		activeEmby, _ := a.activeEmbyItemsForMovie(ctx, movie.ID, embyScope.scope)
+		if _, err := a.evaluateSubscriptionMovie(ctx, *sub, *movie, resources, activeEmby,
+			embyScope, false, sub.Notify); err != nil {
 			return nil, err
 		}
 		return a.Store.SubscriptionItemByKey(ctx, subscriptionID, itemKey)
@@ -853,13 +867,14 @@ func (a *App) ActOnSubscriptionItem(ctx context.Context, subscriptionID, itemKey
 		// A console-confirmed upgrade must go through the snapshotted upgrade
 		// path, never a plain delivery that would lose the old-version record.
 		if upgradePending, _ := item.Metadata["upgrade_pending"].(bool); upgradePending && sub.UpgradeEnabled {
-			activeEmby, _ := a.ActiveEmbyItemsForMovie(ctx, movie.ID)
+			embyScope := a.embyEvaluationSnapshot(ctx)
+			activeEmby, _ := a.activeEmbyItemsForMovie(ctx, movie.ID, embyScope.scope)
 			profile := quality.ClassifyResource(*movie, *resource)
 			if item.Metadata == nil {
 				item.Metadata = map[string]any{}
 			}
 			item.Metadata["upgrade_pending"] = false
-			if _, upgradeErr := a.startMovieUpgrade(ctx, *sub, item, *movie, *resource, profile, activeEmby); upgradeErr != nil {
+			if _, upgradeErr := a.startMovieUpgrade(ctx, *sub, item, *movie, *resource, profile, activeEmby, embyScope); upgradeErr != nil {
 				return nil, upgradeErr
 			}
 			return a.Store.SubscriptionItemByKey(ctx, subscriptionID, itemKey)

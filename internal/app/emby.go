@@ -63,7 +63,12 @@ type embyScopeSnapshot struct {
 	settings    config.Emby
 	fingerprint string
 	libraryIDs  []string
-	configured  bool
+	// configGeneration is the operational settings period the snapshot was
+	// taken in. Baseline readiness requires a trusted scan from this exact
+	// period, so switching connection or scope and back does not reuse an old
+	// scan.
+	configGeneration int64
+	configured       bool
 }
 
 func (a *App) embyScopeSnapshot() embyScopeSnapshot {
@@ -80,6 +85,7 @@ func (a *App) embyScopeSnapshot() embyScopeSnapshot {
 		settings := a.Integrations.Settings()
 		snapshot.settings = a.effectiveEmbySettings(settings)
 		snapshot.libraryIDs = append([]string(nil), settings.EmbyLibraryIDs...)
+		snapshot.configGeneration = settings.EmbyConfigGeneration
 	}
 	snapshot.fingerprint = embyConnectionFingerprint(snapshot.settings)
 	snapshot.configured = snapshot.settings.Enabled &&
@@ -271,6 +277,12 @@ func (a *App) EmbyLibraryScope() []string {
 	return append([]string(nil), a.embyScopeSnapshot().libraryIDs...)
 }
 
+// EmbyConfigGeneration returns the current operational Emby configuration
+// period. Fixtures and diagnostics use it to attribute a trusted baseline.
+func (a *App) EmbyConfigGeneration() int64 {
+	return a.embyScopeSnapshot().configGeneration
+}
+
 // ActiveEmbyItemsForMovie returns the active Emby snapshots that belong to the
 // current connection and monitored scope. Operational decisions (subscriptions,
 // upgrade cleanup) must use this instead of the historical, unfiltered store
@@ -278,30 +290,54 @@ func (a *App) EmbyLibraryScope() []string {
 // nothing about what B's library contains. A disabled or unconfigured
 // integration has no operational evidence at all.
 func (a *App) ActiveEmbyItemsForMovie(ctx context.Context, movieID string) ([]domain.EmbyItem, error) {
-	snapshot := a.embyScopeSnapshot()
-	if !snapshot.configured || snapshot.fingerprint == "" {
+	return a.activeEmbyItemsForMovie(ctx, movieID, a.embyScopeSnapshot())
+}
+
+func (a *App) activeEmbyItemsForMovie(ctx context.Context, movieID string, scope embyScopeSnapshot) ([]domain.EmbyItem, error) {
+	if !scope.configured || scope.fingerprint == "" {
 		return nil, nil
 	}
-	return a.Store.EmbyItemsForMovieInScope(ctx, movieID, snapshot.fingerprint, snapshot.libraryIDs)
+	return a.Store.EmbyItemsForMovieInScope(ctx, movieID, scope.fingerprint, scope.libraryIDs)
+}
+
+// embyEvaluationScope couples one settings snapshot with the baseline readiness
+// computed from that same snapshot. A subscription batch captures it once so an
+// active-item read and the "confirmed absent" decision can never be stitched
+// together from two different configurations.
+type embyEvaluationScope struct {
+	scope          embyScopeSnapshot
+	baselineReady  bool
+	baselineReason string
+}
+
+func (a *App) embyEvaluationSnapshot(ctx context.Context) embyEvaluationScope {
+	scope := a.embyScopeSnapshot()
+	ready, reason := a.embyBaselineReady(ctx, scope)
+	return embyEvaluationScope{scope: scope, baselineReady: ready, baselineReason: reason}
 }
 
 // EmbyScopeBaselineReady reports whether the enabled Emby connection has a
-// completed, scope-known scan for exactly its current library scope. Until one
-// exists, an empty scoped lookup only means "not observed yet": subscriptions
-// must not treat it as proof that the movie is absent. A disabled integration
-// is always ready because it imposes no Emby-based decision.
+// trusted complete scan for exactly its current configuration period and
+// library scope. Until one exists, an empty scoped lookup only means "not
+// observed yet": subscriptions must not treat it as proof that the movie is
+// absent. A disabled integration is always ready because it imposes no
+// Emby-based decision.
 func (a *App) EmbyScopeBaselineReady(ctx context.Context) (bool, string) {
+	return a.embyBaselineReady(ctx, a.embyScopeSnapshot())
+}
+
+func (a *App) embyBaselineReady(ctx context.Context, snapshot embyScopeSnapshot) (bool, string) {
 	if a == nil {
 		return true, ""
 	}
-	snapshot := a.embyScopeSnapshot()
 	if !snapshot.configured {
 		return true, ""
 	}
 	if snapshot.fingerprint == "" {
 		return false, "emby_baseline_pending"
 	}
-	ready, err := a.Store.HasCompletedEmbySyncBaseline(ctx, snapshot.fingerprint, snapshot.libraryIDs)
+	ready, err := a.Store.HasTrustedEmbyBaseline(ctx, snapshot.fingerprint,
+		snapshot.libraryIDs, snapshot.configGeneration)
 	if err != nil {
 		// A failed check is not proof of absence; hold the automatic action.
 		a.Logger.Warn("Emby baseline check failed", "error", proxy.RedactText(err.Error()))
@@ -373,10 +409,16 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 	run := &store.EmbySyncRun{
 		Status: "running", StartedAt: time.Now().UTC(),
 		ConnectionFingerprint: snapshot.fingerprint,
+		ConfigGeneration:      snapshot.configGeneration,
 	}
 	if err := a.Store.CreateEmbySyncRun(ctx, run); err != nil {
 		return nil, err
 	}
+	// A scan whose result looks implausible (empty while the scope has known
+	// items, or a mass disappearance) may still finish as "completed", but it
+	// must never become the trusted baseline that turns an empty read into
+	// "confirmed absent".
+	baselineUnreliable := false
 	finish := func(cause error) (*EmbySyncResult, error) {
 		finished := time.Now().UTC()
 		run.FinishedAt = &finished
@@ -388,6 +430,7 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 		} else if run.Status == "" || run.Status == "running" {
 			run.Status = "completed"
 		}
+		run.TrustedBaseline = cause == nil && run.Status == "completed" && !baselineUnreliable
 		_ = a.Store.FinishEmbySyncRun(context.WithoutCancel(ctx), run)
 		stats, _ := a.Store.EmbyStats(context.WithoutCancel(ctx))
 		return &EmbySyncResult{Run: *run, Stats: stats}, cause
@@ -564,6 +607,13 @@ func (a *App) SyncEmby(ctx context.Context) (*EmbySyncResult, error) {
 			// scanned library scope or connection is unknown/changed, or because
 			// an implausibly large share of the scanned scope vanished at once.
 			breaker = true
+			if reason == "empty_scan" || reason == "anomalous_decrease" {
+				// The run itself is untrustworthy as a first baseline: an abnormal
+				// empty page or mass disappearance cannot prove the library is
+				// empty. A complete first scan of a new connection/scope is still a
+				// valid baseline, so the other deferral reasons do not apply here.
+				baselineUnreliable = true
+			}
 			a.Logger.Warn("Emby sync deferred removal detection",
 				"reason", reason, "active_items", activeBefore,
 				"candidates", candidates, "run", run.ID)

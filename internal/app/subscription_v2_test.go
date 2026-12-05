@@ -578,8 +578,9 @@ func recordCompletedEmbyBaseline(t *testing.T, application *App, libraryIDs []st
 	}
 	now := time.Now().UTC()
 	run := &store.EmbySyncRun{
-		Status: "completed", ScopeKnown: true,
+		Status: "completed", ScopeKnown: true, TrustedBaseline: true,
 		ConnectionFingerprint: fingerprint,
+		ConfigGeneration:      application.EmbyConfigGeneration(),
 		LibraryIDs:            append([]string(nil), libraryIDs...),
 		StartedAt:             now, FinishedAt: &now,
 	}
@@ -717,6 +718,52 @@ func TestSubscriptionDefersUntilEmbyBaseline(t *testing.T) {
 		item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
 		if item.State != subscription.ItemUpgrading || fake.AddCount() != 1 {
 			t.Fatalf("post-baseline upgrade state=%q adds=%d", item.State, fake.AddCount())
+		}
+	})
+
+	t.Run("upgrade with a single observed item", func(t *testing.T) {
+		application, _, _ := newJavDBTestApp(t)
+		fake := testqb.New()
+		defer fake.Close()
+		configureSubscriptionQB(t, application, fake)
+		configureSubscriptionEmby(t, application)
+		ctx := context.Background()
+		const code = "SSIS-204"
+		movie := seedSubscriptionMovie(t, application, code)
+		// A webhook observed exactly one item of the current connection. That is
+		// not a complete inventory, so an automatic upgrade must still wait.
+		if err := application.Store.UpsertEmbyItem(ctx, &domain.EmbyItem{
+			EmbyID: "emby-webhook-ssis-204", Name: code, Code: code,
+			MovieID: movie.ID, VersionTier: 1, Status: "active",
+			ConnectionFingerprint: application.EmbyConnectionFingerprint(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedSubscriptionResource(t, application, movie, code+" 中文字幕 1080p")
+		sub := createUpgradeSubscription(t, application, code, func(sub *subscription.Subscription) {
+			sub.DeliveryTarget = subscription.DeliveryQB
+			sub.SavePath = "/downloads/2026/" + code
+		})
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item := subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemPendingReview || fake.AddCount() != 0 {
+			t.Fatalf("observed-item pre-baseline state=%q adds=%d", item.State, fake.AddCount())
+		}
+		if deferred, _ := item.Metadata["upgrade_pending"].(bool); !deferred {
+			t.Fatalf("observed-item upgrade was not deferred: %#v", item.Metadata)
+		}
+		if item.Metadata["waiting_reason"] != "emby_baseline_pending" {
+			t.Fatalf("observed-item waiting reason = %#v", item.Metadata["waiting_reason"])
+		}
+		recordCompletedEmbyBaseline(t, application, nil)
+		if _, err := application.RunSubscription(ctx, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		item = subscriptionItemByMovie(t, application, sub.ID, movie.ID)
+		if item.State != subscription.ItemUpgrading || fake.AddCount() != 1 {
+			t.Fatalf("observed-item post-baseline state=%q adds=%d", item.State, fake.AddCount())
 		}
 	})
 }

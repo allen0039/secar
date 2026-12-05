@@ -308,8 +308,9 @@ func newUpgradeTestEnv(t *testing.T) *upgradeTestEnv {
 	// pre-baseline behavior use newJavDBTestApp and configure Emby directly.
 	baselineAt := time.Now().UTC()
 	if err := application.Store.CreateEmbySyncRun(context.Background(), &store.EmbySyncRun{
-		Status: "completed", ScopeKnown: true,
+		Status: "completed", ScopeKnown: true, TrustedBaseline: true,
 		ConnectionFingerprint: application.EmbyConnectionFingerprint(),
+		ConfigGeneration:      application.EmbyConfigGeneration(),
 		StartedAt:             baselineAt, FinishedAt: &baselineAt,
 	}); err != nil {
 		t.Fatal(err)
@@ -2472,9 +2473,12 @@ func TestUpgradeStartQBRecordsDeliveryPathToken(t *testing.T) {
 	if err := env.app.Store.UpsertSubscriptionItem(ctx, existing); err != nil {
 		t.Fatal(err)
 	}
+	embyScope := env.app.embyEvaluationSnapshot(ctx)
 	cleanup, err := env.app.startMovieUpgrade(ctx, *sub, existing, *movie, *newResource,
 		quality.Profile{Tier: quality.TierZhSub, HasZhSub: true},
-		[]domain.EmbyItem{{EmbyID: "emby-old-126", VersionTier: 1, Path: "/mnt/nas/SSIS-126/v1_base/a.strm"}})
+		[]domain.EmbyItem{{EmbyID: "emby-old-126", VersionTier: 1,
+			ConnectionFingerprint: embyScope.scope.fingerprint,
+			Path:                  "/mnt/nas/SSIS-126/v1_base/a.strm"}}, embyScope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2546,7 +2550,8 @@ func TestUpgradeStartWithReusedDeliveryJobWaitsWithoutIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleanup, err := env.app.startMovieUpgrade(ctx, *sub, existing, *movie, *newResource,
-		quality.Profile{Tier: quality.TierZhSub, HasZhSub: true}, []domain.EmbyItem{*oldItem})
+		quality.Profile{Tier: quality.TierZhSub, HasZhSub: true}, []domain.EmbyItem{*oldItem},
+		env.app.embyEvaluationSnapshot(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2604,6 +2609,63 @@ func TestEffectiveCD2SaveRootMatchesServiceDefaults(t *testing.T) {
 		if got := effectiveCD2SaveRoot(input); got != want {
 			t.Fatalf("effectiveCD2SaveRoot(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+// An upgrade must bind the old-version evidence with the snapshot that produced
+// it. If the live connection changed between the scoped read and the upgrade
+// start, starting must fail before pushing or persisting a cleanup: A's old ids
+// and paths must never be rewritten as belonging to B.
+func TestUpgradeStartRefusesEvidenceFromAnotherConnection(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	ctx := context.Background()
+	qb := env.configureQB(t, false)
+	code := "SSIS-128"
+	movie := seedUpgradeMovie(t, env.app, code)
+	oldResource := seedUpgradeResource(t, env.app, movie, code+" 1080p", "")
+	newResource := seedUpgradeResource(t, env.app, movie, code+" 中文字幕 1080p", "103")
+	sub := createUpgradeSubscription(t, env.app, code, func(sub *subscription.Subscription) {
+		sub.DeliveryTarget = subscription.DeliveryQB
+		sub.SavePath = "/downloads/2026/" + code
+	})
+	seedUpgradeEmbyItem(t, env.app, movie, "emby-old-128", 1, "/mnt/nas/"+code+"/v1_base/a.strm")
+	// Capture the evidence exactly as a subscription evaluation does: one
+	// snapshot, one scoped read.
+	embyScope := env.app.embyEvaluationSnapshot(ctx)
+	activeEmby, err := env.app.activeEmbyItemsForMovie(ctx, movie.ID, embyScope.scope)
+	if err != nil || len(activeEmby) == 0 {
+		t.Fatalf("old-version evidence = %#v err=%v", activeEmby, err)
+	}
+	existing := &subscription.Item{
+		SubscriptionID: sub.ID, ItemKey: "movie:" + movie.ID, MovieID: movie.ID,
+		Code: movie.NormalizedCode, State: subscription.ItemCompleted,
+		CurrentTier: 1, ResourceID: oldResource.ID,
+	}
+	if err := env.app.Store.UpsertSubscriptionItem(ctx, existing); err != nil {
+		t.Fatal(err)
+	}
+	// The operator switches to connection B before the upgrade starts.
+	if _, err := env.app.Integrations.Update(ctx, integrations.Update{
+		EmbyAPIKey: "{{SECRET_k3m9x2b7}}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.startMovieUpgrade(ctx, *sub, existing, *movie, *newResource,
+		quality.Profile{Tier: quality.TierZhSub, HasZhSub: true}, activeEmby, embyScope); err == nil {
+		t.Fatal("upgrade started with old-connection evidence under a new connection")
+	}
+	if cleanups, err := env.app.Store.ListUpgradeCleanups(ctx, "", 100); err != nil || len(cleanups) != 0 {
+		t.Fatalf("cleanup rows after refused start = %d err=%v", len(cleanups), err)
+	}
+	if added := qb.addedPaths(); len(added) != 0 {
+		t.Fatalf("refused upgrade still pushed new versions: %v", added)
+	}
+	reloaded, err := env.app.Store.SubscriptionItemByKey(ctx, sub.ID, "movie:"+movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.State != subscription.ItemCompleted {
+		t.Fatalf("refused upgrade changed the item state to %q", reloaded.State)
 	}
 }
 

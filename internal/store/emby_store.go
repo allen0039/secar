@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -511,10 +512,19 @@ type EmbySyncRun struct {
 	// ConnectionFingerprint identifies the Emby connection (URL, credentials
 	// and user) this run scanned. An empty value is a legacy run and can never
 	// serve as a deletion baseline for a current connection.
-	ConnectionFingerprint string     `json:"-"`
-	Error                 string     `json:"error,omitempty"`
-	StartedAt             time.Time  `json:"started_at"`
-	FinishedAt            *time.Time `json:"finished_at,omitempty"`
+	ConnectionFingerprint string `json:"-"`
+	// ConfigGeneration is the operational Emby configuration period that
+	// produced the run. A scan only proves absence for the exact period it was
+	// started in, so switching connection A→B→A cannot reuse A's old scan.
+	ConfigGeneration int64 `json:"-"`
+	// TrustedBaseline marks a complete, non-anomalous scan: no failed library,
+	// no cancellation, no configuration change, and no implausible empty or
+	// mass-removal result. Only these rows may make an empty scoped read mean
+	// "confirmed absent".
+	TrustedBaseline bool       `json:"-"`
+	Error           string     `json:"error,omitempty"`
+	StartedAt       time.Time  `json:"started_at"`
+	FinishedAt      *time.Time `json:"finished_at,omitempty"`
 }
 
 func (s *Store) CreateEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
@@ -531,12 +541,14 @@ func (s *Store) CreateEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO emby_sync_runs(id, status, scanned, matched, created_movies,
 			added_items, updated_items, removed_items, error_text, started_at, finished_at,
-			library_ids_json, library_scope_known, connection_fingerprint)
-		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14)
+			library_ids_json, library_scope_known, connection_fingerprint,
+			config_generation, scope_key, trusted_baseline)
+		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17)
 	`, run.ID, run.Status, run.Scanned, run.Matched, run.CreatedMovies,
 		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error),
 		run.StartedAt.UTC(), run.FinishedAt, string(libraryIDs), run.ScopeKnown,
-		strings.TrimSpace(run.ConnectionFingerprint))
+		strings.TrimSpace(run.ConnectionFingerprint), run.ConfigGeneration,
+		EmbyScopeKey(run.LibraryIDs), run.TrustedBaseline)
 	return mapError(err)
 }
 
@@ -550,45 +562,53 @@ func (s *Store) FinishEmbySyncRun(ctx context.Context, run *EmbySyncRun) error {
 		UPDATE emby_sync_runs SET status=$2, scanned=$3, matched=$4,
 			created_movies=$5, added_items=$6, updated_items=$7, removed_items=$8,
 			error_text=$9, finished_at=$10, library_ids_json=$11::jsonb,
-			library_scope_known=$12, connection_fingerprint=$13 WHERE id=$1
+			library_scope_known=$12, connection_fingerprint=$13,
+			config_generation=$14, scope_key=$15, trusted_baseline=$16 WHERE id=$1
 	`, run.ID, run.Status, run.Scanned, run.Matched, run.CreatedMovies,
 		run.AddedItems, run.UpdatedItems, run.RemovedItems, nullable(run.Error),
 		finished, string(libraryIDs), run.ScopeKnown,
-		strings.TrimSpace(run.ConnectionFingerprint))
+		strings.TrimSpace(run.ConnectionFingerprint), run.ConfigGeneration,
+		EmbyScopeKey(run.LibraryIDs), run.TrustedBaseline)
 	return mapError(err)
 }
 
-// HasCompletedEmbySyncBaseline reports whether a completed, scope-known scan of
-// exactly this connection and library scope exists. Until it does, an empty
-// scoped read means "not yet observed", not "confirmed absent", so callers must
-// not use it as evidence that a movie is missing from Emby.
-func (s *Store) HasCompletedEmbySyncBaseline(ctx context.Context, connectionFingerprint string, libraryIDs []string) (bool, error) {
+// EmbyScopeKey canonicalizes a library scope for storage and indexed lookup. An
+// empty scope (scan every library) is distinct from a legacy row whose scope
+// was never recorded, because those rows keep the empty key but are not
+// trusted baselines.
+func EmbyScopeKey(libraryIDs []string) string {
+	set := normalizedStringSet(libraryIDs)
+	if len(set) == 0 {
+		return ""
+	}
+	values := make([]string, 0, len(set))
+	for value := range set {
+		values = append(values, value)
+	}
+	sort.Strings(values)
+	return strings.Join(values, "\x1f")
+}
+
+// HasTrustedEmbyBaseline reports whether one complete, trustworthy scan exists
+// for exactly this connection, configuration generation and library scope.
+// Until it does, an empty scoped read means "not yet observed", not "confirmed
+// absent". The existence check is a single indexed row lookup so a subscription
+// batch never parses historical runs per candidate.
+func (s *Store) HasTrustedEmbyBaseline(ctx context.Context, connectionFingerprint string, libraryIDs []string, configGeneration int64) (bool, error) {
 	connectionFingerprint = strings.TrimSpace(connectionFingerprint)
 	if connectionFingerprint == "" {
 		return false, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT library_ids_json::text FROM emby_sync_runs
-		WHERE status = 'completed' AND library_scope_known
-			AND connection_fingerprint = $1
-		ORDER BY started_at DESC LIMIT 200`, connectionFingerprint)
-	if err != nil {
-		return false, mapError(err)
-	}
-	defer rows.Close()
-	want := normalizedStringSet(libraryIDs)
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return false, mapError(err)
-		}
-		var scanned []string
-		_ = json.Unmarshal([]byte(raw), &scanned)
-		if equalStringSets(normalizedStringSet(scanned), want) {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM emby_sync_runs
+			WHERE trusted_baseline AND status = 'completed'
+				AND connection_fingerprint = $1
+				AND config_generation = $2
+				AND scope_key = $3
+		)`, connectionFingerprint, configGeneration, EmbyScopeKey(libraryIDs)).Scan(&exists)
+	return exists, mapError(err)
 }
 
 func normalizedStringSet(values []string) map[string]bool {
@@ -599,18 +619,6 @@ func normalizedStringSet(values []string) map[string]bool {
 		}
 	}
 	return out
-}
-
-func equalStringSets(left, right map[string]bool) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for value := range left {
-		if !right[value] {
-			return false
-		}
-	}
-	return true
 }
 
 // PreviousCompletedEmbySyncRun returns the latest completed run other than
