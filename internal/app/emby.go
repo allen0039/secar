@@ -51,8 +51,7 @@ func (a *App) EffectiveEmbySettings() config.Emby {
 // console login. It is evaluated per request so saving a token in the console
 // enables the exemption immediately.
 func (a *App) EmbyWebhookEnabled() bool {
-	effective := a.EffectiveEmbySettings()
-	return effective.Enabled && strings.TrimSpace(effective.WebhookToken) != ""
+	return strings.TrimSpace(a.EffectiveEmbySettings().WebhookToken) != ""
 }
 
 func (a *App) EmbyClient() (*emby.Client, error) {

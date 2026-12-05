@@ -168,8 +168,16 @@ func TestEmbyConfiguredUsesRuntimeSettings(t *testing.T) {
 	if !env.app.EmbyConfigured() {
 		t.Fatal("runtime-enabled Emby settings were reported as unconfigured")
 	}
+	if env.app.EmbyWebhookEnabled() {
+		t.Fatal("webhook was exempted without a configured token")
+	}
+	if _, err := env.app.Integrations.Update(context.Background(), integrations.Update{
+		EmbyWebhookToken: "runtime-webhook-token",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if !env.app.EmbyWebhookEnabled() {
-		t.Fatal("runtime-enabled Emby webhook was not exempted")
+		t.Fatal("runtime webhook token was not honored")
 	}
 	disabled := false
 	if _, err := env.app.Integrations.Update(context.Background(), integrations.Update{
@@ -179,9 +187,6 @@ func TestEmbyConfiguredUsesRuntimeSettings(t *testing.T) {
 	}
 	if env.app.EmbyConfigured() {
 		t.Fatal("disabled Emby integration was reported as configured")
-	}
-	if env.app.EmbyWebhookEnabled() {
-		t.Fatal("disabled Emby integration still exempted its webhook")
 	}
 }
 
