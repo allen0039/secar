@@ -30,12 +30,16 @@ import (
 )
 
 type Server struct {
-	App      *app.App
-	Logger   *slog.Logger
-	Version  string
-	Probe    func(context.Context, proxy.Settings) error
-	csrfName string
-	csrfTTL  time.Duration
+	App     *app.App
+	Logger  *slog.Logger
+	Version string
+	Probe   func(context.Context, proxy.Settings) error
+	// ConnectivityProbe powers the per-target connectivity dialog. It is a field
+	// so tests can stub it without touching the network; the real implementation
+	// only ever probes targets from the server-side catalog.
+	ConnectivityProbe func(context.Context, proxy.Settings, string) (app.ConnectivityResult, error)
+	csrfName          string
+	csrfTTL           time.Duration
 	// uploadSlots is a global concurrency budget for the multipart upload
 	// endpoints. A valid session can otherwise hold many slow connections.
 	uploadSlots chan struct{}
@@ -46,12 +50,13 @@ func NewServer(application *app.App, logger *slog.Logger) *Server {
 		logger = slog.Default()
 	}
 	server := &Server{
-		App:         application,
-		Logger:      logger,
-		Version:     application.Config.App.Version,
-		csrfName:    "mgb_csrf",
-		csrfTTL:     12 * time.Hour,
-		uploadSlots: make(chan struct{}, maxConcurrentUploads),
+		App:               application,
+		Logger:            logger,
+		Version:           application.Config.App.Version,
+		csrfName:          "mgb_csrf",
+		csrfTTL:           12 * time.Hour,
+		uploadSlots:       make(chan struct{}, maxConcurrentUploads),
+		ConnectivityProbe: application.ProbeConnectivity,
 	}
 	server.Probe = application.ProbeSettings
 	return server
@@ -118,6 +123,8 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Put("/settings/proxy", s.putProxySettings)
 		apiRouter.Post("/settings/proxy/test", s.testProxySettings)
 		apiRouter.Post("/settings/proxy/reset", s.resetProxySettings)
+		apiRouter.Get("/settings/proxy/targets", s.getProxyTargets)
+		apiRouter.Post("/settings/proxy/connectivity", s.probeProxyConnectivity)
 		apiRouter.Get("/sources", s.listSources)
 		apiRouter.Post("/sources/{id}/sync", s.syncSource)
 		apiRouter.Get("/rankings", s.listRankings)

@@ -49,7 +49,9 @@
       </label>
 
       <div class="actions">
-        <button id="test" type="button">测试连接</button>
+        <button id="test" type="button">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5"/><path d="M7 8h10v3a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></svg>连通性测试
+        </button>
         <button id="save" type="submit" class="primary">保存配置</button>
       </div>
 
@@ -63,7 +65,10 @@
         </summary>
         <div class="advanced-body">
           <section class="advanced-block">
-            <h3>分源路由</h3>
+            <div class="advanced-head">
+              <h3>分源路由</h3>
+              <button class="text-button" type="button" data-open-connectivity>测试各分源连通性</button>
+            </div>
             <p class="advanced-hint">为单个数据源指定出口；仅「单独代理」需要填写地址。</p>
             <div id="sources" class="source-list"></div>
           </section>
@@ -105,6 +110,29 @@
       </div>
     </form>
   </main>
+
+  <dialog id="proxy-connectivity-dialog" class="connectivity-dialog" aria-labelledby="connectivity-title">
+    <header class="connectivity-head">
+      <span class="connectivity-head-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></svg>
+      </span>
+      <h2 id="connectivity-title">网络连通性测试</h2>
+      <div class="connectivity-head-actions">
+        <button id="connectivity-test-all" class="small-button" type="button">全部测试</button>
+        <button id="connectivity-close" class="icon-button" type="button" aria-label="关闭连通性测试">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+    </header>
+    <div class="connectivity-context">
+      <p id="connectivity-scope" class="connectivity-scope">正在读取测试目标…</p>
+      <p id="connectivity-summary" class="connectivity-summary" role="status" aria-live="polite"></p>
+      <p id="connectivity-error" class="callout is-warn" hidden></p>
+    </div>
+    <div id="connectivity-list" class="connectivity-list" role="list"></div>
+    <p class="connectivity-note">点击右侧按钮可单独测试对应线路；若返回「可达（HTTP 403）」说明代理网络已通，仅受站点验证限制。测试不会修改或保存当前配置。</p>
+  </dialog>
+
   <script src="/settings/proxy.ts" type="module"></script>
 </body>
 </html>

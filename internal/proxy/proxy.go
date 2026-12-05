@@ -87,6 +87,17 @@ func (s *Snapshot) TransportFor(sourceID string) (*http.Transport, string, error
 	return transport, s.transportsInfo[sourceID].Mode, nil
 }
 
+// CloseIdleConnections releases the idle pool of every transport a probe
+// snapshot created, so a one-off connectivity check does not hold sockets open.
+func (s *Snapshot) CloseIdleConnections() {
+	if s == nil {
+		return
+	}
+	for _, transport := range s.transports {
+		transport.CloseIdleConnections()
+	}
+}
+
 type Registry struct {
 	current atomic.Pointer[Snapshot]
 	buildMu sync.Mutex
@@ -330,6 +341,31 @@ func noProxyFunc(rawProxy string, noProxy []string) func(*url.URL) (bool, error)
 		}
 		return proxied == nil, nil
 	}
+}
+
+// ShouldProxyURL reports whether a request to targetURL would actually leave
+// through rawProxy, i.e. the proxy is set and no_proxy does not bypass it.
+// Connectivity probes use it to distinguish "the flag is on" from "this host
+// really travels through the proxy".
+func ShouldProxyURL(rawProxy string, noProxy []string, targetURL string) (bool, error) {
+	if strings.TrimSpace(rawProxy) == "" {
+		return false, nil
+	}
+	target, err := url.Parse(targetURL)
+	if err != nil || target.Host == "" {
+		return false, errors.New("no_proxy evaluation failed: target URL is invalid")
+	}
+	bypass, err := noProxyFunc(rawProxy, noProxy)(target)
+	if err != nil {
+		return false, err
+	}
+	return !bypass, nil
+}
+
+// BuildProbeTransport exposes the transport builder for one-off probes that need
+// a route the registry does not hold (the global baseline target).
+func BuildProbeTransport(rawProxy string, noProxy []string, connectTimeout time.Duration) (*http.Transport, error) {
+	return buildTransport(rawProxy, noProxy, connectTimeout)
 }
 
 func ValidateSettings(settings Settings) error {

@@ -1065,3 +1065,74 @@ func TestManagerHotSwapKeepsInFlightRequestOnOldTransport(t *testing.T) {
 	}
 	t.Logf("revision=%d old_inflight_ok=true new_proxy_hits=1", snapshot.Revision)
 }
+
+func TestShouldProxyURLHonoursNoProxyAndEmptyProxy(t *testing.T) {
+	cases := []struct {
+		name     string
+		rawProxy string
+		noProxy  []string
+		target   string
+		want     bool
+	}{
+		{name: "no proxy configured", rawProxy: "", target: "https://example.test/path", want: false},
+		{name: "proxied", rawProxy: "http://127.0.0.1:7890", target: "https://example.test/path", want: true},
+		{name: "bypassed by host", rawProxy: "http://127.0.0.1:7890", noProxy: []string{"example.test"}, target: "https://example.test/path", want: false},
+		{name: "bypassed by cidr", rawProxy: "http://127.0.0.1:7890", noProxy: []string{"10.0.0.0/8"}, target: "http://10.1.2.3:8080", want: false},
+		{name: "loopback always bypasses", rawProxy: "http://127.0.0.1:7890", target: "http://127.0.0.1:9000", want: false},
+	}
+	for _, tc := range cases {
+		got, err := ShouldProxyURL(tc.rawProxy, tc.noProxy, tc.target)
+		if err != nil {
+			t.Fatalf("%s: unexpected error %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Fatalf("%s: ShouldProxyURL = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if _, err := ShouldProxyURL("http://127.0.0.1:7890", nil, "not-a-url"); err == nil {
+		t.Fatal("an unparsable target should fail closed")
+	}
+}
+
+func TestBuildProbeTransportRejectsInvalidProxyURL(t *testing.T) {
+	transport, err := BuildProbeTransport("", nil, time.Second)
+	if err != nil || transport == nil {
+		t.Fatalf("direct probe transport err=%v", err)
+	}
+	if transport.Proxy != nil {
+		t.Fatal("a direct probe transport must not carry a proxy function")
+	}
+	transport.CloseIdleConnections()
+
+	if _, err := BuildProbeTransport("ftp://proxy.example:21", nil, time.Second); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("invalid proxy scheme err = %v", err)
+	}
+	// The error must never echo the credential-bearing URL.
+	_, err = BuildProbeTransport("http://probe-user:"+randomToken(t)+"@proxy.example:not-a-port", nil, time.Second)
+	if err == nil {
+		t.Fatal("expected an error for a malformed proxy URL")
+	}
+	if strings.Contains(err.Error(), "probe-user") {
+		t.Fatalf("transport build error leaked the proxy user: %v", err)
+	}
+}
+
+func TestSnapshotCloseIdleConnectionsReleasesEveryTransport(t *testing.T) {
+	settings := testSettings("", map[string]string{
+		"avfan": ModeDirect, "sehuatang": ModeDirect, "qbittorrent": ModeDirect,
+	}, nil, nil)
+	registry, err := NewRegistry(settings, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := registry.Build(settings, "probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Closing twice must stay safe so a probe can defer it and also clean up on
+	// an early error path.
+	snapshot.CloseIdleConnections()
+	snapshot.CloseIdleConnections()
+	var nilSnapshot *Snapshot
+	nilSnapshot.CloseIdleConnections()
+}

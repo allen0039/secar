@@ -38,6 +38,8 @@
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></symbol>
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4h10.5L19 7.5V20H5z"/><path d="M9 4v5h6V4"/><path d="M8.5 15h7"/></symbol>
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5"/><path d="M7 8h10v3a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></symbol>
   </svg>
 
   <header class="topbar">
@@ -786,7 +788,7 @@
           </div>
           <div class="setting-actions">
             <button id="proxy-test" class="button" type="button">
-              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>测试连接
+              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>连通性测试
             </button>
             <button id="proxy-save" class="button primary" type="submit">
               <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
@@ -802,7 +804,10 @@
             </summary>
             <div class="settings-advanced-body">
               <div class="settings-advanced-block">
-                <h3>分源路由</h3>
+                <div class="settings-advanced-head">
+                  <h3>分源路由</h3>
+                  <button class="text-button" type="button" data-open-connectivity>测试各分源连通性</button>
+                </div>
                 <p class="settings-advanced-hint">为单个数据源指定出口；仅「单独代理」需要填写地址。</p>
                 <div id="proxy-sources" class="proxy-source-list"></div>
               </div>
@@ -1179,6 +1184,30 @@
         <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
       </button>
     </div>
+  </dialog>
+
+  <dialog id="proxy-connectivity-dialog" class="connectivity-dialog" aria-labelledby="connectivity-title">
+    <header class="connectivity-head">
+      <span class="connectivity-head-icon" aria-hidden="true">
+        <svg class="icon"><use href="#i-monitor"/></svg>
+      </span>
+      <h2 id="connectivity-title">网络连通性测试</h2>
+      <div class="connectivity-head-actions">
+        <button id="connectivity-test-all" class="button subtle small-button" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>全部测试
+        </button>
+        <button id="connectivity-close" class="icon-button" type="button" aria-label="关闭连通性测试">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </div>
+    </header>
+    <div class="connectivity-context">
+      <p id="connectivity-scope" class="connectivity-scope">正在读取测试目标…</p>
+      <p id="connectivity-summary" class="connectivity-summary" role="status" aria-live="polite"></p>
+      <p id="connectivity-error" class="settings-callout is-warn" hidden></p>
+    </div>
+    <div id="connectivity-list" class="connectivity-list" role="list"></div>
+    <p class="connectivity-note">点击右侧按钮可单独测试对应线路；若返回「可达（HTTP 403）」说明代理网络已通，仅受站点验证限制。测试不会修改或保存当前配置。</p>
   </dialog>
 
   <div id="collection-drawer-backdrop" class="drawer-backdrop" hidden></div>

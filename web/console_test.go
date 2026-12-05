@@ -553,7 +553,7 @@ func TestConsoleSettingsScriptKeepsPerCardSaves(t *testing.T) {
 		`function updateProxyAdvancedBadge()`,
 		`q("#proxy-lock-alert").hidden = !locked;`,
 		`q("#proxy-load-alert").hidden = !data.load_warning;`,
-		`if (node.id !== "proxy-test") node.disabled = locked;`,
+		`if (node.id === "proxy-test" || node.hasAttribute("data-open-connectivity")) continue;`,
 		// The proxy card is addressed by its data attribute; #proxy-form no
 		// longer exists, and referencing it threw before init() could finish.
 		`q('[data-settings-card="proxy"]').addEventListener("submit",`,
@@ -740,6 +740,264 @@ func TestSettingsScriptSelectorsMatchMarkup(t *testing.T) {
 		if len(missing) > 0 {
 			sort.Strings(missing)
 			t.Fatalf("%s selects ids absent from %s: %s", tc.script, tc.page, strings.Join(missing, ", "))
+		}
+	}
+}
+
+func TestConsoleAndProxyConnectivityModal(t *testing.T) {
+	consolePage, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyPage, err := Files.ReadFile("settings/proxy.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"console/index.html", string(consolePage)},
+		{"settings/proxy.html", string(proxyPage)},
+	} {
+		for _, want := range []string{
+			`id="proxy-connectivity-dialog"`,
+			`id="connectivity-list"`,
+			`id="connectivity-test-all"`,
+			`id="connectivity-close"`,
+			`id="connectivity-summary"`,
+			`id="connectivity-error"`,
+			`data-open-connectivity`,
+			`网络连通性测试`,
+		} {
+			if !strings.Contains(tc.body, want) {
+				t.Fatalf("%s is missing connectivity modal markup %q", tc.name, want)
+			}
+		}
+		// The entry buttons keep their ids while switching to the new label.
+		if !strings.Contains(tc.body, `连通性测试`) {
+			t.Fatalf("%s does not label the entry button 连通性测试", tc.name)
+		}
+	}
+
+	consoleScript, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyScript, err := Files.ReadFile("settings/proxy.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"console/app.js", string(consoleScript)},
+		{"settings/proxy.ts", string(proxyScript)},
+	} {
+		for _, want := range []string{
+			// Only catalog target ids travel to the server; URLs never do.
+			`"/api/settings/proxy/targets"`,
+			`"/api/settings/proxy/connectivity"`,
+			`connectivity-run-btn`,
+			`AbortController`,
+			`.abort()`,
+			// Opening the raw modal, not a fake drawer.
+			`showModal()`,
+			// The locked state must not send a draft.
+			`draft:`,
+		} {
+			if !strings.Contains(tc.body, want) {
+				t.Fatalf("%s is missing connectivity logic %q", tc.name, want)
+			}
+		}
+		for _, unwanted := range []string{
+			// A single-target probe must never accept a frontend URL.
+			`body: { target: targetId, url`,
+			`"/api/settings/proxy/test"`,
+		} {
+			if strings.Contains(tc.body, unwanted) {
+				t.Fatalf("%s still issues the legacy single-probe call %q", tc.name, unwanted)
+			}
+		}
+	}
+	// The console must run three probes at a time and abort on close.
+	if !strings.Contains(string(consoleScript), "Math.min(3, queue.length)") {
+		t.Fatal("console connectivity dialog does not cap concurrency at three")
+	}
+	if !strings.Contains(string(proxyScript), "Math.min(3, queue.length)") {
+		t.Fatal("proxy page connectivity dialog does not cap concurrency at three")
+	}
+	// invalid_proxy_config must stop the batch and report once.
+	if !strings.Contains(string(consoleScript), `error?.code === "invalid_proxy_config"`) {
+		t.Fatal("console connectivity dialog does not special-case an invalid draft")
+	}
+	if !strings.Contains(string(proxyScript), `error.code === "invalid_proxy_config"`) {
+		t.Fatal("proxy page connectivity dialog does not special-case an invalid draft")
+	}
+	// The global Escape handler must yield to the native dialog.
+	if !strings.Contains(string(consoleScript), `q("#proxy-connectivity-dialog")?.open`) {
+		t.Fatal("console Escape handler does not skip the connectivity dialog")
+	}
+
+	for _, tc := range []struct {
+		name string
+		file string
+	}{
+		{"console/app.css", "console/app.css"},
+		{"settings/proxy.css", "settings/proxy.css"},
+	} {
+		css, err := Files.ReadFile(tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			`.connectivity-dialog`, `.connectivity-row`, `.connectivity-avatar`,
+			`.conn-dot`, `.conn-dot.is-ok`, `.conn-dot.is-failed`, `.connectivity-run-btn`,
+		} {
+			if !strings.Contains(string(css), want) {
+				t.Fatalf("%s is missing connectivity styles %q", tc.name, want)
+			}
+		}
+	}
+}
+
+// TestConnectivityDialogRegressionGuards pins the behaviours the first round of
+// acceptance caught: summary arithmetic, route labelling, icon rendering and the
+// abort/single-row interplay all live in plain JS, so they are guarded by markup
+// asserts that would fail if the logic drifted back.
+func TestConnectivityDialogRegressionGuards(t *testing.T) {
+	consoleScript, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyScript, err := Files.ReadFile("settings/proxy.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	console := string(consoleScript)
+	proxy := string(proxyScript)
+
+	// 5. idle/testing are unfinished, and reachable/degraded are counted so the
+	// summary cannot claim "已完成 N / N" the instant the dialog opens.
+	for _, tc := range []struct {
+		name   string
+		body   string
+		finish string
+	}{
+		{"console/app.js", console, `status && status !== "idle" && status !== "testing"`},
+		{"settings/proxy.ts", proxy, `state && state !== "idle" && state !== "testing"`},
+	} {
+		for _, want := range []string{
+			tc.finish,
+			`可达 ${reachable}`,
+			`异常 ${degraded}`,
+			`失败 ${failed}`,
+		} {
+			if !strings.Contains(tc.body, want) {
+				t.Fatalf("%s summary logic is missing %q", tc.name, want)
+			}
+		}
+	}
+	// 5c. Unconfigured rows start grey, never idle-then-flash.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"console/app.js", console},
+		{"settings/proxy.ts", proxy},
+	} {
+		if !strings.Contains(tc.body, `if (target.configured === false) setConnectivityRow(target.id, { status: "unconfigured", message: "未配置" });`) {
+			t.Fatalf("%s does not seed unconfigured rows as grey", tc.name)
+		}
+	}
+
+	// 8. via_proxy is authoritative; a no_proxy-bypassed custom route is direct.
+	wantRoute := `result.via_proxy ? (result.route_mode === "custom" ? "单独代理" : "经代理") : "直连"`
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"console/app.js", console},
+		{"settings/proxy.ts", proxy},
+	} {
+		if !strings.Contains(tc.body, wantRoute) {
+			t.Fatalf("%s route label logic is missing or inverted", tc.name)
+		}
+		if strings.Contains(tc.body, `result.via_proxy ? "经代理" : result.route_mode === "custom"`) {
+			t.Fatalf("%s still ships the inverted route label", tc.name)
+		}
+	}
+
+	// 6. The standalone page draws the bolt with the DOM API; innerHTML would be
+	// blocked by the CSP anyway.
+	if !strings.Contains(proxy, `document.createElementNS("http://www.w3.org/2000/svg", "svg")`) {
+		t.Fatal("settings/proxy.ts does not build the run-button icon via createElementNS")
+	}
+	if !strings.Contains(proxy, `M13 2 4 14h6l-1 8 9-12h-6z`) {
+		t.Fatal("settings/proxy.ts run button is missing the bolt path")
+	}
+	if !strings.Contains(proxy, "button.append(connectivityIcon())") {
+		t.Fatal("settings/proxy.ts never appends the icon to the run button")
+	}
+	if strings.Contains(proxy, "innerHTML") {
+		t.Fatal("settings/proxy.ts must not use innerHTML under the strict CSP")
+	}
+
+	// 7. Aborting must not paint rows red, and a single-row test must survive it.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"console/app.js", console},
+		{"settings/proxy.ts", proxy},
+	} {
+		for _, want := range []string{
+			`error?.name === "AbortError"`,
+			`function abortConnectivityRun()`,
+			`connectivity.controller = null;`,
+			`function probeSingleConnectivityTarget(targetId)`,
+			`if (!connectivity.controller || connectivity.controller.signal.aborted) {`,
+		} {
+			if !strings.Contains(tc.body, want) {
+				t.Fatalf("%s abort handling is missing %q", tc.name, want)
+			}
+		}
+		if strings.Contains(tc.body, `setConnectivityRow(targetId, { status: "failed", message: error?.message || "连接失败" });`) {
+			continue
+		}
+	}
+	// The per-row buttons must go through the single-probe path, not the raw runner.
+	if !strings.Contains(console, "probeSingleConnectivityTarget(target.id).catch(reportError)") {
+		t.Fatal("console row buttons still call the batch runner directly")
+	}
+	if !strings.Contains(proxy, "probeSingleConnectivityTarget(target.id).catch(") {
+		t.Fatal("proxy page row buttons still call the batch runner directly")
+	}
+	// The batch must not block the entry button and must re-enable test-all.
+	if !strings.Contains(console, "runAllConnectivityTests().catch(reportError);") {
+		t.Fatal("console open handler still awaits the whole batch")
+	}
+	if !strings.Contains(proxy, "runAllConnectivityTests().catch(") {
+		t.Fatal("proxy open handler still awaits the whole batch")
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"console/app.js", console},
+		{"settings/proxy.ts", proxy},
+	} {
+		if !strings.Contains(tc.body, `testAll.disabled = true;`) {
+			t.Fatalf("%s does not disable the test-all button during a batch", tc.name)
+		}
+		if !strings.Contains(tc.body, `testAll.disabled = false;`) {
+			t.Fatalf("%s does not re-enable the test-all button", tc.name)
+		}
+		// A stop path bumps the token, so the aborted batch's finally cannot
+		// restore the button; abortConnectivityRun has to do it.
+		if !strings.Contains(tc.body, `abortConnectivityRun`) || !strings.Contains(tc.body, `if (testAll) testAll.disabled = false;`) {
+			t.Fatalf("%s leaves the test-all button disabled after an abort", tc.name)
 		}
 	}
 }

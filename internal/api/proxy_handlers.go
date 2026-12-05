@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"mgb-light/internal/app"
 	"mgb-light/internal/fetch"
 	"mgb-light/internal/proxy"
 )
@@ -131,6 +132,61 @@ func (s *Server) resetProxySettings(w http.ResponseWriter, r *http.Request) {
 	}
 	token := s.ensureCSRF(w, r)
 	writeJSON(w, http.StatusOK, s.proxyView(token))
+}
+
+// proxyConnectivityRequest carries only a catalog target id plus an optional
+// unsaved draft. No URL is accepted here: the target id is the whole SSRF
+// boundary, so an unknown id is rejected rather than fetched.
+type proxyConnectivityRequest struct {
+	Target string       `json:"target"`
+	Draft  *proxyUpdate `json:"draft,omitempty"`
+}
+
+func (s *Server) getProxyTargets(w http.ResponseWriter, r *http.Request) {
+	token := s.ensureCSRF(w, r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"targets":    s.App.ConnectivityTargets(),
+		"csrf_token": token,
+	})
+}
+
+func (s *Server) probeProxyConnectivity(w http.ResponseWriter, r *http.Request) {
+	var request proxyConnectivityRequest
+	if err := decodeJSON(w, r, &request); err != nil && !errors.Is(err, io.EOF) {
+		writeRequestError(w, err, "invalid_json", "invalid connectivity probe body")
+		return
+	}
+	if strings.TrimSpace(request.Target) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_target", "target is required")
+		return
+	}
+	// A locked deployment must never let a client test a proxy that is not the
+	// one actually in force, so the draft is ignored there.
+	settings := s.App.ProxyManager.Settings()
+	if !s.App.ProxyManager.Locked() && request.Draft != nil {
+		candidate, err := s.settingsFromUpdate(*request.Draft)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_proxy_config", err.Error())
+			return
+		}
+		settings = candidate
+	}
+	probe := s.ConnectivityProbe
+	if probe == nil {
+		probe = s.App.ProbeConnectivity
+	}
+	result, err := probe(r.Context(), settings, request.Target)
+	if err != nil {
+		if errors.Is(err, app.ErrUnknownConnectivityTarget) {
+			writeError(w, http.StatusBadRequest, "invalid_target", "unknown connectivity target")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_proxy_config", err.Error())
+		return
+	}
+	// An unreachable site is still a successful measurement: the dialog renders
+	// the red row from status/message instead of an error envelope.
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) proxyView(token string) proxyView {

@@ -153,10 +153,11 @@ function populate(data) {
   else setStatus("未启用", "is-unconfigured");
 
   // Only form controls are disabled while locked: <details> stays expandable so
-  // a locked deployment can still be inspected, and #test keeps probing the
-  // currently active configuration.
+  // a locked deployment can still be inspected, and the connectivity entry
+  // points keep working because probing the effective config is read-only.
   for (const input of form.querySelectorAll("input, textarea, select, button")) {
-    if (input.id !== "test") input.disabled = locked;
+    if (input.id === "test" || input.hasAttribute("data-open-connectivity")) continue;
+    input.disabled = locked;
   }
   sourcesRoot.replaceChildren();
   const values = data.sources || {};
@@ -222,7 +223,12 @@ async function request(path, options = {}) {
   if (!response.ok) {
     const message = body?.error?.message || `请求失败（HTTP ${response.status}）`;
     const code = body?.error?.code || "request_failed";
-    throw new Error(`${code}: ${message}`);
+    const error = new Error(`${code}: ${message}`);
+    // The connectivity dialog keys its "one bad draft stops the batch" rule off
+    // this code, so it has to survive on the error object.
+    error.code = code;
+    error.status = response.status;
+    throw error;
   }
   return body;
 }
@@ -256,21 +262,343 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
-testButton.addEventListener("click", async () => {
-  testButton.disabled = true;
-  setNotice("正在用当前草稿探测代理连通性…");
-  try {
-    const result = await request("/api/settings/proxy/test", {
-      method: "POST",
-      body: JSON.stringify(payload()),
-    });
-    setNotice(`代理探测成功，耗时 ${result.latency_ms} ms；设置尚未修改。`, "is-ok");
-  } catch (error) {
-    setNotice(error.message, "is-error");
-  } finally {
-    testButton.disabled = false;
+// --- Connectivity dialog -------------------------------------------------
+// The catalog is fixed server-side; the browser only ever sends a target id, so
+// a compromised page cannot turn this dialog into an SSRF probe.
+const connectivityDialog = document.getElementById("proxy-connectivity-dialog");
+const connectivity = {
+  targets: [],
+  results: new Map(),
+  runToken: 0,
+  controller: null,
+};
+
+const connectivityStatusText = {
+  idle: "未测试",
+  testing: "测试中…",
+  unconfigured: "未配置",
+};
+
+function connectivityRouteHint(target) {
+  if (target.source_id === "global") return field("enabled").checked ? "经代理" : "直连";
+  const mode = field(`source-${target.source_id}-mode`)?.value || "inherit";
+  if (mode === "custom") return "单独代理";
+  if (mode === "direct") return "直连";
+  return field("enabled").checked ? "经代理" : "直连";
+}
+
+function connectivityScopeLabel() {
+  if (locked) return "代理已被环境锁定，正在测试当前生效配置";
+  if (!field("enabled").checked) return "正在测试当前表单草稿 · 全局代理未开启（直连）";
+  const address = field("url").value.trim();
+  return address ? `正在测试当前表单草稿 · 全局代理 ${address}` : "正在测试当前表单草稿 · 全局代理地址为空";
+}
+
+// connectivityIcon builds the bolt glyph with the DOM API instead of parsing a
+// markup string, which the strict CSP forbids anyway.
+function connectivityIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M13 2 4 14h6l-1 8 9-12h-6z");
+  svg.append(path);
+  return svg;
+}
+
+function connectivityRowNode(target) {
+  const row = document.createElement("div");
+  row.className = "connectivity-row";
+  row.dataset.targetId = target.id;
+  row.setAttribute("role", "listitem");
+
+  const avatar = document.createElement("span");
+  avatar.className = `connectivity-avatar tone-${target.id}`;
+  avatar.textContent = (target.name || target.id).trim().slice(0, 2).toUpperCase();
+  avatar.setAttribute("aria-hidden", "true");
+
+  const main = document.createElement("div");
+  main.className = "connectivity-main";
+  const top = document.createElement("div");
+  top.className = "connectivity-top";
+  const name = document.createElement("span");
+  name.className = "connectivity-name";
+  name.textContent = target.name;
+  const host = document.createElement("span");
+  host.className = "connectivity-host";
+  host.textContent = target.host || "—";
+  const route = document.createElement("span");
+  route.className = "connectivity-route";
+  route.textContent = connectivityRouteHint(target);
+  top.append(name, host, route);
+
+  const bottom = document.createElement("div");
+  bottom.className = "connectivity-bottom";
+  const dot = document.createElement("span");
+  dot.className = "conn-dot is-idle";
+  const status = document.createElement("span");
+  status.className = "connectivity-status";
+  status.textContent = connectivityStatusText.idle;
+  const latency = document.createElement("span");
+  latency.className = "connectivity-latency";
+  bottom.append(dot, status, latency);
+  main.append(top, bottom);
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "connectivity-run-btn";
+  button.setAttribute("aria-label", `测试 ${target.name}`);
+  button.title = "单独测试";
+  button.disabled = target.configured === false;
+  button.append(connectivityIcon());
+  button.addEventListener("click", () => {
+    probeSingleConnectivityTarget(target.id).catch((error) => setConnectivityError(error.message));
+  });
+
+  row.append(avatar, main, button);
+  return row;
+}
+
+function setConnectivityRow(targetId, update = {}) {
+  const row = connectivityDialog?.querySelector(`[data-target-id="${targetId}"]`);
+  if (!row) return;
+  const state = update.status || "idle";
+  const target = connectivity.targets.find((item) => item.id === targetId) || {};
+  const dot = row.querySelector(".conn-dot");
+  dot.className = `conn-dot is-${state}`;
+  const status = row.querySelector(".connectivity-status");
+  const latency = row.querySelector(".connectivity-latency");
+  if (state === "idle" || state === "testing" || state === "unconfigured") {
+    status.textContent = connectivityStatusText[state];
+    latency.textContent = "";
+  } else {
+    status.textContent = update.message || connectivityStatusText[state] || "";
+    latency.textContent = Number.isFinite(update.latencyMs) ? `${update.latencyMs} ms` : "";
   }
+  if (update.routeLabel) row.querySelector(".connectivity-route").textContent = update.routeLabel;
+  const button = row.querySelector(".connectivity-run-btn");
+  if (button) button.disabled = state === "testing" || target.configured === false;
+  if (update.status) connectivity.results.set(targetId, state);
+  updateConnectivitySummary();
+}
+
+function connectivityCount(state) {
+  return connectivity.targets.filter(
+    (target) => target.configured !== false && connectivity.results.get(target.id) === state,
+  ).length;
+}
+
+function updateConnectivitySummary() {
+  const summary = document.getElementById("connectivity-summary");
+  if (!summary) return;
+  const configured = connectivity.targets.filter((target) => target.configured !== false);
+  if (configured.length === 0) {
+    summary.textContent = "";
+    return;
+  }
+  // idle and testing are unfinished; counting idle claimed "已完成 N / N" on open.
+  const done = configured.filter((target) => {
+    const state = connectivity.results.get(target.id);
+    return state && state !== "idle" && state !== "testing";
+  });
+  let text = `已完成 ${done.length} / ${configured.length} · 正常 ${connectivityCount("ok")}`;
+  const reachable = connectivityCount("reachable");
+  if (reachable > 0) text += ` · 可达 ${reachable}`;
+  const degraded = connectivityCount("degraded");
+  if (degraded > 0) text += ` · 异常 ${degraded}`;
+  const failed = connectivityCount("failed");
+  if (failed > 0) text += ` · 失败 ${failed}`;
+  summary.textContent = text;
+}
+
+function setConnectivityError(message) {
+  const node = document.getElementById("connectivity-error");
+  if (!node) return;
+  node.textContent = message || "";
+  node.hidden = !message;
+}
+
+async function loadConnectivityTargets() {
+  const data = await request("/api/settings/proxy/targets");
+  csrfToken = data.csrf_token || csrfToken;
+  connectivity.targets = Array.isArray(data.targets) ? data.targets : [];
+  const list = document.getElementById("connectivity-list");
+  list.replaceChildren();
+  for (const target of connectivity.targets) list.append(connectivityRowNode(target));
+  connectivity.results.clear();
+  const scope = document.getElementById("connectivity-scope");
+  if (scope) scope.textContent = connectivityScopeLabel();
+  setConnectivityError("");
+  for (const target of connectivity.targets) {
+    // An unconfigured source never runs, so it starts grey rather than flashing
+    // "未测试" and then settling on "未配置".
+    if (target.configured === false) setConnectivityRow(target.id, { status: "unconfigured", message: "未配置" });
+    else setConnectivityRow(target.id, { status: "idle" });
+  }
+}
+
+// connectivityRowIsTesting reads the live row so a cancelled probe can be told
+// apart from a real failure and returned to idle instead of painted red.
+function connectivityRowIsTesting(targetId) {
+  const dot = connectivityDialog?.querySelector(`[data-target-id="${targetId}"] .conn-dot`);
+  return Boolean(dot?.classList.contains("is-testing"));
+}
+
+function connectivityResetTestingRows() {
+  for (const target of connectivity.targets) {
+    if (connectivityRowIsTesting(target.id)) setConnectivityRow(target.id, { status: "idle" });
+  }
+}
+
+// abortConnectivityRun invalidates the batch and clears the controller so the
+// next single-row test builds a fresh, unaborted signal.
+function abortConnectivityRun() {
+  connectivity.runToken += 1;
+  connectivity.controller?.abort();
+  connectivity.controller = null;
+  connectivityResetTestingRows();
+  // The aborted batch's finally skips its re-enable (the token moved), so restore
+  // the button here instead of leaving it disabled after a stop.
+  const testAll = document.getElementById("connectivity-test-all");
+  if (testAll) testAll.disabled = false;
+}
+
+async function runConnectivityTarget(targetId) {
+  const target = connectivity.targets.find((item) => item.id === targetId);
+  if (!target) return;
+  if (target.configured === false) {
+    setConnectivityRow(targetId, { status: "unconfigured", message: "未配置" });
+    return;
+  }
+  const runToken = connectivity.runToken;
+  const signal = connectivity.controller?.signal;
+  setConnectivityRow(targetId, { status: "testing" });
+  try {
+    const result = await request("/api/settings/proxy/connectivity", {
+      method: "POST",
+      signal,
+      body: JSON.stringify({ target: targetId, draft: locked ? null : payload() }),
+    });
+    if (runToken !== connectivity.runToken) return;
+    setConnectivityRow(targetId, {
+      status: result.status,
+      message: result.message,
+      latencyMs: result.latency_ms,
+      // via_proxy is the ground truth: a custom route bypassed by no_proxy is
+      // direct, not "单独代理".
+      routeLabel: result.via_proxy ? (result.route_mode === "custom" ? "单独代理" : "经代理") : "直连",
+    });
+  } catch (error) {
+    if (runToken !== connectivity.runToken) return;
+    // A cancellation is not a failure; otherwise aborted workers go red with
+    // "The user aborted a request".
+    if (error?.name === "AbortError") {
+      if (connectivityRowIsTesting(targetId)) setConnectivityRow(targetId, { status: "idle" });
+      return;
+    }
+    // One invalid draft invalidates every remaining row, so the batch stops and
+    // the dialog shows a single clear message instead of eleven duplicates.
+    if (error.code === "invalid_proxy_config") {
+      setConnectivityError(error.message);
+      abortConnectivityRun();
+      throw error;
+    }
+    setConnectivityRow(targetId, { status: "failed", message: error.message || "连接失败" });
+    throw error;
+  }
+}
+
+// The per-row button outlives a batch abort, so an edited draft can be re-probed
+// immediately instead of reusing a dead signal.
+async function probeSingleConnectivityTarget(targetId) {
+  if (!connectivity.controller || connectivity.controller.signal.aborted) {
+    connectivity.controller = new AbortController();
+    connectivity.runToken += 1;
+    setConnectivityError("");
+    const scope = document.getElementById("connectivity-scope");
+    if (scope) scope.textContent = connectivityScopeLabel();
+  }
+  await runConnectivityTarget(targetId);
+}
+
+// Three concurrent probes keep the dialog responsive without saturating the proxy.
+async function runAllConnectivityTests() {
+  const runToken = ++connectivity.runToken;
+  connectivity.controller?.abort();
+  connectivity.controller = new AbortController();
+  setConnectivityError("");
+  const scope = document.getElementById("connectivity-scope");
+  if (scope) scope.textContent = connectivityScopeLabel();
+  for (const target of connectivity.targets) {
+    setConnectivityRow(target.id, {
+      status: target.configured === false ? "unconfigured" : "idle",
+      message: target.configured === false ? "未配置" : "",
+    });
+  }
+  const testAll = document.getElementById("connectivity-test-all");
+  if (testAll) testAll.disabled = true;
+  try {
+    const queue = connectivity.targets.filter((target) => target.configured !== false).map((target) => target.id);
+    const worker = async () => {
+      while (queue.length > 0 && runToken === connectivity.runToken) {
+        try {
+          await runConnectivityTarget(queue.shift());
+        } catch {
+          // The row (or the shared error bar) already shows the failure, and the
+          // queue must keep draining so one dead host cannot stall the dialog.
+        }
+      }
+    };
+    const workers = [];
+    for (let index = 0; index < Math.min(3, queue.length); index += 1) workers.push(worker());
+    await Promise.all(workers);
+  } finally {
+    if (testAll && runToken === connectivity.runToken) testAll.disabled = false;
+  }
+}
+
+async function openConnectivityDialog() {
+  if (!locked && validateCustomSources()) return;
+  if (!connectivityDialog || connectivityDialog.open) return;
+  abortConnectivityRun();
+  document.getElementById("connectivity-scope").textContent = connectivityScopeLabel();
+  document.getElementById("connectivity-summary").textContent = "";
+  document.getElementById("connectivity-list").replaceChildren();
+  connectivityDialog.showModal();
+  try {
+    await loadConnectivityTargets();
+  } catch (error) {
+    setConnectivityError(error.message || "无法读取测试目标");
+    throw error;
+  }
+  // The batch runs detached: awaiting it would disable the entry button for as
+  // long as the probes take.
+  runAllConnectivityTests().catch((error) => setConnectivityError(error.message));
+}
+
+function closeConnectivityDialog() {
+  // Bumping the token discards late responses while abort() stops in-flight ones.
+  abortConnectivityRun();
+  if (connectivityDialog?.open) connectivityDialog.close();
+}
+
+testButton.addEventListener("click", () => {
+  openConnectivityDialog().catch((error) => setNotice(error.message, "is-error"));
 });
+document.getElementById("connectivity-close").addEventListener("click", closeConnectivityDialog);
+document.getElementById("connectivity-test-all").addEventListener("click", () => {
+  runAllConnectivityTests().catch((error) => setConnectivityError(error.message));
+});
+for (const entry of document.querySelectorAll("[data-open-connectivity]")) {
+  entry.addEventListener("click", () => {
+    openConnectivityDialog().catch((error) => setNotice(error.message, "is-error"));
+  });
+}
+// A backdrop click lands on the dialog element itself, never on a child.
+connectivityDialog.addEventListener("click", (event) => {
+  if (event.target === connectivityDialog) closeConnectivityDialog();
+});
+connectivityDialog.addEventListener("close", closeConnectivityDialog);
 
 resetButton.addEventListener("click", async () => {
   if (!window.confirm("确定移除数据库中的代理覆盖配置，并恢复引导配置吗？")) return;
