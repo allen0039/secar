@@ -1228,7 +1228,7 @@ func TestRecoverUpgradeCleanupsFinalizesResolvedLayers(t *testing.T) {
 	item := &subscription.Item{
 		SubscriptionID: sub.ID, ItemKey: "movie:" + movie.ID, MovieID: movie.ID,
 		Code: movie.NormalizedCode, State: subscription.ItemPendingCleanup,
-		CurrentTier: 1, DesiredTier: 2, DeliveryJobID: "job-old-094",
+		CurrentTier: 1, DesiredTier: 2,
 		EmbyItemIDs: []string{"emby-old-094"},
 	}
 	if err := env.app.Store.UpsertSubscriptionItem(ctx, item); err != nil {
@@ -1238,10 +1238,9 @@ func TestRecoverUpgradeCleanupsFinalizesResolvedLayers(t *testing.T) {
 		SubscriptionID: sub.ID, SubscriptionItemKey: item.ItemKey,
 		MovieID: movie.ID, Code: movie.NormalizedCode, OldTier: 1, NewTier: 2,
 		OldEmbyIDs: []string{"emby-old-094"}, NewEmbyIDs: []string{"emby-new-094"},
-		NewDeliveryJobID: "job-new-094",
-		OldCD2Path:       "/AV/2026/SSIS-094/v1_base",
-		NewCD2Path:       "/AV/2026/SSIS-094/v2_zh_sub",
-		Mode:             "confirm", Status: domain.UpgradeCleaning,
+		OldCD2Path: "/AV/2026/SSIS-094/v1_base",
+		NewCD2Path: "/AV/2026/SSIS-094/v2_zh_sub",
+		Mode:       "confirm", Status: domain.UpgradeCleaning,
 		CleanupReport: map[string]any{
 			"cd2": "deleted", "emby": "deleted", "qb": "skipped_no_hash",
 		},
