@@ -162,10 +162,10 @@ scripts. Detailed instructions are in `deploy/README.md`.
 Prebuilt multi-architecture images are published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/allen0039/secar:0.3.17
+docker pull ghcr.io/allen0039/secar:0.3.18
 ```
 
-`0.3.17` is the current public test release. Pin an exact version in production;
+`0.3.18` is the current public test release. Pin an exact version in production;
 the image is not published with a `latest` tag.
 
 ```bash
@@ -315,6 +315,10 @@ attachments and rejects ED2K before any network request.
 - Sehuatang can answer with a `safeid` / `static/safe/js` interstitial or a
   Cloudflare challenge. Refresh the cookie from a browser session; the source
   pauses for 15 minutes after a challenge.
+- FlareSolverr is optional and off by default. When enabled with a reachable
+  service, a request that comes back as a Cloudflare/Turnstile challenge is
+  retried once through FlareSolverr. Login pages and regional block pages are
+  never routed through it.
 - The task center names the affected source in its error message.
 
 ## Proxy configuration
@@ -350,6 +354,9 @@ MGB_NO_PROXY
 MGB_PROXY_CONNECT_TIMEOUT
 MGB_PROXY_REQUEST_TIMEOUT
 MGB_PROXY_LOCK
+MGB_FLARESOLVERR_URL
+MGB_FLARESOLVERR_ENABLED
+MGB_FLARESOLVERR_TIMEOUT
 MGB_SEHUATANG_BASE_URL
 MGB_SEHUATANG_COOKIE
 MGB_QB_URL

@@ -720,10 +720,6 @@ func commandMigrate(ctx context.Context, cfg config.Config, logger *slog.Logger)
 }
 
 func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) int {
-	if !cfg.IsLoopback() && !cfg.BasicAuthConfigured() {
-		fmt.Fprintln(os.Stderr, "refusing non-loopback listen address without MGB_AUTH_USER and MGB_AUTH_PASSWORD")
-		return 1
-	}
 	application, err := openApp(ctx, cfg, logger)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "serve failed:", proxy.RedactText(err.Error()))
@@ -734,6 +730,17 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 		fmt.Fprintln(os.Stderr, "serve migration failed:", proxy.RedactText(err.Error()))
 		return 1
 	}
+	// Credentials rotated through the console live in encrypted settings. Load
+	// them before deciding whether authentication is configured, so a deployment
+	// that removed the environment variables after rotating still stays locked.
+	storedCredentials, err := loadStoredCredential(ctx, application.Store)
+	if err != nil {
+		logger.Warn("could not load stored web login credentials", "error", proxy.RedactText(err.Error()))
+	}
+	if !cfg.IsLoopback() && !cfg.BasicAuthConfigured() && storedCredentials == nil {
+		fmt.Fprintln(os.Stderr, "refusing non-loopback listen address without MGB_AUTH_USER and MGB_AUTH_PASSWORD")
+		return 1
+	}
 	if history, err := application.Store.RecentTaskSummaries(ctx); err != nil {
 		logger.Warn("could not restore task history", "error", proxy.RedactText(err.Error()))
 	} else {
@@ -741,12 +748,20 @@ func commandServe(ctx context.Context, cfg config.Config, logger *slog.Logger) i
 	}
 	serverAPI := api.NewServer(application, logger)
 	handler := serverAPI.Router()
-	if cfg.BasicAuthConfigured() {
+	if cfg.BasicAuthConfigured() || storedCredentials != nil {
 		auth, err := newSessionAuth(cfg.App.BasicAuthUsername, cfg.App.BasicAuthPassword)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "serve authentication setup failed:", err)
 			return 1
 		}
+		auth.SetStore(application.Store)
+		if storedCredentials != nil {
+			if err := auth.applyStoredCredential(storedCredentials); err != nil {
+				fmt.Fprintln(os.Stderr, "serve authentication setup failed:", err)
+				return 1
+			}
+		}
+		serverAPI.Credentials = auth
 		handler = auth.wrap(handler, strings.TrimSpace(cfg.Emby.WebhookToken) != "")
 	}
 	handler = securityHeaders(handler)

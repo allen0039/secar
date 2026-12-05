@@ -40,8 +40,12 @@ type Server struct {
 	// so tests can stub it without touching the network; the real implementation
 	// only ever probes targets from the server-side catalog.
 	ConnectivityProbe func(context.Context, proxy.Settings, string) (app.ConnectivityResult, error)
-	csrfName          string
-	csrfTTL           time.Duration
+	// Credentials is the optional web-login credential manager wired by
+	// cmd/mgbd. It stays nil when web authentication is not configured, in
+	// which case the account settings endpoints report the feature as disabled.
+	Credentials AccountCredentials
+	csrfName    string
+	csrfTTL     time.Duration
 	// uploadSlots is a global concurrency budget for the multipart upload
 	// endpoints. A valid session can otherwise hold many slow connections.
 	uploadSlots chan struct{}
@@ -119,6 +123,8 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Post("/deliveries/{id}/retry", s.retryDelivery)
 		apiRouter.Get("/settings/integrations", s.getIntegrations)
 		apiRouter.Put("/settings/integrations", s.putIntegrations)
+		apiRouter.Get("/settings/account", s.getAccountSettings)
+		apiRouter.Put("/settings/account", s.updateAccountSettings)
 		apiRouter.Post("/settings/integrations/avfan/login", s.loginAVFan)
 		apiRouter.Post("/settings/integrations/javdb/clear", s.clearJavDBSettings)
 		apiRouter.Post("/settings/integrations/javdb/reset-guard", s.resetJavDBGuard)

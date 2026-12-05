@@ -167,3 +167,82 @@ func TestValidateRejectsUnsafeJavDBLimitsAndURLs(t *testing.T) {
 		t.Fatal("unreachable")
 	}
 }
+
+func TestFlareSolverrSettingsPersistAndValidate(t *testing.T) {
+	ctx := context.Background()
+	st := &memorySettingStore{}
+	cfg := config.Defaults()
+	mgr := NewManager(ctx, st, cfg)
+
+	if mgr.View().FlareSolverrConfigured || mgr.View().FlareSolverrEnabled {
+		t.Fatalf("FlareSolverr should default to off: %#v", mgr.View())
+	}
+
+	enabled := true
+	endpoint := "http://192.168.50.24:18999/v1/"
+	view, err := mgr.Update(ctx, Update{
+		FlareSolverrEnabled:  boolPtr(enabled),
+		FlareSolverrEndpoint: &endpoint,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.FlareSolverrEnabled || !view.FlareSolverrConfigured {
+		t.Fatalf("FlareSolverr not saved: %#v", view)
+	}
+	if mgr.Settings().FlareSolverrEndpoint != "http://192.168.50.24:18999/v1" {
+		t.Fatalf("endpoint not normalised: %q", mgr.Settings().FlareSolverrEndpoint)
+	}
+
+	// Saving an unrelated card must not clear FlareSolverr.
+	view, err = mgr.Update(ctx, Update{QBittorrentURL: "http://qb.local:8080"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.FlareSolverrEnabled || !view.FlareSolverrConfigured {
+		t.Fatalf("partial update wiped FlareSolverr: %#v", view)
+	}
+
+	badEndpoint := "ftp://flare:21"
+	if _, err := mgr.Update(ctx, Update{FlareSolverrEndpoint: &badEndpoint}); err == nil {
+		t.Fatal("invalid FlareSolverr URL should be rejected")
+	}
+}
+
+func TestLegacyStoredSettingsReceiveFlareSolverrBootstrap(t *testing.T) {
+	ctx := context.Background()
+	st := &memorySettingStore{
+		data: map[string][]byte{
+			DBKey: []byte(`{"avfan_base_url":"https://avfan.com","auto_sync":true,"sync_interval_minutes":30}`),
+		},
+	}
+	cfg := config.Defaults()
+	cfg.FlareSolverr.Enabled = true
+	cfg.FlareSolverr.Endpoint = "http://192.168.1.1:18191/v1"
+	mgr := NewManager(ctx, st, cfg)
+	view := mgr.View()
+	if !view.FlareSolverrConfigured || !view.FlareSolverrEnabled {
+		t.Fatalf("legacy settings did not inherit FlareSolverr bootstrap: %#v", view)
+	}
+}
+
+func TestExplicitlyEmptyFlareSolverrStaysDisabled(t *testing.T) {
+	ctx := context.Background()
+	st := &memorySettingStore{}
+	cfg := config.Defaults()
+	cfg.FlareSolverr.Enabled = true
+	cfg.FlareSolverr.Endpoint = "http://192.168.1.1:18191/v1"
+	mgr := NewManager(ctx, st, cfg)
+
+	// Operator clears the endpoint; that choice must survive a reload even though
+	// the environment still carries a bootstrap endpoint.
+	empty := ""
+	if _, err := mgr.Update(ctx, Update{FlareSolverrEndpoint: &empty}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := NewManager(ctx, st, cfg)
+	view := reloaded.View()
+	if view.FlareSolverrConfigured || view.FlareSolverrEnabled {
+		t.Fatalf("cleared endpoint was resurrected from bootstrap: %#v", view)
+	}
+}

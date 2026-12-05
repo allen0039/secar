@@ -56,8 +56,8 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        MGB_VERSION: ${MGB_VERSION:-0.3.17}
-    image: ${MGB_IMAGE:-ghcr.io/allen0039/secar:0.3.17}
+        MGB_VERSION: ${MGB_VERSION:-0.3.18}
+    image: ${MGB_IMAGE:-ghcr.io/allen0039/secar:0.3.18}
     restart: unless-stopped
     mem_limit: ${MGB_APP_MEM_LIMIT:-0}
     init: true
@@ -97,6 +97,9 @@ services:
       MGB_PROXY_CONNECT_TIMEOUT: ${MGB_PROXY_CONNECT_TIMEOUT:-10s}
       MGB_PROXY_REQUEST_TIMEOUT: ${MGB_PROXY_REQUEST_TIMEOUT:-30s}
       MGB_PROXY_LOCK: ${MGB_PROXY_LOCK:-0}
+      MGB_FLARESOLVERR_URL: ${MGB_FLARESOLVERR_URL:-}
+      MGB_FLARESOLVERR_ENABLED: ${MGB_FLARESOLVERR_ENABLED:-}
+      MGB_FLARESOLVERR_TIMEOUT: ${MGB_FLARESOLVERR_TIMEOUT:-75s}
       MGB_SEHUATANG_BASE_URL: ${MGB_SEHUATANG_BASE_URL:-}
       MGB_SEHUATANG_COOKIE: ${MGB_SEHUATANG_COOKIE:-}
       MGB_QB_URL: ${MGB_QB_URL:-}

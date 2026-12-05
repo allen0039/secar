@@ -36,6 +36,7 @@
     <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15l.9 2.1L21.5 18l-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></symbol>
     <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.6 18h8.9a4.1 4.1 0 0 0 .5-8.1A5.6 5.6 0 0 0 6.5 9.3 4.4 4.4 0 0 0 7.6 18z"/></symbol>
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 5.8v5.4c0 4.4 2.9 8.2 7 9.8 4.1-1.6 7-5.4 7-9.8V5.8z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.6"/></symbol>
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4h10.5L19 7.5V20H5z"/><path d="M9 4v5h6V4"/><path d="M8.5 15h7"/></symbol>
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5"/><path d="M7 8h10v3a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></symbol>
     <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></symbol>
@@ -601,6 +602,7 @@
         <button class="settings-jump" type="button" data-settings-jump="downloaders">下载器</button>
         <button class="settings-jump" type="button" data-settings-jump="network">网络代理</button>
         <button class="settings-jump" type="button" data-settings-jump="appearance">外观</button>
+        <button class="settings-jump" type="button" data-settings-jump="account">登录账号</button>
       </nav>
 
       <div class="settings-stack">
@@ -955,6 +957,41 @@
           </div>
         </form>
 
+        <form id="settings-section-flaresolverr" class="settings-card-clean" data-settings-card="flaresolverr" aria-labelledby="settings-flaresolverr-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-flaresolverr-title">FlareSolverr 配置</h2>
+              <p>配置自建的 FlareSolverr 服务地址；填写后，数据源遇到 Cloudflare 验证时自动回退求解</p>
+            </div>
+            <span id="flaresolverr-status" class="setting-status-pill is-unconfigured">未配置</span>
+          </div>
+          <div class="setting-fields">
+            <label class="setting-field" for="flaresolverr-endpoint">服务地址
+              <input id="flaresolverr-endpoint" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.50.24:18999/v1">
+              <small class="field-hint">格式：http://你的IP:端口/v1（例如 http://192.168.1.1:18191/v1；只填到端口时会自动补 /v1）。请勿在 Docker 环境中使用 localhost。</small>
+            </label>
+          </div>
+          <div class="setting-actions">
+            <button id="test-flaresolverr" class="button" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>测试连接
+            </button>
+            <button id="save-flaresolverr" class="button primary" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
+            </button>
+          </div>
+          <p id="flaresolverr-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
+          <div class="settings-callout is-info">
+            <p class="settings-callout-title">部署说明</p>
+            <ol class="settings-callout-list">
+              <li>启动 FlareSolverr 容器（默认端口 18191，按你的部署实际端口填写）。</li>
+              <li>Docker 内的 SECAR 请填写宿主机局域网 IP 或 host.docker.internal，不要使用 localhost。</li>
+              <li>填入完整地址后点击「测试连接」，成功后再保存配置。</li>
+            </ol>
+            <p class="settings-callout-note">FlareSolverr 仅在挑战页触发；回调内容会做二次挑战检测，避免把新的验证页当成正常结果。</p>
+          </div>
+        </form>
+
         <section id="settings-section-appearance" class="settings-card-clean" aria-labelledby="settings-appearance-title">
           <div class="setting-head">
             <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg></span>
@@ -978,6 +1015,48 @@
             </div>
           </div>
         </section>
+
+        <form id="settings-section-account" class="settings-card-clean" data-settings-card="account" aria-labelledby="settings-account-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-account-title">登录账号</h2>
+              <p>修改 SECAR 管理台的登录用户名与密码；保存后当前会话需要重新登录</p>
+            </div>
+            <span id="account-status" class="setting-status-pill is-unconfigured">未启用</span>
+          </div>
+          <div class="setting-fields">
+            <label class="setting-field" for="setting-account-current-user">当前用户名
+              <input id="setting-account-current-user" type="text" autocomplete="username" readonly>
+              <small class="field-hint">由 MGB_AUTH_USER 初始化；在下方留空新用户名则保持不变。</small>
+            </label>
+            <label class="setting-field" for="setting-account-current-password">当前密码
+              <input id="setting-account-current-password" type="password" autocomplete="current-password" placeholder="请输入当前密码以确认修改">
+              <small class="field-hint">仅用于校验身份，不会保存或回显。</small>
+            </label>
+            <label class="setting-field" for="setting-account-username">新用户名
+              <input id="setting-account-username" type="text" autocomplete="username" maxlength="64" spellcheck="false" placeholder="留空表示保留当前用户名">
+              <small class="field-hint">1–64 个字符，不能包含空格或控制字符。</small>
+            </label>
+            <label class="setting-field" for="setting-account-password">新密码
+              <input id="setting-account-password" type="password" autocomplete="new-password" placeholder="至少 8 位；少于 12 位请混合字母与数字/符号">
+            </label>
+            <label class="setting-field" for="setting-account-confirm">确认新密码
+              <input id="setting-account-confirm" type="password" autocomplete="new-password" placeholder="再次输入新密码">
+            </label>
+          </div>
+          <div class="setting-actions">
+            <button id="save-account" class="button primary" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存账号
+            </button>
+          </div>
+          <p id="account-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
+          <div class="settings-callout is-note">
+            <p>登录凭据以加盐哈希保存，接口与日志都不会回显密码。修改成功后当前会话立即失效，需要用新账号重新登录。</p>
+            <p>仅在服务端配置了 MGB_AUTH_USER 与 MGB_AUTH_PASSWORD（或此前已通过本页修改过账号）时，此卡片才可用。</p>
+          </div>
+        </form>
+
       </div>
     </section>
   </main>
