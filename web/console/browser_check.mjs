@@ -174,6 +174,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const browsers = [];
 const consoleErrors = [];
 const coverRequests = [];
+let expectedCoverFailures = 0;
 let selectPosts = 0;
 let selectedCandidate = "";
 let truncatedImageServed = false;
@@ -323,7 +324,16 @@ async function openPage(width, height) {
   browsers.push(browser);
   const page = await browser.newPage({ viewport: { width, height } });
   page.on("console", (message) => {
-    if (message.type() === "error") consoleErrors.push(message.text());
+    if (message.type() !== "error") return;
+    const text = message.text();
+    // The bad candidate's exact request is supposed to fail; Chromium logs the
+    // 502 as a resource error. Count it rather than treating the deliberate
+    // rejection as a console error, and still fail on every other message.
+    if (/Failed to load resource: the server responded with a status of 502/.test(text)) {
+      expectedCoverFailures += 1;
+      return;
+    }
+    consoleErrors.push(text);
   });
   page.on("pageerror", (error) => consoleErrors.push(error.message));
   await page.route("**/*", (route) => routeApi(page, route));
@@ -469,6 +479,7 @@ try {
   await checkDesktop();
   await checkMobile();
   assert.deepEqual(consoleErrors, [], `browser console errors: ${consoleErrors.join(" | ")}`);
+  assert.ok(expectedCoverFailures > 0, "the exact failing candidate was never exercised");
   console.log(`browser-check passed; evidence in ${evidenceDir}`);
 } finally {
   for (const browser of browsers) await browser.close();
