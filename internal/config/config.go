@@ -123,6 +123,16 @@ type Telegram struct {
 	AllowedUserIDs []string `yaml:"allowed_user_ids"`
 	BaseURL        string   `yaml:"base_url"`
 	PollInterval   Duration `yaml:"poll_interval"`
+	// AllowedChatIDs restricts group/supergroup imports (and, when non-empty,
+	// private chats) to the listed chat ids.
+	AllowedChatIDs []string `yaml:"allowed_chat_ids"`
+	// ImportEnabled gates CSV imports without disabling the rest of the bot.
+	ImportEnabled bool `yaml:"import_enabled"`
+	// AutoImport starts the CSV import immediately instead of waiting for
+	// /import confirmation.
+	AutoImport bool `yaml:"auto_import"`
+	// ImportMaxBytes is the hard download limit for Telegram CSV files.
+	ImportMaxBytes int64 `yaml:"import_max_bytes"`
 }
 
 type Automation struct {
@@ -239,8 +249,10 @@ func Defaults() Config {
 			SyncIntervalMin: 60,
 		},
 		Telegram: Telegram{
-			BaseURL:      "https://api.telegram.org",
-			PollInterval: Duration(2 * time.Second),
+			BaseURL:        "https://api.telegram.org",
+			PollInterval:   Duration(2 * time.Second),
+			ImportEnabled:  true,
+			ImportMaxBytes: 20 << 20,
 		},
 		Automation: Automation{
 			CoverRepairIntervalMin: 360,
@@ -345,6 +357,22 @@ func applyEnvironment(cfg *Config) error {
 	}
 	if value, ok := os.LookupEnv("MGB_TELEGRAM_ALLOWED_USER_IDS"); ok {
 		cfg.Telegram.AllowedUserIDs = splitList(value)
+	}
+	if value, ok := os.LookupEnv("MGB_TELEGRAM_ALLOWED_CHAT_IDS"); ok {
+		cfg.Telegram.AllowedChatIDs = splitList(value)
+	}
+	// An empty variable must not silently turn the import gate off; only an
+	// explicit value overrides the default (true).
+	if value, ok := os.LookupEnv("MGB_TELEGRAM_IMPORT_ENABLED"); ok && strings.TrimSpace(value) != "" {
+		cfg.Telegram.ImportEnabled = parseEnvBool(value)
+	}
+	if value, ok := os.LookupEnv("MGB_TELEGRAM_AUTO_IMPORT"); ok {
+		cfg.Telegram.AutoImport = parseEnvBool(value)
+	}
+	if value, ok := os.LookupEnv("MGB_TELEGRAM_IMPORT_MAX_BYTES"); ok {
+		if limit, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil && limit > 0 {
+			cfg.Telegram.ImportMaxBytes = limit
+		}
 	}
 	if value, ok := os.LookupEnv("MGB_COVER_AUTO_REPAIR"); ok {
 		cfg.Automation.CoverAutoRepair = parseEnvBool(value)
@@ -605,6 +633,11 @@ func normalize(cfg *Config) {
 	}
 	if cfg.Telegram.PollInterval <= 0 {
 		cfg.Telegram.PollInterval = Duration(2 * time.Second)
+	}
+	// Telegram's official Bot API caps getFile downloads at about 20 MiB; a
+	// self-hosted Bot API may raise this, but the value is always a hard limit.
+	if cfg.Telegram.ImportMaxBytes <= 0 {
+		cfg.Telegram.ImportMaxBytes = 20 << 20
 	}
 	if cfg.Automation.CoverRepairIntervalMin < 5 {
 		cfg.Automation.CoverRepairIntervalMin = 360

@@ -30,6 +30,7 @@ import (
 	"mgb-light/internal/secret"
 	"mgb-light/internal/store"
 	"mgb-light/internal/tasks"
+	"mgb-light/internal/telegram"
 )
 
 const ProbeURL = "https://avfan.com/en"
@@ -72,6 +73,14 @@ type App struct {
 	flareClient         *flaresolverr.Client
 	flareSolverrKey     string
 	poolWrites          sync.RWMutex
+
+	// Telegram CSV import state. Pending confirmations and file unique ids live
+	// in process memory only; no file content or token is retained.
+	telegramMu          sync.Mutex
+	telegramPending     map[string]pendingTelegramImport
+	telegramFiles       map[string]telegramImportRecord
+	telegramImportStart func(path string, cleanup func(string)) (*tasks.Operation, error)
+	telegramFetcher     telegram.Fetcher
 
 	// OnEmbyItemArrived / OnEmbyItemRemoved are optional hooks used by the
 	// cleanup layer. They run after the snapshot and changelog are persisted so

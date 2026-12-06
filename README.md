@@ -401,6 +401,10 @@ MGB_TELEGRAM_BOT_TOKEN
 MGB_TELEGRAM_CHAT_ID
 MGB_TELEGRAM_ALLOWED_USER_IDS
 MGB_TELEGRAM_BASE_URL
+MGB_TELEGRAM_ALLOWED_CHAT_IDS
+MGB_TELEGRAM_IMPORT_ENABLED
+MGB_TELEGRAM_AUTO_IMPORT
+MGB_TELEGRAM_IMPORT_MAX_BYTES
 MGB_COVER_AUTO_REPAIR
 MGB_COVER_REPAIR_INTERVAL_MINUTES
 MGB_COVER_REPAIR_LIMIT
@@ -493,9 +497,42 @@ Key API groups:
   `/api/movies/{id}/javdb/magnets`, `/api/movies/{id}/javdb/deliver`, and
   `/api/javdb/rankings/latest|sync` for optional JavDB.
 
-Telegram bot commands are `/status`, `/search`, `/push`, and `/subscriptions`.
-Only user IDs in `MGB_TELEGRAM_ALLOWED_USER_IDS` are accepted when the allow-list
-is non-empty.
+Telegram bot commands are `/status`, `/search`, `/push`, `/sub`,
+`/subscriptions`, `/import`, and `/cancel`.
+
+The bot can also import an x1080/MOMO CSV that a user forwards or sends to a
+private chat, group, or supergroup. The file name must end in `.csv`
+(case-insensitive). Everything else is ignored, and a non-CSV attachment in a
+group without an explicit command gets no reply.
+
+Import access is stricter than the read-only commands:
+
+- `MGB_TELEGRAM_ALLOWED_USER_IDS` must be non-empty. An empty user allow-list
+  keeps `/status`, `/search`, `/push`, and subscriptions usable but rejects
+  every CSV import.
+- Group and supergroup imports require the chat id in
+  `MGB_TELEGRAM_ALLOWED_CHAT_IDS`. When that list is set, private chats must
+  also match it.
+- `MGB_TELEGRAM_IMPORT_ENABLED` (default `true`) gates the import feature
+  without disabling the rest of the bot.
+- `MGB_TELEGRAM_IMPORT_MAX_BYTES` (default `20971520`, 20 MiB) is a hard limit
+  checked before and after download. The official Bot API generally limits
+  `getFile` downloads to about 20 MB; only a self-hosted Bot API can serve
+  larger files. Increase the value only when the Bot API supports it.
+
+With the default `MGB_TELEGRAM_AUTO_IMPORT=false`, the bot replies with the file
+name and size and waits for `/import` in the same chat (or a reply to that
+confirmation). `/cancel` drops the newest pending file. Set
+`MGB_TELEGRAM_AUTO_IMPORT=true` to download and start the import as soon as a
+valid `.csv` arrives. The import reuses the existing x1080 CSV pipeline, writes
+the upload to `data/imports` with mode `0600`, validates the header, removes the
+temporary file when the task ends, and posts the row/resource/movie/ED2K
+statistics back to the chat. A repeated `file_unique_id` is reported as
+in-flight or already imported instead of being downloaded again.
+
+For groups, the bot only receives file messages when either BotFather
+`/setprivacy` has disabled privacy mode or the bot has been added as a group
+administrator.
 
 ## Offline tests
 
