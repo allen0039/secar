@@ -726,6 +726,7 @@ func TestCoverCardsFallBackAfterExplicitCandidateFailure(t *testing.T) {
 			headers.Get("X-Cover-Candidate"), headers.Get("X-Cover-Fallback"))
 	}
 
+	stub.serve(avfanURL, coverPNG(t, 20, 30))
 	stub.mu.Lock()
 	delete(stub.fail, avfanURL)
 	stub.mu.Unlock()

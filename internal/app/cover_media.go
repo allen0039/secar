@@ -478,15 +478,19 @@ func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) 
 				lastErr = fetchErr
 			}
 			triedExplicit = candidate.ID
-			if snapshot, err = a.Store.MovieCoverSnapshot(ctx, movieID); err != nil {
-				return nil, err
+			if snap, snapErr := a.Store.MovieCoverSnapshot(ctx, movieID); snapErr != nil {
+				return nil, snapErr
+			} else {
+				snapshot = snap
 			}
 		case errors.Is(err, store.ErrNotFound):
 			// The candidate may be the traceable legacy or screenshot URL that the
 			// panel showed before anything was persisted. Resolving it in memory
 			// keeps preview read-only; confirmation is what stores it.
-			if snapshot, err = a.Store.MovieCoverSnapshot(ctx, movieID); err != nil {
-				return nil, err
+			if snap, snapErr := a.Store.MovieCoverSnapshot(ctx, movieID); snapErr != nil {
+				return nil, snapErr
+			} else {
+				snapshot = snap
 			}
 			transient := a.coverCandidates(ctx, snapshot, true)
 			found := false
@@ -505,7 +509,7 @@ func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) 
 				break
 			}
 			if !found {
-				return nil, err
+				return nil, store.ErrNotFound
 			}
 		default:
 			return nil, err
