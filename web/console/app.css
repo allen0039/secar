@@ -1097,7 +1097,7 @@ input[type="checkbox"].switch-input:disabled {
 .movie-card {
   display: flex;
   flex-direction: column;
-  padding: .5rem;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   background: var(--card-surface);
@@ -1105,6 +1105,7 @@ input[type="checkbox"].switch-input:disabled {
   transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
   cursor: pointer;
   outline: none;
+  overflow: hidden;
 }
 .movie-card:hover, .movie-card:focus-visible {
   transform: translateY(-3px);
@@ -1153,12 +1154,14 @@ input[type="checkbox"].switch-input:disabled {
   font-weight: 760;
   backdrop-filter: blur(8px);
 }
-.movie-card-body { display: grid; gap: .25rem; padding: .6rem .28rem .2rem; min-width: 0; }
-/* Movie posters keep their own 2:3 frame; collection posts retain their
-   original 16:10 media ratio below. */
+.movie-card-body { display: grid; gap: .28rem; padding: .72rem .82rem .78rem; min-width: 0; }
+/* Detail pages keep a 2:3 poster frame. List cards use a full-bleed landscape
+   frame so the frequently horizontal cover artwork fills the card edge to edge
+   instead of floating between large empty bands. */
 .movie-poster { aspect-ratio: 2 / 3; }
 .movie-poster img { object-fit: contain; background: var(--surface-soft); }
-.movie-card .movie-poster { border-radius: 10px; }
+.movie-card .movie-poster { aspect-ratio: 16 / 10; border-radius: 0; }
+.movie-card .movie-poster img { object-fit: cover; }
 .movie-code { color: var(--accent); font-size: .68rem; font-weight: 720; letter-spacing: .02em; }
 .movie-title {
   margin: 0;

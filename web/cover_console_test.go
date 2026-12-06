@@ -76,6 +76,8 @@ func TestConsoleDetailLayoutHooks(t *testing.T) {
 	for _, want := range []string{
 		".movie-poster { aspect-ratio: 2 / 3; }",
 		".movie-poster img { object-fit: contain;",
+		".movie-card .movie-poster { aspect-ratio: 16 / 10;",
+		".movie-card .movie-poster img { object-fit: cover; }",
 		".detail-hero { display: grid; grid-template-columns: 180px minmax(0, 1fr);",
 		".detail-cover { width: 100%; aspect-ratio: 2 / 3;",
 		".detail-cover img { object-fit: contain;",

@@ -363,6 +363,28 @@ async function waitForCards(page) {
   );
 }
 
+async function assertCardCoverGeometry(page) {
+  const boxes = await page.locator(".movie-card .movie-poster").evaluateAll((covers) =>
+    covers.map((cover) => {
+      const coverBox = cover.getBoundingClientRect();
+      const cardBox = cover.closest(".movie-card").getBoundingClientRect();
+      return { coverWidth: coverBox.width, coverHeight: coverBox.height, cardWidth: cardBox.width };
+    }),
+  );
+  assert.ok(boxes.length > 0, "movie cards did not render cover frames");
+  for (const box of boxes) {
+    const ratio = box.coverWidth / box.coverHeight;
+    assert.ok(
+      Math.abs(ratio - 16 / 10) < 0.02,
+      `movie card cover ratio is ${ratio.toFixed(3)}, expected 1.6`,
+    );
+    assert.ok(
+      box.cardWidth - box.coverWidth <= 2.5,
+      `movie card cover is inset by ${(box.cardWidth - box.coverWidth).toFixed(1)}px instead of full-bleed`,
+    );
+  }
+}
+
 async function openDetail(page, code) {
   await page.locator(".movie-card", { hasText: code }).locator(".movie-title").click();
   await page.waitForSelector("#movie-dialog:not([hidden]) .detail-cover.is-loaded img", { timeout: 15000 });
@@ -388,6 +410,7 @@ async function checkDesktop() {
   const page = await openPage(1280, 900);
   await waitForCards(page);
   assert.equal(await page.locator(".movie-card").count(), 2, "expected two synthetic cards");
+  await assertCardCoverGeometry(page);
 
   await openDetail(page, "LONG-001");
   const original = await assertOriginalConsistency(page);
