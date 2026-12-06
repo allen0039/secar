@@ -263,13 +263,26 @@ async function openPage(width, height) {
   return page;
 }
 
+// waitFor polls a page predicate from Node. page.waitForFunction compiles its
+// predicate with eval inside the page, which the production script-src 'self'
+// CSP refuses intermittently; page.evaluate uses Runtime.callFunctionOn instead
+// and is safe under the real header.
+async function waitFor(page, predicate, description, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    if (await page.evaluate(predicate)) return;
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${description}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 async function waitForCards(page) {
   await page.goto(`${base}/#home`, { waitUntil: "load" });
   await page.waitForSelector(".movie-card", { timeout: 15000 });
-  await page.waitForFunction(
+  await waitFor(
+    page,
     () => document.querySelectorAll(".movie-card .cover.is-loaded img").length === 2,
-    null,
-    { timeout: 15000 },
+    "both card covers to load",
   );
 }
 
@@ -304,13 +317,14 @@ async function checkDesktop() {
   assert.ok(truncatedImageServed, "the automatic cover response was not the truncated fixture");
   const description = await page.locator("#movie-detail .detail-description").innerText();
   assert.ok(description.length > 500, "long description was not rendered in full");
-  await page.waitForFunction(
+  await waitFor(
+    page,
     () => {
       const toggle = document.querySelector("#movie-detail .detail-description-toggle");
       return Boolean(toggle && !toggle.hidden);
     },
-    null,
-    { timeout: 5000 },
+    "the long-description toggle",
+    5000,
   );
   assert.ok(
     await page.locator("#movie-detail .detail-description-toggle").isVisible(),
@@ -319,10 +333,14 @@ async function checkDesktop() {
 
   // The original preview must display the same bytes under the production CSP.
   await page.locator(".detail-poster-open").click();
-  await page.waitForFunction(() => {
-    const image = document.querySelector("#image-preview-frame img");
-    return Boolean(image && image.complete && image.naturalWidth > 0);
-  });
+  await waitFor(
+    page,
+    () => {
+      const image = document.querySelector("#image-preview-frame img");
+      return Boolean(image && image.complete && image.naturalWidth > 0);
+    },
+    "the original preview image",
+  );
   const previewSrc = await page.evaluate(() => document.querySelector("#image-preview-frame img")?.getAttribute("src") || "");
   assert.equal(previewSrc, original, "original preview is not the displayed cover");
   await page.evaluate(() => document.querySelector("#image-preview-dialog").close());
@@ -331,18 +349,18 @@ async function checkDesktop() {
   await page.getByRole("button", { name: "更换封面" }).click();
   await page.waitForSelector("#cover-dialog[open] .cover-candidate", { timeout: 15000 });
   await page.locator('.cover-candidate[data-candidate-id="bad"]').click();
-  await page.waitForFunction(
+  await waitFor(
+    page,
     () => document.querySelector("#cover-dialog-status")?.textContent.includes("无法加载"),
-    null,
-    { timeout: 15000 },
+    "the failed-preview message",
   );
   assert.equal(await page.locator("#cover-confirm").isDisabled(), true, "failed preview still allowed saving");
   assert.equal(selectPosts, 0, "a failed preview triggered a save request");
 
   await page.locator('.cover-candidate[data-candidate-id="good"]').click();
-  await page.waitForFunction(() => !document.querySelector("#cover-confirm").disabled, null, { timeout: 15000 });
+  await waitFor(page, () => !document.querySelector("#cover-confirm").disabled, "the confirm button to enable");
   await page.locator("#cover-confirm").click();
-  await page.waitForFunction(() => document.querySelector("#cover-dialog")?.open === false, null, { timeout: 15000 });
+  await waitFor(page, () => document.querySelector("#cover-dialog")?.open === false, "the cover dialog to close");
   assert.equal(selectPosts, 1, "successful confirmation did not save exactly once");
   assert.equal(selectedCandidate, "good", "the saved candidate was not the previewed image");
   await page.waitForSelector("#movie-dialog:not([hidden]) .detail-cover.is-loaded img", { timeout: 15000 });
