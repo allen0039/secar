@@ -423,10 +423,11 @@ func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) 
 	if candidateID != "" {
 		candidate, err := a.Store.MovieCoverCandidate(ctx, movieID, candidateID)
 		if err == nil {
-			// A candidate recorded by an older version can still carry the import
-			// pipeline name; resolve it before request headers are chosen, exactly
-			// as the read-only snapshot does for the panel.
-			if source := covermeta.NormalizeSource(candidate.Source); source == "momo" || source == "import" {
+			// A candidate recorded by an older version can still carry an alias or
+			// the import pipeline name; resolve it before request headers are
+			// chosen, exactly as the read-only snapshot does for the panel.
+			candidate.Source = covermeta.NormalizeSource(candidate.Source)
+			if candidate.Source == "momo" || candidate.Source == "import" {
 				if snapshot, snapErr := a.Store.MovieCoverSnapshot(ctx, movieID); snapErr == nil {
 					candidate.Source = covermeta.ResolveImageSource(candidate.Source,
 						metadataValueString(snapshot.Metadata, "import", "source_site"),
@@ -657,7 +658,7 @@ func (a *App) coverRequestHeaders(source, referer, rawURL string) map[string]str
 	settings := a.Integrations.Settings()
 	baseURL := strings.TrimSpace(referer)
 	cookie := ""
-	switch strings.ToLower(strings.TrimSpace(source)) {
+	switch covermeta.NormalizeSource(source) {
 	case "avfan", "avbase":
 		if strings.TrimSpace(settings.AVFanBaseURL) != "" {
 			baseURL = strings.TrimRight(settings.AVFanBaseURL, "/") + "/"

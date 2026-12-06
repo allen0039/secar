@@ -141,12 +141,13 @@ func (s *Store) MovieCoverSnapshots(ctx context.Context, movieIDs []string) (map
 			Referer: candidateReferer.String, Origin: candidateOrigin.String,
 			ManualOnly: manualOnly.Bool,
 		}
-		// Older rows label a MOMO-imported image with the pipeline name. The
-		// candidate id stays the same (it is the stable identity the panel and the
-		// image cache already use), but the source is resolved to the row's actual
-		// site so request headers and the displayed label are right without
-		// rewriting history.
-		if source := covermeta.NormalizeSource(candidate.Source); source == "momo" || source == "import" {
+		// Older rows may carry an alias (sehuatang.cc, javdbapi) or the import
+		// pipeline name (momo). The candidate id stays the same — it is the stable
+		// identity the panel and the image cache already use — but the source is
+		// canonicalised and resolved to the row's actual site so request headers
+		// and the displayed label are right without rewriting history.
+		candidate.Source = covermeta.NormalizeSource(candidate.Source)
+		if candidate.Source == "momo" || candidate.Source == "import" {
 			candidate.Source = covermeta.ResolveImageSource(candidate.Source,
 				metadataString(snapshot.Metadata, "import", "source_site"),
 				metadataString(snapshot.Metadata, "import_source_site"))
