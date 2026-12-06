@@ -64,4 +64,5 @@ jobs:
         with:
           name: cover-browser-evidence
           path: web/console/.browser-evidence/
-          if-no-files-found: ignore
+          include-hidden-files: true
+          if-no-files-found: error
