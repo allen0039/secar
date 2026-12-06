@@ -367,7 +367,13 @@ func TestCoverRepairFallbackRespectsBatchBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if summary["repaired"] != len(codes) {
+	// Only the candidates covered by the JavDB budget can be refreshed; the
+	// remaining movies have no cover source and must not receive a generated
+	// placeholder.
+	if summary["repaired"] != maxJavDBCoverFallbackPerBatch {
+		t.Fatalf("summary = %#v", summary)
+	}
+	if summary["failed"] != len(codes)-maxJavDBCoverFallbackPerBatch {
 		t.Fatalf("summary = %#v", summary)
 	}
 	if got := detailCalls.Load(); got != maxJavDBCoverFallbackPerBatch {
