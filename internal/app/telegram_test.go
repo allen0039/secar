@@ -40,13 +40,14 @@ func TestTruncateTextForTelegramKeepsValidUTF8(t *testing.T) {
 const validTelegramCSV = "title,magnets,is_uncensored,forum_id,magnet_hash\n"
 
 type fakeTelegramFetcher struct {
-	mu       sync.Mutex
-	requests []fetch.Request
-	sends    []string
-	fileBody []byte
-	fileSize int64
-	filePath string
-	sendID   int64
+	mu         sync.Mutex
+	requests   []fetch.Request
+	sends      []string
+	fileBody   []byte
+	fileSize   int64
+	filePath   string
+	sendID     int64
+	nextSendID int64
 }
 
 func (f *fakeTelegramFetcher) Do(_ context.Context, request fetch.Request) (*fetch.Response, error) {
@@ -71,13 +72,18 @@ func (f *fakeTelegramFetcher) Do(_ context.Context, request fetch.Request) (*fet
 		values, _ := url.ParseQuery(string(request.Body))
 		f.mu.Lock()
 		f.sends = append(f.sends, values.Get("text"))
-		f.mu.Unlock()
-		if sendID == 0 {
-			sendID = 1
+		if f.nextSendID == 0 {
+			f.nextSendID = sendID
+			if f.nextSendID == 0 {
+				f.nextSendID = 1
+			}
 		}
+		messageID := f.nextSendID
+		f.nextSendID++
+		f.mu.Unlock()
 		return &fetch.Response{
 			Status: http.StatusOK,
-			Body:   []byte(fmt.Sprintf(`{"ok":true,"result":{"message_id":%d}}`, sendID)),
+			Body:   []byte(fmt.Sprintf(`{"ok":true,"result":{"message_id":%d}}`, messageID)),
 		}, nil
 	default:
 		return &fetch.Response{Status: http.StatusNotFound, Body: []byte(`{"ok":false}`)}, nil
@@ -100,6 +106,32 @@ func (f *fakeTelegramFetcher) sentTexts() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.sends...)
+}
+
+func (f *fakeTelegramFetcher) lastGetFileID() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for index := len(f.requests) - 1; index >= 0; index-- {
+		if f.requests[index].Purpose != "telegram_get_file" {
+			continue
+		}
+		parsed, err := url.Parse(f.requests[index].URL)
+		if err != nil {
+			return ""
+		}
+		return parsed.Query().Get("file_id")
+	}
+	return ""
+}
+
+func pendingTelegramByID(application *App) map[telegramConfirmKey]pendingTelegramImport {
+	application.telegramMu.Lock()
+	defer application.telegramMu.Unlock()
+	out := make(map[telegramConfirmKey]pendingTelegramImport, len(application.telegramPendingByID))
+	for key, pending := range application.telegramPendingByID {
+		out[key] = pending
+	}
+	return out
 }
 
 func newTelegramImportTestApp(t *testing.T, fetcher *fakeTelegramFetcher) *App {
@@ -365,6 +397,99 @@ func TestTelegramCSVDefaultModeConfirmsThenImports(t *testing.T) {
 			t.Fatalf("temporary file was not cleaned up: %s", download.path)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestTelegramCSVImportReplySelectsExactConfirmation(t *testing.T) {
+	fetcher := fakeTelegramFetcherWithCSV(validTelegramCSV)
+	application := newTelegramImportTestApp(t, fetcher)
+	started, release := installBlockingImportStarter(t, application)
+
+	size := int64(len(validTelegramCSV))
+	first := telegramCSVMessage("unique-a", "a.csv", size, "private", 42)
+	first.Document.FileID = "file-a"
+	second := telegramCSVMessage("unique-b", "b.csv", size, "private", 42)
+	second.Document.FileID = "file-b"
+
+	if _, err := application.handleTelegramMessage(context.Background(), first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.handleTelegramMessage(context.Background(), second); err != nil {
+		t.Fatal(err)
+	}
+	byID := pendingTelegramByID(application)
+	if len(byID) != 2 {
+		t.Fatalf("pending confirmations = %d, want 2", len(byID))
+	}
+	var confirmA int64
+	for _, pending := range byID {
+		if pending.Document.FileID == "file-a" {
+			confirmA = pending.ConfirmMessageID
+		}
+	}
+	if confirmA == 0 {
+		t.Fatal("confirmation for the first file was not retained")
+	}
+
+	importMessage := telegram.Message{
+		MessageID: 20,
+		Text:      "/import",
+		Chat:      first.Chat,
+		From:      first.From,
+		ReplyToMessage: &telegram.Message{
+			MessageID: confirmA,
+		},
+	}
+	reply, err := application.handleTelegramMessage(context.Background(), importMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, "已开始导入") {
+		t.Fatalf("import reply = %q", reply)
+	}
+	download := <-started
+	if download.err != nil {
+		t.Fatalf("temporary file is not readable: %v", download.err)
+	}
+	if got := fetcher.lastGetFileID(); got != "file-a" {
+		t.Fatalf("reply to A imported file_id %q, want file-a", got)
+	}
+	latest := pendingTelegramEntries(application)
+	if len(latest) != 1 || latest[telegramPendingKey(second.Chat.ID, second.From.ID)].Document.FileID != "file-b" {
+		t.Fatalf("latest pending should still be B: %#v", latest)
+	}
+	release()
+	waitForTelegramFileState(t, application, "unique-a", telegramFileCompleted)
+}
+
+func TestTelegramCSVImportReplyToUnknownConfirmationDoesNotFallBack(t *testing.T) {
+	fetcher := fakeTelegramFetcherWithCSV(validTelegramCSV)
+	application := newTelegramImportTestApp(t, fetcher)
+
+	message := telegramCSVMessage("unique-only", "only.csv", int64(len(validTelegramCSV)), "private", 42)
+	if _, err := application.handleTelegramMessage(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := application.handleTelegramMessage(context.Background(), telegram.Message{
+		MessageID: 21,
+		Text:      "/import",
+		Chat:      message.Chat,
+		From:      message.From,
+		ReplyToMessage: &telegram.Message{
+			MessageID: 999999,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, "没有待确认") {
+		t.Fatalf("unknown confirmation reply = %q", reply)
+	}
+	if fetcher.countPurpose("telegram_get_file") != 0 {
+		t.Fatal("reply to an unknown confirmation imported a different file")
+	}
+	if len(pendingTelegramEntries(application)) != 1 {
+		t.Fatal("the valid pending confirmation was consumed by an unrelated reply")
 	}
 }
 

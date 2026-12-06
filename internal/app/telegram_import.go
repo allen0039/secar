@@ -46,6 +46,13 @@ type pendingTelegramImport struct {
 	ExpiresAt        time.Time
 }
 
+// telegramConfirmKey identifies an exact pending confirmation. Telegram message
+// ids are unique per chat, not globally, so the chat id is part of the key.
+type telegramConfirmKey struct {
+	ChatID    int64
+	MessageID int64
+}
+
 type telegramFileTooLargeError struct {
 	Size  int64
 	Limit int64
@@ -167,10 +174,14 @@ func (a *App) cancelTelegramPending(chatID, userID int64) string {
 		return "没有待确认的 CSV 文件。"
 	}
 	key := telegramPendingKey(chatID, userID)
-	if _, ok := a.telegramPending[key]; !ok {
+	pending, ok := a.telegramPending[key]
+	if !ok {
 		return "没有待确认的 CSV 文件。"
 	}
 	delete(a.telegramPending, key)
+	delete(a.telegramPendingByID, telegramConfirmKey{
+		ChatID: pending.ChatID, MessageID: pending.ConfirmMessageID,
+	})
 	return "已取消待导入的 CSV 文件。"
 }
 
@@ -395,47 +406,59 @@ func (a *App) storeTelegramPending(pending pendingTelegramImport) {
 	if a.telegramPending == nil {
 		a.telegramPending = make(map[string]pendingTelegramImport)
 	}
+	if a.telegramPendingByID == nil {
+		a.telegramPendingByID = make(map[telegramConfirmKey]pendingTelegramImport)
+	}
 	now := time.Now()
 	a.pruneTelegramStateLocked(now)
+	// Keep every confirmation in the by-id index until it expires, while the
+	// chat+user index always points at the newest one. That way a reply to an
+	// older confirmation imports the file it actually replies to.
 	a.telegramPending[telegramPendingKey(pending.ChatID, pending.UserID)] = pending
+	if pending.ConfirmMessageID > 0 {
+		a.telegramPendingByID[telegramConfirmKey{
+			ChatID: pending.ChatID, MessageID: pending.ConfirmMessageID,
+		}] = pending
+	}
 }
 
 func (a *App) takeTelegramPending(chatID, userID, replyToMessageID int64) (pendingTelegramImport, bool, bool) {
 	a.telegramMu.Lock()
 	defer a.telegramMu.Unlock()
-	if a.telegramPending == nil {
-		return pendingTelegramImport{}, false, false
-	}
 	now := time.Now()
-	// A reply to the bot's confirmation carries its message id; match that
-	// first so the exact pending file is found. The match is scoped to the same
-	// chat and user so one member cannot import another member's file.
+	// A reply to a bot confirmation resolves that exact message id. If the id
+	// is no longer tracked, do not fall back to the newest pending file: that
+	// would import a different CSV than the one the operator replied to.
 	if replyToMessageID > 0 {
-		for key, pending := range a.telegramPending {
-			if pending.ChatID != chatID || pending.UserID != userID ||
-				pending.ConfirmMessageID != replyToMessageID {
-				continue
-			}
-			if !now.Before(pending.ExpiresAt) {
-				delete(a.telegramPending, key)
-				return pendingTelegramImport{}, false, true
-			}
-			delete(a.telegramPending, key)
-			return pending, true, false
+		key := telegramConfirmKey{ChatID: chatID, MessageID: replyToMessageID}
+		pending, ok := a.telegramPendingByID[key]
+		if !ok || pending.UserID != userID {
+			return pendingTelegramImport{}, false, false
 		}
+		delete(a.telegramPendingByID, key)
+		latestKey := telegramPendingKey(chatID, userID)
+		if latest, ok := a.telegramPending[latestKey]; ok &&
+			latest.ConfirmMessageID == replyToMessageID {
+			delete(a.telegramPending, latestKey)
+		}
+		if !now.Before(pending.ExpiresAt) {
+			return pendingTelegramImport{}, false, true
+		}
+		return pending, true, false
 	}
-	// A bare /import (or a reply to another message) falls back to the newest
-	// pending file for this chat/user.
+	// A bare /import imports the newest pending file for this chat/user.
 	key := telegramPendingKey(chatID, userID)
 	pending, ok := a.telegramPending[key]
 	if !ok {
 		return pendingTelegramImport{}, false, false
 	}
+	delete(a.telegramPending, key)
+	delete(a.telegramPendingByID, telegramConfirmKey{
+		ChatID: pending.ChatID, MessageID: pending.ConfirmMessageID,
+	})
 	if !now.Before(pending.ExpiresAt) {
-		delete(a.telegramPending, key)
 		return pendingTelegramImport{}, false, true
 	}
-	delete(a.telegramPending, key)
 	return pending, true, false
 }
 
@@ -498,6 +521,11 @@ func (a *App) pruneTelegramStateLocked(now time.Time) {
 	for key, pending := range a.telegramPending {
 		if !now.Before(pending.ExpiresAt) {
 			delete(a.telegramPending, key)
+		}
+	}
+	for key, pending := range a.telegramPendingByID {
+		if !now.Before(pending.ExpiresAt) {
+			delete(a.telegramPendingByID, key)
 		}
 	}
 	for key, record := range a.telegramFiles {

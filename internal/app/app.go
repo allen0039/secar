@@ -78,6 +78,7 @@ type App struct {
 	// in process memory only; no file content or token is retained.
 	telegramMu          sync.Mutex
 	telegramPending     map[string]pendingTelegramImport
+	telegramPendingByID map[telegramConfirmKey]pendingTelegramImport
 	telegramFiles       map[string]telegramImportRecord
 	telegramImportStart func(path string, cleanup func(string)) (*tasks.Operation, error)
 	telegramFetcher     telegram.Fetcher

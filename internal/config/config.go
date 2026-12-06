@@ -16,6 +16,12 @@ import (
 
 var buildVersion = "0.3.22"
 
+// MaxRequestBodyBytes is the hard ceiling for a single fetched response body.
+// The fetcher reads response bodies into memory, so a per-request override
+// (used for Telegram CSV downloads) may not exceed this value. It is also the
+// upper bound accepted for MGB_TELEGRAM_IMPORT_MAX_BYTES.
+const MaxRequestBodyBytes int64 = 64 << 20
+
 // validSSLModes mirrors the modes accepted by libpq/pgx.
 var validSSLModes = map[string]bool{
 	"disable":     true,
@@ -759,6 +765,12 @@ func Validate(cfg Config) error {
 	}
 	if cfg.FlareSolverr.Timeout <= 0 {
 		return errors.New("flaresolverr.timeout must be positive")
+	}
+	if cfg.Telegram.ImportMaxBytes > MaxRequestBodyBytes {
+		return fmt.Errorf(
+			"invalid telegram.import_max_bytes: %d exceeds the maximum request body limit of %d bytes",
+			cfg.Telegram.ImportMaxBytes, MaxRequestBodyBytes,
+		)
 	}
 	if err := validateDatabase(cfg.Database); err != nil {
 		return err

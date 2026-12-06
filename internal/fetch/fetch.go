@@ -53,8 +53,10 @@ type Request struct {
 }
 
 // MaxRequestBodyBytes bounds a per-request body limit override. Bodies are read
-// into memory, so an unbounded override would expose the process to OOM.
-const MaxRequestBodyBytes = 64 << 20
+// into memory, so an unbounded override would expose the process to OOM. The
+// value is defined in config so the Telegram import ceiling cannot drift from
+// what the fetcher actually accepts.
+const MaxRequestBodyBytes = config.MaxRequestBodyBytes
 
 type Response struct {
 	Status    int

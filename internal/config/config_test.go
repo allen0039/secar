@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -317,5 +318,28 @@ func TestTelegramImportDefaultsAndEnvironment(t *testing.T) {
 	}
 	if strings.Join(cfg.Telegram.AllowedChatIDs, ",") != "-100123,-100456" {
 		t.Fatalf("chat allow-list = %#v", cfg.Telegram.AllowedChatIDs)
+	}
+}
+
+func TestTelegramImportMaxBytesCeiling(t *testing.T) {
+	clearProxyEnv(t)
+	for _, name := range []string{
+		"MGB_TELEGRAM_ALLOWED_USER_IDS", "MGB_TELEGRAM_ALLOWED_CHAT_IDS",
+		"MGB_TELEGRAM_IMPORT_ENABLED", "MGB_TELEGRAM_AUTO_IMPORT",
+	} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("MGB_TELEGRAM_IMPORT_MAX_BYTES", strconv.FormatInt(MaxRequestBodyBytes, 10))
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Telegram.ImportMaxBytes != MaxRequestBodyBytes {
+		t.Fatalf("import limit = %d, want %d", cfg.Telegram.ImportMaxBytes, MaxRequestBodyBytes)
+	}
+
+	t.Setenv("MGB_TELEGRAM_IMPORT_MAX_BYTES", strconv.FormatInt(MaxRequestBodyBytes+1, 10))
+	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "import_max_bytes") {
+		t.Fatalf("expected import_max_bytes ceiling error, got %v", err)
 	}
 }

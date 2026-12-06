@@ -518,7 +518,9 @@ Import access is stricter than the read-only commands:
 - `MGB_TELEGRAM_IMPORT_MAX_BYTES` (default `20971520`, 20 MiB) is a hard limit
   checked before and after download. The official Bot API generally limits
   `getFile` downloads to about 20 MB; only a self-hosted Bot API can serve
-  larger files. Increase the value only when the Bot API supports it.
+  larger files. Increase the value only when the Bot API supports it. The
+  maximum accepted value is `67108864` (64 MiB); larger values are rejected at
+  startup, because the fetcher reads every response body into memory.
 
 With the default `MGB_TELEGRAM_AUTO_IMPORT=false`, the bot replies with the file
 name and size and waits for `/import` in the same chat (or a reply to that
