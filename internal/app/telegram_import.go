@@ -227,7 +227,7 @@ func (a *App) startTelegramImport(ctx context.Context, chat telegram.Chat, user 
 	}
 	operation, err := a.startMomoImportForTelegram(path, cleanup)
 	if err != nil {
-		cleanup()
+		cleanup(path)
 		a.markTelegramFile(uniqueID, telegramFileFailed)
 		if errors.Is(err, tasks.ErrAlreadyRunning) {
 			return "已有导入任务正在运行，本次文件未导入。", nil
@@ -248,7 +248,7 @@ func (a *App) startMomoImportForTelegram(path string, cleanup func(string)) (*ta
 	return a.StartMomoImportWithCleanup(path, false, 1000, cleanup)
 }
 
-func (a *App) downloadTelegramCSV(ctx context.Context, document *telegram.Document) (string, func(), error) {
+func (a *App) downloadTelegramCSV(ctx context.Context, document *telegram.Document) (string, func(string), error) {
 	limit := a.telegramImportLimit()
 	client := a.TelegramClient()
 	file, err := client.GetFile(ctx, document.FileID)
@@ -304,7 +304,7 @@ func (a *App) downloadTelegramCSV(ctx context.Context, document *telegram.Docume
 		_ = os.Remove(path)
 		return "", nil, fmt.Errorf("CSV 格式校验失败：%w", parseErr)
 	}
-	return path, func() { _ = os.Remove(path) }, nil
+	return path, func(string) { _ = os.Remove(path) }, nil
 }
 
 func (a *App) waitTelegramImport(started *tasks.Operation, chatID int64, uniqueID string) {
