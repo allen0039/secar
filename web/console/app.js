@@ -46,6 +46,7 @@ const state = {
     summaryAvailable: false,
     summaryPromise: null,
     summaryGeneration: 0,
+    summaryForcePending: false,
   },
   forums: [],
   collectionForums: [],
@@ -927,6 +928,7 @@ function rememberCollectionCover(key, url) {
 }
 
 function applyCollectionCover(cover, url) {
+  if (!cover || !cover.isConnected) return;
   const image = cover.querySelector("img");
   if (!image || !url || image.getAttribute("src") === url) return;
   image.src = url;
@@ -1029,8 +1031,8 @@ async function selectCollectionCover(images) {
   const reuse = collectionCoverLoadedImages.get(images) || null;
   const root = collectionCoverProbeRoots.get(images) || null;
   for (const [index, url] of images.slice(0, 3).entries()) {
-    // Stop probing once the card left the document (pagination or navigation).
-    if (root && !root.isConnected) break;
+    // Cancellation, not a scored result: the caller must not cache images[0].
+    if (root && !root.isConnected) return "";
     const image = index === 0 && reuse && reuse.complete && reuse.naturalWidth > 0
       ? reuse
       : await loadCollectionCoverImage(url);
@@ -1065,13 +1067,15 @@ function scheduleCollectionCoverSelection(item, cover, images) {
   const task = new Promise((resolve) => {
     const start = () => {
       if (!cover.isConnected) {
-        resolve(images[0] || "");
+        // "" signals a detached cancellation: there is no scored result to
+        // cache, so the pool must not remember images[0] for this post.
+        resolve("");
         return;
       }
       // At most two cards probe the network at once; the rest queue and are
       // skipped on arrival when their card has been detached meanwhile.
       enqueueCollectionCoverProbe(() => {
-        if (!cover.isConnected) return images[0] || "";
+        if (!cover.isConnected) return "";
         const existing = cover.querySelector("img");
         if (existing && existing.complete && existing.naturalWidth > 0) {
           collectionCoverLoadedImages.set(images, existing);
@@ -1083,7 +1087,10 @@ function scheduleCollectionCoverSelection(item, cover, images) {
     else setTimeout(start, 100);
   })
     .then((url) => {
-      rememberCollectionCover(key, url);
+      // Only a probe that finished while the card was still mounted is a real
+      // result; detached cancellations resolve "" and must never poison the
+      // per-post cache with an unscored images[0] fallback.
+      if (url && cover.isConnected) rememberCollectionCover(key, url);
       return url;
     })
     .finally(() => collectionCoverPending.delete(key));
@@ -1432,11 +1439,29 @@ function loadCollectionSummary(force = false) {
   if (force) {
     filters.summaryLoadedAt = 0;
     filters.summaryGeneration++;
+    // Remember that a forced read is owed even when a non-forced request is
+    // already in flight; the queued refresh below picks it up.
+    filters.summaryForcePending = true;
   }
-  if (filters.summaryPromise) return filters.summaryPromise;
-  if (filters.summaryLoadedAt && Date.now() - filters.summaryLoadedAt < 60000) return Promise.resolve();
+  if (filters.summaryPromise) {
+    if (force) {
+      // Resolve only after the queued forced refresh runs. The in-flight
+      // request's finally() restarts with force when the generation changed,
+      // so this chain returns that promise instead of issuing a duplicate.
+      return filters.summaryPromise.then(() => {
+        if (filters.summaryForcePending) return loadCollectionSummary(true);
+        if (filters.summaryPromise) return filters.summaryPromise;
+      });
+    }
+    return filters.summaryPromise;
+  }
+  const shouldRefresh = Boolean(force || filters.summaryForcePending);
+  if (!shouldRefresh && filters.summaryLoadedAt && Date.now() - filters.summaryLoadedAt < 60000) {
+    return Promise.resolve();
+  }
+  filters.summaryForcePending = false;
   const generation = filters.summaryGeneration;
-  const summaryURL = force ? "/api/sehuatang/summary?refresh=1" : "/api/sehuatang/summary";
+  const summaryURL = shouldRefresh ? "/api/sehuatang/summary?refresh=1" : "/api/sehuatang/summary";
   filters.summaryPromise = api(summaryURL).then((data) => {
     if (generation !== filters.summaryGeneration) return;
     filters.summaryLoadedAt = Date.now();
@@ -1451,7 +1476,9 @@ function loadCollectionSummary(force = false) {
     }
   }).finally(() => {
     filters.summaryPromise = null;
-    if (generation !== filters.summaryGeneration) loadCollectionSummary();
+    if (generation !== filters.summaryGeneration || filters.summaryForcePending) {
+      loadCollectionSummary(Boolean(filters.summaryForcePending));
+    }
   });
   return filters.summaryPromise;
 }

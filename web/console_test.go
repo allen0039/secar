@@ -1722,3 +1722,44 @@ func TestConsoleLoadsImportsLazilyAndBoundsCoverProbes(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleQueuesForcedSummaryRefresh(t *testing.T) {
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(script)
+	for _, want := range []string{
+		`summaryForcePending: false,`,
+		`filters.summaryForcePending = true;`,
+		`return filters.summaryPromise.then(() => {`,
+		`if (filters.summaryForcePending) return loadCollectionSummary(true);`,
+		`const shouldRefresh = Boolean(force || filters.summaryForcePending);`,
+		`filters.summaryForcePending = false;`,
+		`const summaryURL = shouldRefresh ? "/api/sehuatang/summary?refresh=1" : "/api/sehuatang/summary";`,
+		`loadCollectionSummary(Boolean(filters.summaryForcePending));`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("console forced summary refresh is missing %q", want)
+		}
+	}
+}
+
+func TestConsoleDoesNotCacheDetachedCoverProbes(t *testing.T) {
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(script)
+	for _, want := range []string{
+		`if (root && !root.isConnected) return "";`,
+		`if (!cover.isConnected) return "";`,
+		`resolve("");`,
+		`if (url && cover.isConnected) rememberCollectionCover(key, url);`,
+		`if (!cover || !cover.isConnected) return;`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("detached cover cancellation is missing %q", want)
+		}
+	}
+}

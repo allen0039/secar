@@ -91,7 +91,10 @@ func (s *Server) rebuildDashboardCounts(ctx context.Context) (map[string]int64, 
 	s.dashboardMu.Lock()
 	cached := s.dashboardCache
 	s.dashboardMu.Unlock()
-	if cached.value != nil {
+	// Only reuse the cached counts while they are still inside the TTL. A stale
+	// entry is exactly what the background refresh is for, so returning it
+	// unconditionally would leave the dashboard permanently stale.
+	if cached.value != nil && time.Since(cached.at) < dashboardCountsTTL {
 		return cached.value, nil
 	}
 	counts, err := s.App.Store.DashboardCounts(ctx)

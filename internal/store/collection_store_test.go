@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -717,5 +718,89 @@ func TestCollectionStatsForSourcesPoolMembership(t *testing.T) {
 	}
 	if other.Posts != 1 || other.Resources != 1 || other.Movies != 0 {
 		t.Fatalf("second-source stats = %#v", other)
+	}
+}
+
+// TestCollectionPoolQueriesUsePartialIndexes pins the exact SQL shape the
+// console list sends: a parameterized pool predicate IN ($1, $2) whose bound
+// values are the two pool sources. Postgres can only use a partial index when
+// the query's WHERE clause implies the index predicate, so this guards both
+// the query builder and the migration's partial predicates together.
+func TestCollectionPoolQueriesUsePartialIndexes(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Seed enough rows for the planner to weigh index paths, with both pool
+	// sources plus out-of-pool rows so the partial predicates demonstrably
+	// narrow the indexes.
+	for index := 0; index < 30; index++ {
+		for _, sourceID := range []string{"sehuatang", "agaghhh", "avfan"} {
+			post := domain.ContentPost{
+				SourceID:    sourceID,
+				ExternalID:  fmt.Sprintf("plan-%s-%02d", sourceID, index),
+				Title:       fmt.Sprintf("plan %s %02d", sourceID, index),
+				URL:         fmt.Sprintf("https://fixture.invalid/plan/%s/%02d", sourceID, index),
+				PublishedAt: fmt.Sprintf("2025-02-%02dT00:00:00Z", index%28+1),
+			}
+			if index%2 == 0 {
+				post.Images = []string{fmt.Sprintf("https://images.invalid/plan/%s/%02d.jpg", sourceID, index)}
+			}
+			if err := st.SaveContentBundle(ctx, &post, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := st.DB().ExecContext(ctx, `ANALYZE content_posts`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := st.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	const imagesPredicate = `(CASE WHEN jsonb_typeof(p.metadata_json->'images') = 'array'
+		THEN jsonb_array_length(p.metadata_json->'images') > 0 ELSE false END)`
+	for _, testCase := range []struct {
+		name  string
+		query string
+		index string
+	}{
+		{
+			name: "default order",
+			query: `SELECT p.id FROM content_posts p
+				WHERE p.source_id IN ($1, $2)
+				ORDER BY p.fetched_at DESC, p.id LIMIT 20`,
+			index: "content_posts_pool_fetched_idx",
+		},
+		{
+			name: "image order",
+			query: `SELECT p.id FROM content_posts p
+				WHERE p.source_id IN ($1, $2) AND ` + imagesPredicate + `
+				ORDER BY p.fetched_at DESC, p.id LIMIT 20`,
+			index: "content_posts_pool_images_fetched_idx",
+		},
+		{
+			name: "published order",
+			query: `SELECT p.id FROM content_posts p
+				WHERE p.source_id IN ($1, $2)
+				ORDER BY nullif(btrim(p.published_at), '') DESC NULLS LAST, p.id LIMIT 20`,
+			index: "content_posts_pool_published_idx",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var plan []byte
+			if err := tx.QueryRowContext(ctx,
+				"EXPLAIN (FORMAT JSON) "+testCase.query, "sehuatang", "agaghhh").Scan(&plan); err != nil {
+				t.Fatalf("explain: %v", err)
+			}
+			if !strings.Contains(string(plan), testCase.index) {
+				t.Fatalf("plan does not use %s:\n%s", testCase.index, plan)
+			}
+		})
 	}
 }
