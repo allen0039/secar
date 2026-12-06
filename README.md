@@ -279,6 +279,10 @@ source export includes every captured post, including image-only posts and
 resources that are not matched to a movie, so it can be imported on another
 instance without losing images or forum metadata.
 
+In **资源池 → 数据管理 → 导入色花堂 / x1080 资源包**, choose a SECAR ZIP
+or JSON exchange bundle. The form defaults to a read-only check. Clear
+**仅预检** to apply the import. Use **导入 x1080 CSV** for x1080x CSV files.
+
 In **资源池 → 清理资源池**, clear one source or the entire pool. To clean a
 single completed or failed CSV or exchange import, choose **查看导入批次** and
 **清理此批次**. Batch cleanup is available for imports recorded after this feature

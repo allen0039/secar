@@ -3292,6 +3292,51 @@ async function uploadMomo(button) {
   highlightTask(result.operation?.id);
 }
 
+function openImportDrawer(exchange = false) {
+  q("#import-drawer-title").textContent = exchange ? "导入 SECAR 资源包" : "导入 x1080 CSV";
+  q("#momo-upload-form").hidden = exchange;
+  q("#momo-upload-status").hidden = exchange;
+  if (exchange) q("#momo-upload-progress").hidden = true;
+  q("#exchange-upload-form").hidden = !exchange;
+  openDrawer("import");
+}
+
+async function uploadExchange() {
+  const file = q("#exchange-file").files?.[0];
+  if (!file) throw new Error("请选择 SECAR 导出的 ZIP 或 JSON 资源包");
+  const dryRun = q("#exchange-dry-run").checked;
+  const data = new FormData();
+  data.append("file", file);
+  if (dryRun) data.append("dry_run", "1");
+  const status = q("#exchange-upload-status");
+  status.textContent = `正在上传 ${file.name}…`;
+  try {
+    const result = await apiForm("/api/exchange/import/upload", data, {
+      onProgress: ({ percent }) => {
+        if (percent === 100) status.textContent = dryRun ? "上传完成，正在校验资源包…" : "上传完成，正在导入资源池…";
+        else if (percent !== null) status.textContent = `正在上传 ${file.name}（${percent}%）…`;
+      },
+    });
+    if (!result?.stats) throw new Error("服务器未返回导入结果");
+    const stats = result.stats;
+    status.textContent = dryRun
+      ? `预检通过，包内有 ${stats.posts_updated} 个帖子、${stats.resources_created} 个资源；数据库未写入。`
+      : `导入完成，新增帖子 ${stats.posts_created}，处理已有帖子 ${stats.posts_updated}，新增资源 ${stats.resources_created}，跳过资源 ${stats.resources_skipped}。`;
+    toast(dryRun ? "资源包预检通过" : "资源包导入完成");
+  } catch (error) {
+    status.textContent = `${dryRun ? "预检" : "导入"}失败：${error.message}`;
+    throw error;
+  } finally {
+    if (!dryRun) {
+      if (state.view === "pool") await loadPool(true);
+      else {
+        state.collection.summaryLoadedAt = 0;
+        await loadImports();
+      }
+    }
+  }
+}
+
 function exportSource(source, label) {
   const params = new URLSearchParams({
     source,
@@ -6317,7 +6362,8 @@ function bindEvents() {
     q("#sync-all-rankings"),
   ).catch(reportError));
 
-  q("#open-import-drawer").addEventListener("click", () => openDrawer("import"));
+  q("#open-import-drawer").addEventListener("click", () => openImportDrawer());
+  q("#open-exchange-import-drawer").addEventListener("click", () => openImportDrawer(true));
   q("#clean-pool").addEventListener("click", () => {
     q("#pool-cleanup-scope").value = "";
     openDrawer("pool-cleanup");
@@ -6326,8 +6372,8 @@ function bindEvents() {
     event.preventDefault();
     withBusy(q("#pool-cleanup-submit"), choosePoolCleanup).catch(reportError);
   });
-  q("#pool-cleanup-imports").addEventListener("click", () => openDrawer("import"));
-  q("#open-collect-import-drawer").addEventListener("click", () => openDrawer("import"));
+  q("#pool-cleanup-imports").addEventListener("click", () => openImportDrawer());
+  q("#open-collect-import-drawer").addEventListener("click", () => openImportDrawer());
   q("#new-collection-plan").addEventListener("click", () => openCollectionPlanEditor());
   q("#refresh-collect-tasks").addEventListener("click", () => withBusy(
     q("#refresh-collect-tasks"), () => loadCollectTasks(),
@@ -6370,6 +6416,10 @@ function bindEvents() {
   q("#momo-upload-form").addEventListener("submit", (event) => {
     event.preventDefault();
     withBusy(q("#momo-upload"), () => uploadMomo()).catch(reportError);
+  });
+  q("#exchange-upload-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    withBusy(q("#exchange-upload"), uploadExchange).catch(reportError);
   });
   q("#export-sehuatang").addEventListener("click", () => exportSource("sehuatang", "sehuatang"));
   q("#export-x1080").addEventListener("click", () => exportSource("agaghhh", "x1080"));

@@ -371,7 +371,8 @@
             </summary>
             <div class="popover-menu-panel">
               <div class="popover-section-label">导入与导出</div>
-              <button id="open-import-drawer" class="menu-item" type="button">导入 x1080</button>
+              <button id="open-import-drawer" class="menu-item" type="button">导入 x1080 CSV</button>
+              <button id="open-exchange-import-drawer" class="menu-item" type="button">导入色花堂 / x1080 资源包</button>
               <button id="export-sehuatang" class="menu-item" type="button">导出色花堂</button>
               <button id="export-x1080" class="menu-item" type="button">导出 x1080</button>
               <hr class="menu-divider">
@@ -1364,6 +1365,19 @@
         <span class="progress-bar large"><i id="momo-upload-progress-bar"></i></span>
       </div>
       <p id="momo-upload-status" class="fine-print">支持 x1080x 导出的 CSV，磁力与 ED2K 会自动去重并汇入资源池。</p>
+      <form id="exchange-upload-form" class="stack-form" hidden>
+        <label>SECAR 资源包
+          <input id="exchange-file" type="file" accept=".zip,.json" required>
+        </label>
+        <div class="switch-list">
+          <label class="switch-row">
+            <span class="switch-text"><b>仅预检</b><small>检查文件格式并统计包内帖子和资源</small></span>
+            <input id="exchange-dry-run" class="switch-input" type="checkbox" checked>
+          </label>
+        </div>
+        <button id="exchange-upload" class="button primary full" type="submit">上传资源包</button>
+        <p id="exchange-upload-status" class="fine-print" role="status">支持 SECAR 导出的色花堂和 x1080 ZIP 或 JSON 资源包。</p>
+      </form>
       <h3 class="drawer-subtitle">近期导入记录</h3>
       <div id="import-list" class="compact-list loading-block">正在读取导入记录…</div>
     </div>

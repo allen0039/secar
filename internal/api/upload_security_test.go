@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
@@ -142,16 +143,47 @@ func TestUploadExchangeZIPStreamsAndCleansTemporaryFile(t *testing.T) {
 	env := newEnvironment(t, nil)
 	bundle := &domain.ExchangeBundle{
 		Format: domain.ExchangeFormat,
-		Movies: []domain.Movie{{ID: "movie_test", Title: "Smoke movie"}},
+		Posts: []domain.ExchangePost{{
+			ID: "exchange_fixture_post", SourceID: "sehuatang", ExternalID: "12345", ForumID: "103",
+			Title: "Exchange fixture", Images: []string{"https://images.invalid/cover.jpg"},
+		}},
+		Resources: []domain.ExchangeResource{{
+			Resource: domain.Resource{
+				SourceID: "sehuatang", PostID: "exchange_fixture_post", AssetType: "magnet",
+				Infohash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			},
+			URI: "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		}},
 	}
 	var archive bytes.Buffer
 	if err := exchange.EncodeArchive(&archive, bundle, nil); err != nil {
 		t.Fatal(err)
 	}
-	status, body := env.multipartUpload(t, "/api/exchange/import/upload", "library.zip", archive.Bytes(),
-		map[string]string{"dry_run": "true"})
-	if status != http.StatusOK {
+	status, body := env.multipartUpload(t, "/api/exchange/import/upload", "sehuatang-exchange.zip", archive.Bytes(),
+		map[string]string{"dry_run": "1"})
+	if status != http.StatusOK || body["dry_run"] != true {
 		t.Fatalf("status=%d body=%#v", status, body)
+	}
+	stats, _ := body["stats"].(map[string]any)
+	if stats["posts_updated"] != float64(1) || stats["resources_created"] != float64(1) {
+		t.Fatalf("preview stats=%#v", stats)
+	}
+	ctx := context.Background()
+	jobs, err := env.app.Store.ListImportJobs(ctx, 10)
+	if err != nil || len(jobs) != 0 {
+		t.Fatalf("preflight jobs=%#v err=%v", jobs, err)
+	}
+	status, body = env.multipartUpload(t, "/api/exchange/import/upload", "sehuatang-exchange.zip", archive.Bytes(), nil)
+	if status != http.StatusOK || body["dry_run"] != false {
+		t.Fatalf("status=%d body=%#v", status, body)
+	}
+	stats, _ = body["stats"].(map[string]any)
+	if stats["posts_created"] != float64(1) || stats["resources_created"] != float64(1) {
+		t.Fatalf("import stats=%#v", stats)
+	}
+	post, err := env.app.Store.ContentPostByExternalID(ctx, "sehuatang", "12345")
+	if err != nil || post.ForumID != "103" || len(post.Images) != 1 {
+		t.Fatalf("imported post=%#v err=%v", post, err)
 	}
 	entries, err := os.ReadDir(filepath.Join(env.config.App.DataDir, "tmp", "exchange"))
 	if err != nil && !os.IsNotExist(err) {

@@ -141,6 +141,10 @@ func TestConsoleUsesX1080LanguageAndSourceExports(t *testing.T) {
 	source := string(page)
 	for _, want := range []string{
 		`导入 x1080`,
+		`id="open-exchange-import-drawer"`,
+		`导入色花堂 / x1080 资源包`,
+		`id="exchange-file" type="file" accept=".zip,.json"`,
+		`id="exchange-dry-run" class="switch-input" type="checkbox" checked`,
 		`id="export-sehuatang"`,
 		`id="export-x1080"`,
 		`导出 x1080`,
@@ -160,6 +164,9 @@ func TestConsoleUsesX1080LanguageAndSourceExports(t *testing.T) {
 		`function exportSource(source, label)`,
 		`exportSource("sehuatang", "sehuatang")`,
 		`exportSource("agaghhh", "x1080")`,
+		`q("#open-exchange-import-drawer").addEventListener("click", () => openImportDrawer(true));`,
+		`withBusy(q("#exchange-upload"), uploadExchange)`,
+		`apiForm("/api/exchange/import/upload", data, {`,
 	} {
 		if !strings.Contains(string(script), want) {
 			t.Fatalf("console source export is missing %q", want)
