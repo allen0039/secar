@@ -661,7 +661,7 @@ function createCover(url, label, className = "cover", fallbackURL = "") {
 // setCoverSource fills a cover frame after its URL is known. List cards start
 // empty and receive one batch-resolved URL, so a page of cards does not ask the
 // proxy about movies that have no usable cover.
-function setCoverSource(cover, url, label = "", fallbackURLs = []) {
+function setCoverSource(cover, url, label = "", fallbackURLs = [], eager = false) {
   const candidates = [safeImageURL(url), ...fallbackURLs.map((value) => safeImageURL(value))]
     .filter((value, index, values) => value && values.indexOf(value) === index);
   if (!cover || !candidates.length) return false;
@@ -670,7 +670,8 @@ function setCoverSource(cover, url, label = "", fallbackURLs = []) {
   const overlays = Array.from(cover.children).filter((child) => !child.classList?.contains("cover-placeholder"));
   clear(cover);
   cover.classList.remove("is-empty", "is-loaded", "is-pending");
-  const image = el("img", { src: candidates[0], alt: "", loading: "lazy" });
+  const image = el("img", { src: candidates[0], alt: "", loading: eager ? "eager" : "lazy" });
+  if (eager) image.setAttribute("fetchpriority", "high");
   image.referrerPolicy = "no-referrer";
   let candidateIndex = 0;
   image.addEventListener("load", () => {
@@ -720,13 +721,16 @@ async function hydrateMovieCovers(entries) {
     }
     return;
   }
+  let index = 0;
   for (const [movie, card] of entries) {
     const info = covers[movie?.id];
     const cover = card?.querySelector?.(".cover");
+    const eager = index < 10;
+    index += 1;
     if (!cover || !info?.url) continue;
     // The batch already ordered the candidates. Its fallbacks let a card whose
     // first image fails to decode recover without another API round-trip.
-    setCoverSource(cover, info.url, movie.normalized_code || "SECAR", Array.isArray(info.fallbacks) ? info.fallbacks : []);
+    setCoverSource(cover, info.url, movie.normalized_code || "SECAR", Array.isArray(info.fallbacks) ? info.fallbacks : [], eager);
   }
 }
 

@@ -165,6 +165,7 @@ type SourceOptions struct {
 	MinInterval  time.Duration
 	Timeout      time.Duration
 	MaxRetries   int
+	Concurrency  int
 	MaxBodyBytes int64
 }
 
@@ -227,6 +228,7 @@ func New(provider TransportProvider, cfg config.Config, logger *slog.Logger) *Fe
 			MinInterval:  source.MinInterval.Duration(),
 			Timeout:      source.Timeout.Duration(),
 			MaxRetries:   source.MaxRetries,
+			Concurrency:  source.Concurrency,
 			MaxBodyBytes: source.MaxBodyBytes,
 		})
 	}
@@ -235,6 +237,7 @@ func New(provider TransportProvider, cfg config.Config, logger *slog.Logger) *Fe
 			MinInterval:  source.MinInterval.Duration(),
 			Timeout:      source.Timeout.Duration(),
 			MaxRetries:   source.MaxRetries,
+			Concurrency:  source.Concurrency,
 			MaxBodyBytes: source.MaxBodyBytes,
 		})
 	}
@@ -270,13 +273,16 @@ func newState(options SourceOptions) *sourceState {
 	if options.Timeout <= 0 {
 		options.Timeout = 30 * time.Second
 	}
+	if options.Concurrency <= 0 {
+		options.Concurrency = 1
+	}
 	if options.MaxBodyBytes <= 0 {
 		options.MaxBodyBytes = 8 << 20
 	}
 	if options.MaxRetries < 0 {
 		options.MaxRetries = 0
 	}
-	return &sourceState{options: options, limiter: make(chan struct{}, 1)}
+	return &sourceState{options: options, limiter: make(chan struct{}, options.Concurrency)}
 }
 
 func (f *Fetcher) Get(ctx context.Context, req Request) (*Response, error) {

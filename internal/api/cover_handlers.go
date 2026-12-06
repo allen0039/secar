@@ -170,7 +170,7 @@ func (s *Server) serveMovieCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", media.ContentType)
-	w.Header().Set("Cache-Control", "private, max-age=60")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Cover-Source", media.Source)
 	w.Header().Set("X-Cover-Candidate", media.CandidateID)

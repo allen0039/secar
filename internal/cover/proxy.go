@@ -22,8 +22,10 @@ const (
 	MaxCoverPixels = 40_000_000
 	// DefaultCoverTimeout is the wall-clock allowance for one upstream fetch.
 	DefaultCoverTimeout = 20 * time.Second
-	// CoverConcurrency limits simultaneous upstream cover downloads.
-	CoverConcurrency = 4
+	// CoverConcurrency limits simultaneous upstream cover downloads. The fetch
+	// layer also has a per-source limiter; the cover source is configured with
+	// the same budget so this is the effective limit rather than a second queue.
+	CoverConcurrency = 10
 )
 
 // HeaderFunc builds the request headers for one candidate. It receives the

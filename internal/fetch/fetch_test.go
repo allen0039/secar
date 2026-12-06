@@ -336,6 +336,21 @@ func TestPerSourceConcurrencyOne(t *testing.T) {
 	}
 }
 
+func TestCoverSourceUsesConfiguredConcurrency(t *testing.T) {
+	cfg := config.Defaults()
+	if got := cfg.Sources["cover"].Concurrency; got != 10 {
+		t.Fatalf("default cover concurrency = %d, want 10", got)
+	}
+	fetcher := New(staticProvider{transport: &http.Transport{}}, cfg, nil)
+	t.Cleanup(fetcher.Close)
+	if got := cap(fetcher.state("cover").limiter); got != 10 {
+		t.Fatalf("cover limiter capacity = %d, want 10", got)
+	}
+	if got := cap(fetcher.state("avfan").limiter); got != 1 {
+		t.Fatalf("avfan limiter capacity = %d, want 1", got)
+	}
+}
+
 func TestRetryOn500(t *testing.T) {
 	var attempts atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
