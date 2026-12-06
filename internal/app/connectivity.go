@@ -380,8 +380,10 @@ func connectivityErrorMessage(err error) string {
 	// Never key authentication off "proxyconnect": the standard library prefixes
 	// every CONNECT failure with it, including a proxy that is simply not running.
 	// Only a real 407 / auth challenge means the credential was rejected; every
-	// other cause must fall through to its own more specific diagnosis.
-	case strings.Contains(text, "407") || strings.Contains(text, "proxy authentication"):
+	// other cause must fall through to its own more specific diagnosis. Match the
+	// status token, not a bare "407", so a connection-refused port such as
+	// :40773 is not misdiagnosed as a proxy authentication failure.
+	case strings.Contains(text, "407 ") || strings.Contains(text, "proxy authentication"):
 		return "代理认证失败"
 	case strings.Contains(text, "timeout") || strings.Contains(text, "timed out"):
 		return "连接超时"

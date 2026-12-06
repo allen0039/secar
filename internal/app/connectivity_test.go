@@ -214,6 +214,7 @@ func TestConnectivityErrorMessageIsChineseAndRedacted(t *testing.T) {
 	}{
 		{name: "deadline", err: context.DeadlineExceeded, want: "连接超时"},
 		{name: "refused", err: errors.New("dial tcp 127.0.0.1:9: connect: connection refused"), want: "连接被拒绝"},
+		{name: "refused port containing 407", err: errors.New("dial tcp 127.0.0.1:40773: connect: connection refused"), want: "连接被拒绝"},
 		{name: "dns", err: errors.New("dial tcp: lookup nowhere.invalid: no such host"), want: "DNS 解析失败"},
 		{name: "tls", err: errors.New("tls: failed to verify certificate: x509: certificate signed by unknown authority"), want: "TLS 握手失败"},
 		{name: "reset", err: errors.New("read tcp: connection reset by peer"), want: "连接被重置"},
