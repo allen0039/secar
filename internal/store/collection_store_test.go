@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strconv"
 	"strings"
@@ -603,7 +604,7 @@ func TestCollectionSummaryCacheRoundTripAndOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload, at, ok, err := st.LoadCollectionSummaryCache(ctx, "unit-summary")
-	if err != nil || !ok || string(payload) != string(first) || at.IsZero() {
+	if err != nil || !ok || !sameJSON(payload, first) || at.IsZero() {
 		t.Fatalf("snapshot round-trip = %q ok=%v at=%v err=%v", payload, ok, at, err)
 	}
 	second := []byte(`{"stats":{"posts":2}}`)
@@ -611,9 +612,19 @@ func TestCollectionSummaryCacheRoundTripAndOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload, _, ok, err = st.LoadCollectionSummaryCache(ctx, "unit-summary")
-	if err != nil || !ok || string(payload) != string(second) {
+	if err != nil || !ok || !sameJSON(payload, second) {
 		t.Fatalf("snapshot overwrite = %q ok=%v err=%v", payload, ok, err)
 	}
+}
+
+// sameJSON compares two JSON documents semantically: jsonb normalizes key
+// order and spacing, so the bytes stored by Postgres differ from the input.
+func sameJSON(left, right []byte) bool {
+	var leftValue, rightValue any
+	if json.Unmarshal(left, &leftValue) != nil || json.Unmarshal(right, &rightValue) != nil {
+		return false
+	}
+	return reflect.DeepEqual(leftValue, rightValue)
 }
 
 func TestCollectionStatsForSourcesPoolMembership(t *testing.T) {

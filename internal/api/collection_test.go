@@ -358,9 +358,24 @@ func TestCollectionSummaryPersistedSnapshotAcrossRestart(t *testing.T) {
 		t.Fatalf("refresh summary = %#v", fresh["stats"])
 	}
 	snapshot, _, ok, err = env.app.Store.LoadCollectionSummaryCache(ctx, "pool_summary_v1")
-	if err != nil || !ok || !strings.Contains(string(snapshot), `"posts":2`) {
+	if err != nil || !ok || snapshotPosts(snapshot) != 2 {
 		t.Fatalf("refreshed snapshot = %s ok=%v err=%v", snapshot, ok, err)
 	}
+}
+
+// snapshotPosts reads the posts count out of a stored summary snapshot. jsonb
+// normalizes key order and spacing, so callers must decode rather than compare
+// raw bytes.
+func snapshotPosts(payload []byte) float64 {
+	var decoded struct {
+		Stats struct {
+			Posts float64 `json:"posts"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		return -1
+	}
+	return decoded.Stats.Posts
 }
 
 func TestCollectionSummaryStaleWhileRevalidate(t *testing.T) {
@@ -395,7 +410,7 @@ func TestCollectionSummaryStaleWhileRevalidate(t *testing.T) {
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		snapshot, _, ok, err := env.app.Store.LoadCollectionSummaryCache(ctx, "pool_summary_v1")
-		if err == nil && ok && strings.Contains(string(snapshot), `"posts":2`) {
+		if err == nil && ok && snapshotPosts(snapshot) == 2 {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
