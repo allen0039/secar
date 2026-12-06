@@ -14,7 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var buildVersion = "0.3.25"
+var buildVersion = "0.3.26"
 
 // MaxRequestBodyBytes is the hard ceiling for a single fetched response body.
 // The fetcher reads response bodies into memory, so a per-request override
