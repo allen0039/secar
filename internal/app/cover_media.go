@@ -580,7 +580,7 @@ func (a *App) repairCoverCandidates(ctx context.Context, movie *domain.Movie, ja
 		settings := a.effectiveJavDBSettings()
 		if settings.JavDBEnabled && settings.JavDBMetadata {
 			*javdbBudget = *javdbBudget - 1
-			candidate, provider, jErr := a.javdbCandidate(ctx, *movie, movie.ID)
+			candidate, provider, jErr := a.javdbCandidate(ctx, movie, movie.ID)
 			if jErr != nil {
 				var guardErr *javdbguard.GuardError
 				if errors.As(jErr, &guardErr) || errors.Is(jErr, javdbapi.ErrBlocked) {
