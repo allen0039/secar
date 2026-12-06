@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"mgb-light/internal/domain"
@@ -115,5 +116,79 @@ func TestSehuatangCollectionImageProxy(t *testing.T) {
 		"/api/sehuatang/image?url="+url.QueryEscape(imageServer.URL+"/unknown.jpg"), nil, "")
 	if status != http.StatusNotFound {
 		t.Fatalf("unknown image status = %d", status)
+	}
+}
+
+func TestCollectionImageDiskCacheAndAllowlistInvalidation(t *testing.T) {
+	env := newEnvironment(t, nil)
+	imageBody := []byte("disk-cache-image-fixture")
+	var requests int32
+	imageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(imageBody)
+	}))
+	t.Cleanup(imageServer.Close)
+	imageURL := imageServer.URL + "/disk-cache.png"
+	post := domain.ContentPost{
+		SourceID: "sehuatang", ExternalID: "image-disk-cache",
+		Title: "image disk cache", Images: []string{imageURL},
+	}
+	if err := env.app.Store.SaveContentBundle(context.Background(), &post, nil); err != nil {
+		t.Fatal(err)
+	}
+	fetch := func() (int, []byte, http.Header) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet,
+			env.http.URL+"/api/sehuatang/image?url="+url.QueryEscape(imageURL), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := env.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		return response.StatusCode, body, response.Header
+	}
+
+	status, body, header := fetch()
+	if status != http.StatusOK || string(body) != string(imageBody) {
+		t.Fatalf("first image status=%d body=%q", status, body)
+	}
+	if got := atomic.LoadInt32(&requests); got != 1 {
+		t.Fatalf("first image upstream fetches = %d, want 1", got)
+	}
+	if hit := header.Get("X-Collection-Image-Cache"); hit != "" {
+		t.Fatalf("first image reported cache header %q", hit)
+	}
+
+	status, body, header = fetch()
+	if status != http.StatusOK || string(body) != string(imageBody) {
+		t.Fatalf("cached image status=%d body=%q", status, body)
+	}
+	if got := atomic.LoadInt32(&requests); got != 1 {
+		t.Fatalf("cached image upstream fetches = %d, want 1", got)
+	}
+	if header.Get("X-Collection-Image-Cache") != "hit" {
+		t.Fatalf("cached image cache header = %q", header.Get("X-Collection-Image-Cache"))
+	}
+
+	// Pool cleanup bumps the collection version; the allowlist must be checked
+	// before the disk cache so the removed post's image now 404s.
+	token := env.csrf(t)
+	status, cleanup, _ := env.request(t, http.MethodPost, "/api/resource-pool/cleanup",
+		map[string]string{"scope": "all", "confirm": "清空资源池"}, token)
+	if status != http.StatusAccepted {
+		t.Fatalf("cleanup status=%d body=%#v", status, cleanup)
+	}
+	waitTaskDone(t, env, cleanup["id"].(string))
+
+	if status, _, _ := fetch(); status != http.StatusNotFound {
+		t.Fatalf("cleaned image status=%d, want 404", status)
+	}
+	if got := atomic.LoadInt32(&requests); got != 1 {
+		t.Fatalf("cleaned image fetched upstream %d times, want the disk cache to be bypassed", got)
 	}
 }

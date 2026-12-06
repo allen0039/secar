@@ -33,6 +33,10 @@ const state = {
     pageSize: 12,
     pages: 1,
     total: 0,
+    // Keyset pagination for the default "最新采集" order. cursorStack[i] holds
+    // the cursor that requests page i+1; "" means use the plain first page.
+    cursorStack: [""],
+    nextCursor: "",
     facets: { forums: [], resource_types: [] },
     requestToken: 0,
     controller: null,
@@ -879,6 +883,35 @@ function collectionIsDecorativeImage(url) {
 
 const collectionCoverCache = new Map();
 const collectionCoverPending = new Map();
+// A card's primary <img> has usually already fetched images[0]; reuse that
+// element for scoring instead of issuing a duplicate request. The card root is
+// kept so detached cards stop probing after pagination.
+const collectionCoverLoadedImages = new WeakMap();
+const collectionCoverProbeRoots = new WeakMap();
+const collectionCoverProbeQueue = [];
+const collectionCoverProbeLimit = 2;
+let collectionCoverProbesActive = 0;
+
+function enqueueCollectionCoverProbe(probe) {
+  return new Promise((resolve) => {
+    collectionCoverProbeQueue.push({ probe, resolve });
+    drainCollectionCoverProbeQueue();
+  });
+}
+
+function drainCollectionCoverProbeQueue() {
+  while (collectionCoverProbesActive < collectionCoverProbeLimit && collectionCoverProbeQueue.length) {
+    const job = collectionCoverProbeQueue.shift();
+    collectionCoverProbesActive += 1;
+    Promise.resolve()
+      .then(job.probe)
+      .then((value) => job.resolve(value), () => job.resolve(""))
+      .finally(() => {
+        collectionCoverProbesActive -= 1;
+        drainCollectionCoverProbeQueue();
+      });
+  }
+}
 
 function collectionCoverKey(item, images) {
   const post = item.post || {};
@@ -993,8 +1026,14 @@ function collectionCoverImageScore(image, url) {
 async function selectCollectionCover(images) {
   let bestURL = images[0] || "";
   let bestScore = -Infinity;
-  for (const url of images.slice(0, 6)) {
-    const image = await loadCollectionCoverImage(url);
+  const reuse = collectionCoverLoadedImages.get(images) || null;
+  const root = collectionCoverProbeRoots.get(images) || null;
+  for (const [index, url] of images.slice(0, 3).entries()) {
+    // Stop probing once the card left the document (pagination or navigation).
+    if (root && !root.isConnected) break;
+    const image = index === 0 && reuse && reuse.complete && reuse.naturalWidth > 0
+      ? reuse
+      : await loadCollectionCoverImage(url);
     if (!image) continue;
     const result = collectionCoverImageScore(image, url);
     if (result.score > bestScore) {
@@ -1020,8 +1059,26 @@ function scheduleCollectionCoverSelection(item, cover, images) {
     pending.then((url) => applyCollectionCover(cover, url)).catch(() => {});
     return;
   }
+  // The card's primary <img> has probably requested images[0] by the time the
+  // idle probe runs; score that element instead of a duplicate Image().
+  collectionCoverProbeRoots.set(images, cover);
   const task = new Promise((resolve) => {
-    const start = () => resolve(selectCollectionCover(images));
+    const start = () => {
+      if (!cover.isConnected) {
+        resolve(images[0] || "");
+        return;
+      }
+      // At most two cards probe the network at once; the rest queue and are
+      // skipped on arrival when their card has been detached meanwhile.
+      enqueueCollectionCoverProbe(() => {
+        if (!cover.isConnected) return images[0] || "";
+        const existing = cover.querySelector("img");
+        if (existing && existing.complete && existing.naturalWidth > 0) {
+          collectionCoverLoadedImages.set(images, existing);
+        }
+        return selectCollectionCover(images);
+      }).then(resolve);
+    };
     if ("requestIdleCallback" in window) window.requestIdleCallback(start, { timeout: 1200 });
     else setTimeout(start, 100);
   })
@@ -1267,6 +1324,8 @@ function renderCollectionPagination(total, pages, hasMore = false, totalUnknown 
     next.disabled = !hasMore;
     next.addEventListener("click", () => {
       if (!filters.hasMore) return;
+      // Remember the cursor that fetches the page we are advancing to.
+      filters.cursorStack[filters.page] = filters.nextCursor || "";
       filters.page += 1;
       loadCollectionResults().catch(reportError);
     });
@@ -1342,6 +1401,7 @@ function renderCollectionResults(data) {
   state.collection.items = items;
   state.collection.page = Number(data?.page) || 1;
   state.collection.pages = Math.max(1, Number(data?.pages) || 1);
+  state.collection.nextCursor = data?.next_cursor || "";
   const rawTotal = Number(data?.total);
   state.collection.totalUnknown = !Number.isFinite(rawTotal) || rawTotal < 0;
   state.collection.total = rawTotal > 0 ? rawTotal : 0;
@@ -1376,7 +1436,8 @@ function loadCollectionSummary(force = false) {
   if (filters.summaryPromise) return filters.summaryPromise;
   if (filters.summaryLoadedAt && Date.now() - filters.summaryLoadedAt < 60000) return Promise.resolve();
   const generation = filters.summaryGeneration;
-  filters.summaryPromise = api("/api/sehuatang/summary").then((data) => {
+  const summaryURL = force ? "/api/sehuatang/summary?refresh=1" : "/api/sehuatang/summary";
+  filters.summaryPromise = api(summaryURL).then((data) => {
     if (generation !== filters.summaryGeneration) return;
     filters.summaryLoadedAt = Date.now();
     filters.summaryAvailable = true;
@@ -1412,6 +1473,13 @@ function startCollectionLoading() {
   }
 }
 
+function resetCollectionCursor() {
+  const filters = state.collection;
+  filters.page = 1;
+  filters.cursorStack = [""];
+  filters.nextCursor = "";
+}
+
 async function loadCollectionResults() {
   window.clearTimeout(collectionSearchTimer);
   const list = q("#collect-results");
@@ -1441,6 +1509,11 @@ async function loadCollectionResults() {
     if (forum) params.set("forum", forum);
     if (filters.type) params.set("type", filters.type);
     if (filters.status) params.set("status", filters.status);
+    // Keyset cursor only exists for the default fetched_desc, id order. Other
+    // sort modes keep plain page numbers.
+    const cursorSort = ["", "fetched", "recent"].includes(String(filters.sort || "").trim().toLowerCase());
+    const cursor = cursorSort ? filters.cursorStack[filters.page - 1] || "" : "";
+    if (cursor) params.set("cursor", cursor);
     const data = await api(`/api/sehuatang/results?${params.toString()}`, { signal: controller.signal });
     if (requestToken !== filters.requestToken) return;
     renderCollectionResults(data);
@@ -1908,7 +1981,7 @@ async function renderHomeContent(ranking = null) {
   }
   showLoading(container, "正在读取最新采集…");
   try {
-    const data = await api("/api/sehuatang/results?limit=8&summary=0");
+    const data = await api("/api/sehuatang/results?page=1&page_size=8&summary=0&count=0");
     const items = (data.items || []).slice(0, 8);
     clear(container);
     container.className = "collection-grid";
@@ -2583,7 +2656,7 @@ function renderMovieDetail(movie, resources, embyInLibrary = false, embyItems = 
       closeMovie();
       state.collection.query = movie.normalized_code || "";
       q("#collect-search").value = state.collection.query;
-      state.collection.page = 1;
+      resetCollectionCursor();
       navigate("pool");
     });
     section.append(el("p", { className: "notice is-warn", text: "这部影片还没有关联资源。" }), goPool);
@@ -3927,8 +4000,10 @@ async function uploadResource(button) {
     : `导入完成，新增帖子 ${stats.posts_created}，处理已有帖子 ${stats.posts_updated}，新增资源 ${stats.resources_created}，跳过资源 ${stats.resources_skipped}。`;
   toast(dryRun ? "资源包预检通过" : "资源包导入完成");
   if (!dryRun) {
-    if (state.view === "pool") await loadPool(true);
-    else {
+    if (state.view === "pool") {
+      resetCollectionCursor();
+      await loadPool(true);
+    } else {
       state.collection.summaryLoadedAt = 0;
       await loadImports();
     }
@@ -3939,6 +4014,9 @@ function openImportDrawer() {
   q("#import-drawer-title").textContent = "导入资源";
   q("#momo-upload-progress").hidden = true;
   openDrawer("import");
+  // Loaded on demand: the drawer is hidden until opened, so fetching the
+  // import history eagerly on pool load was wasted work.
+  loadImports().catch(reportError);
 }
 
 function exportSource(source, label) {
@@ -4036,7 +4114,7 @@ async function cleanPool(scope, value = "", label = "") {
     if (status.state === "succeeded") {
       const result = status.result || {};
       toast(`已清理 ${result.posts_deleted || 0} 个帖子、${result.resources_deleted || 0} 个资源，保留 ${result.resources_retained || 0} 个关联资源`);
-      state.collection.page = 1;
+      resetCollectionCursor();
       await loadPool(true);
       return;
     }
@@ -4802,7 +4880,9 @@ function createTaskCard(task) {
 
 async function loadPool(forceSummary = false) {
   loadCollectionSummary(forceSummary);
-  await Promise.all([loadCollectionResults(), loadImports()]);
+  // Import history is loaded lazily when its drawer opens; opening the pool
+  // must not fire /api/imports on every visit.
+  await loadCollectionResults();
 }
 
 async function loadCollect() {
@@ -6619,6 +6699,7 @@ async function pollRunningTasks() {
     if (poolChanged) {
       state.collection.summaryLoadedAt = 0;
       if (state.view === "pool") {
+        resetCollectionCursor();
         loadCollectionSummary(true);
         await loadCollectionResults();
       }
@@ -6664,7 +6745,6 @@ function openDrawer(name) {
       if (name === "collection-plan") fillCollectionPlanForums(state.editingCollectionPlan);
     }).catch(reportError);
   }
-  if (name === "import") loadImports().catch(reportError);
   if (name === "subscription") syncJavDBVisibility();
 }
 
@@ -7153,6 +7233,7 @@ function bindEvents() {
   q("#refresh-collect-results").addEventListener("click", () => withBusy(
     q("#refresh-collect-results"),
     () => {
+      resetCollectionCursor();
       loadCollectionSummary(true);
       return loadCollectionResults();
     },
@@ -7170,7 +7251,7 @@ function bindEvents() {
     node.addEventListener(selector === "#collect-search" ? "input" : "change", (event) => {
       window.clearTimeout(collectionSearchTimer);
       state.collection[key] = event.target.value;
-      state.collection.page = 1;
+      resetCollectionCursor();
       if (key === "source") {
         state.collection.forum = "";
         renderCollectionFilterOptions(state.collection.items, state.collection.sources, state.collection.facets);
@@ -7192,7 +7273,7 @@ function bindEvents() {
   q("#collect-page-size").addEventListener("change", (event) => {
     window.clearTimeout(collectionSearchTimer);
     state.collection.pageSize = Number(event.target.value) || 12;
-    state.collection.page = 1;
+    resetCollectionCursor();
     loadCollectionResults().catch(reportError);
   });
 

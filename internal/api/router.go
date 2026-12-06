@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"mgb-light/internal/app"
+	"mgb-light/internal/cover"
 	"mgb-light/internal/discovery/avfan"
 	"mgb-light/internal/discovery/javdbapi"
 	"mgb-light/internal/discovery/javdbguard"
@@ -50,21 +52,49 @@ type Server struct {
 	// uploadSlots is a global concurrency budget for the multipart upload
 	// endpoints. A valid session can otherwise hold many slow connections.
 	uploadSlots chan struct{}
-	// collectionSummary caches the pool aggregate for a short window. The
-	// cache entry carries the store's collection version, so any pool write
-	// invalidates it immediately instead of waiting for the TTL.
+	// collectionSummary caches the pool aggregate. Reads are served from memory
+	// with stale-while-revalidate; a persisted snapshot in
+	// collection_summary_cache lets a restarted container answer instantly.
 	collectionSummaryMu    sync.Mutex
 	collectionSummaryCache collectionSummaryCacheEntry
-	// collectionSummaryCompute serializes the cold-start rebuilds. Without it
-	// several concurrent requests all miss the same empty cache and repeat the
-	// two heavy aggregate queries.
-	collectionSummaryCompute sync.Mutex
+	// collectionSummaryCompute serializes rebuilds. Without it several
+	// concurrent requests all miss the same empty cache and repeat the heavy
+	// aggregate queries.
+	collectionSummaryCompute       sync.Mutex
+	collectionSummaryRefreshQueued bool
+	// bootCollectionVersion records the pool write counter at startup, so a
+	// hydrated snapshot can tell whether any write has happened since boot.
+	bootCollectionVersion uint64
+	// dashboardCache serves the dashboard's five table counts with a short SWR
+	// window; returning to the dashboard should not rerun five count(*) scans.
+	dashboardMu            sync.Mutex
+	dashboardCache         dashboardCountsCacheEntry
+	dashboardCompute       sync.Mutex
+	dashboardRefreshQueued bool
+	// collectionImageCache stores allowlisted pool images on disk (bounded) and
+	// collectionImageAllow is a small in-memory allowlist fronting the store
+	// lookup. The allowlist is scoped to the store's collection version, so a
+	// pool cleanup immediately stops serving removed posts' images.
+	collectionImageCache *cover.MediaCache
+	collectionImageMu    sync.Mutex
+	collectionImageAllow map[string]collectionImageAllowEntry
 }
 
 type collectionSummaryCacheEntry struct {
 	version uint64
 	at      time.Time
 	value   map[string]any
+}
+
+type dashboardCountsCacheEntry struct {
+	at    time.Time
+	value map[string]int64
+}
+
+type collectionImageAllowEntry struct {
+	owner   store.CollectionImageOwner
+	version uint64
+	expires time.Time
 }
 
 func NewServer(application *app.App, logger *slog.Logger) *Server {
@@ -80,6 +110,14 @@ func NewServer(application *app.App, logger *slog.Logger) *Server {
 		uploadSlots:       make(chan struct{}, maxConcurrentUploads),
 		ConnectivityProbe: application.ProbeConnectivity,
 	}
+	server.bootCollectionVersion = application.Store.CollectionVersion()
+	if dir := strings.TrimSpace(application.Config.App.DataDir); dir != "" {
+		cache := cover.NewMediaCache(filepath.Join(dir, "collection-images-cache"))
+		cache.MaxBytes = collectionImageCacheMaxBytes
+		cache.MaxEntries = collectionImageCacheMaxEntries
+		server.collectionImageCache = cache
+	}
+	server.collectionImageAllow = map[string]collectionImageAllowEntry{}
 	server.Probe = application.ProbeSettings
 	return server
 }

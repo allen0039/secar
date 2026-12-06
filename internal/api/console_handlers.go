@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -42,7 +43,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	token := s.ensureCSRF(w, r)
 	ctx := r.Context()
 	migration, _ := s.App.Store.MigrationVersion(ctx)
-	counts, err := s.App.Store.DashboardCounts(ctx)
+	counts, err := s.dashboardCounts(ctx)
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -57,6 +58,71 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		Counts: counts, Integrations: s.App.IntegrationsView(),
 		EmbyConfigured: s.App.EmbyConfigured(),
 		Ranking:        ranking, Tasks: s.App.Tasks.Recent(12), Deliveries: deliveries,
+	})
+}
+
+const (
+	dashboardCountsTTL          = 30 * time.Second
+	dashboardCountsRefreshDelay = 3 * time.Second
+	dashboardCountsQueryTimeout = 20 * time.Second
+)
+
+// dashboardCounts serves the dashboard's five table counts from a short
+// stale-while-revalidate cache. The first call (a fresh test database, or a
+// restart) computes synchronously so the returned numbers are exact.
+func (s *Server) dashboardCounts(ctx context.Context) (map[string]int64, error) {
+	now := time.Now()
+	s.dashboardMu.Lock()
+	cached := s.dashboardCache
+	s.dashboardMu.Unlock()
+	if cached.value != nil {
+		if now.Sub(cached.at) < dashboardCountsTTL {
+			return cached.value, nil
+		}
+		s.scheduleDashboardRefresh()
+		return cached.value, nil
+	}
+	return s.rebuildDashboardCounts(ctx)
+}
+
+func (s *Server) rebuildDashboardCounts(ctx context.Context) (map[string]int64, error) {
+	s.dashboardCompute.Lock()
+	defer s.dashboardCompute.Unlock()
+	s.dashboardMu.Lock()
+	cached := s.dashboardCache
+	s.dashboardMu.Unlock()
+	if cached.value != nil {
+		return cached.value, nil
+	}
+	counts, err := s.App.Store.DashboardCounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.dashboardMu.Lock()
+	s.dashboardCache = dashboardCountsCacheEntry{at: time.Now(), value: counts}
+	s.dashboardMu.Unlock()
+	return counts, nil
+}
+
+func (s *Server) scheduleDashboardRefresh() {
+	s.dashboardMu.Lock()
+	if s.dashboardRefreshQueued {
+		s.dashboardMu.Unlock()
+		return
+	}
+	s.dashboardRefreshQueued = true
+	s.dashboardMu.Unlock()
+	time.AfterFunc(dashboardCountsRefreshDelay, func() {
+		defer func() {
+			s.dashboardMu.Lock()
+			s.dashboardRefreshQueued = false
+			s.dashboardMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), dashboardCountsQueryTimeout)
+		defer cancel()
+		if _, err := s.rebuildDashboardCounts(ctx); err != nil {
+			s.Logger.Debug("dashboard counts background refresh skipped", "error", err.Error())
+		}
 	})
 }
 

@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"mgb-light/internal/domain"
 )
@@ -379,5 +382,329 @@ func TestResourcesForPostsDoesNotReloadPostBody(t *testing.T) {
 	}
 	if resources[0].BodyText != "" {
 		t.Fatal("batch resource read still loads the original post body")
+	}
+}
+
+func TestCollectionPostsCursorPaginationMatchesOffsetOrder(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const total = 9
+	ids := make([]string, 0, total)
+	for index := 0; index < total; index++ {
+		post := domain.ContentPost{
+			SourceID: "sehuatang", ExternalID: "cursor-" + strconv.Itoa(index),
+			Title: "cursor", URL: "https://fixture.invalid/cursor-" + strconv.Itoa(index),
+		}
+		if err := st.SaveContentBundle(ctx, &post, nil); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, post.ID)
+	}
+	// Three groups of three identical fetched_at values exercise the id
+	// tie-breaker that a row-value tuple comparison would get wrong.
+	base := time.Now().UTC().Truncate(time.Second)
+	for index, id := range ids {
+		at := base.Add(-time.Duration(index/3) * time.Minute)
+		if _, err := st.DB().ExecContext(ctx,
+			`UPDATE content_posts SET fetched_at = $1 WHERE id = $2`, at, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var offsetIDs []string
+	for page := 1; ; page++ {
+		data, err := st.CollectionPostsPage(ctx, CollectionPostQuery{
+			SourceIDs: []string{"sehuatang"}, Page: page, PageSize: 2, SkipCount: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, post := range data.Posts {
+			offsetIDs = append(offsetIDs, post.ID)
+		}
+		if !data.HasMore {
+			break
+		}
+		if page > total {
+			t.Fatal("offset pagination did not terminate")
+		}
+	}
+
+	var cursorIDs []string
+	query := CollectionPostQuery{SourceIDs: []string{"sehuatang"}, Page: 1, PageSize: 2, SkipCount: true}
+	for step := 0; step <= total; step++ {
+		data, err := st.CollectionPostsPage(ctx, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, post := range data.Posts {
+			cursorIDs = append(cursorIDs, post.ID)
+		}
+		if !data.HasMore {
+			break
+		}
+		if data.NextCursorFetchedAt == nil || data.NextCursorID == "" {
+			t.Fatalf("page at step %d did not publish a cursor: %#v", step, data)
+		}
+		query.Page++
+		query.CursorFetchedAt = data.NextCursorFetchedAt
+		query.CursorID = data.NextCursorID
+	}
+	if len(cursorIDs) != total {
+		t.Fatalf("cursor pagination returned %d posts, want %d: %v", len(cursorIDs), total, cursorIDs)
+	}
+	seen := map[string]bool{}
+	for _, id := range cursorIDs {
+		if seen[id] {
+			t.Fatalf("cursor pagination returned duplicate %s", id)
+		}
+		seen[id] = true
+	}
+	if !reflect.DeepEqual(cursorIDs, offsetIDs) {
+		t.Fatalf("cursor order %v != offset order %v", cursorIDs, offsetIDs)
+	}
+
+	// Non-default sorts and exact-count callers keep OFFSET semantics.
+	exact, err := st.CollectionPostsPage(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang"}, Page: 2, PageSize: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exact.Total != total || len(exact.Posts) != 2 || !reflect.DeepEqual(exact.Posts[0].ID, offsetIDs[2]) {
+		t.Fatalf("exact page 2 = %#v", exact)
+	}
+	at := exact.Posts[0].FetchedAt
+	if _, err := st.CollectionPostsPage(ctx, CollectionPostQuery{
+		SourceIDs: []string{"sehuatang"}, Page: 1, PageSize: 2, SkipCount: true,
+		Sort: "title", CursorFetchedAt: &at, CursorID: exact.Posts[0].ID,
+	}); err != nil {
+		t.Fatalf("non-default sort with a cursor should fall back to offset: %v", err)
+	}
+}
+
+func TestCollectionSearchMatchesIndexedFieldsOnly(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	post := domain.ContentPost{
+		SourceID: "agaghhh", ExternalID: "search-fields", Title: "AlphaTitle",
+		Author: "BetaAuthor", URL: "https://fixture.invalid/search-fields",
+		BodyText: "UniqueBodyTerm should not be searchable",
+		Metadata: map[string]any{
+			"forum_name":  "GammaForum",
+			"forum_type":  "DeltaType",
+			"thread_type": "EpsilonThread",
+		},
+	}
+	movie := domain.Movie{NormalizedCode: "SRCH-777", Title: "code search fixture"}
+	if err := st.UpsertMovie(ctx, &movie); err != nil {
+		t.Fatal(err)
+	}
+	resource := domain.Resource{
+		SourceID: "agaghhh", MovieID: movie.ID, AssetType: "magnet",
+		URI:      "magnet:?xt=urn:btih:dddddddddddddddddddddddddddddddddddddddd",
+		Infohash: "dddddddddddddddddddddddddddddddddddddddd",
+	}
+	if err := st.SaveContentBundle(ctx, &post, []domain.Resource{resource}); err != nil {
+		t.Fatal(err)
+	}
+	matches := func(term string) int {
+		t.Helper()
+		data, err := st.CollectionPostsPage(ctx, CollectionPostQuery{
+			SourceIDs: []string{"agaghhh"}, Search: term, Page: 1, PageSize: 10, SkipCount: true,
+		})
+		if err != nil {
+			t.Fatalf("search %q: %v", term, err)
+		}
+		return len(data.Posts)
+	}
+	for _, term := range []string{
+		"AlphaTitle", "BetaAuthor", "GammaForum", "DeltaType", "EpsilonThread", "x1080", "SRCH-777",
+	} {
+		if got := matches(term); got != 1 {
+			t.Fatalf("search %q matched %d posts, want 1", term, got)
+		}
+	}
+	if got := matches("UniqueBodyTerm"); got != 0 {
+		t.Fatalf("body-only term matched %d posts, want 0", got)
+	}
+}
+
+func TestCollectionPoolPerfIndexesApplied(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	rows, err := st.DB().QueryContext(ctx, `
+		SELECT indexname, indexdef FROM pg_indexes
+		WHERE schemaname = current_schema() AND tablename IN ('content_posts', 'import_items')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	defs := map[string]string{}
+	for rows.Next() {
+		var name, def string
+		if err := rows.Scan(&name, &def); err != nil {
+			t.Fatal(err)
+		}
+		defs[name] = def
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"content_posts_pool_fetched_idx",
+		"content_posts_fetched_idx",
+		"content_posts_forum_fetched_idx",
+		"content_posts_pool_published_idx",
+		"content_posts_pool_images_fetched_idx",
+		"content_posts_search_trgm_idx",
+		"import_items_no_usable_links_idx",
+	} {
+		if _, ok := defs[want]; !ok {
+			t.Fatalf("index %s is missing; have %v", want, defs)
+		}
+	}
+	if _, ok := defs["content_posts_published_idx"]; ok {
+		t.Fatal("dead content_posts_published_idx still exists")
+	}
+	searchDef := defs["content_posts_search_trgm_idx"]
+	if strings.Contains(searchDef, "body_text") {
+		t.Fatalf("trigram index still includes body_text: %s", searchDef)
+	}
+	if !strings.Contains(searchDef, "x1080") {
+		t.Fatalf("trigram index lost the source alias: %s", searchDef)
+	}
+	var cacheTables int
+	if err := st.DB().QueryRowContext(ctx, `
+		SELECT count(*) FROM pg_class
+		WHERE relname = 'collection_summary_cache' AND relnamespace = current_schema()::regnamespace`).
+		Scan(&cacheTables); err != nil {
+		t.Fatal(err)
+	}
+	if cacheTables != 1 {
+		t.Fatal("collection_summary_cache table is missing")
+	}
+}
+
+func TestCollectionSummaryCacheRoundTripAndOverwrite(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if _, _, ok, err := st.LoadCollectionSummaryCache(ctx, "unit-summary"); err != nil || ok {
+		t.Fatalf("missing snapshot = ok=%v err=%v", ok, err)
+	}
+	first := []byte(`{"stats":{"posts":1}}`)
+	if err := st.SaveCollectionSummaryCache(ctx, "unit-summary", first); err != nil {
+		t.Fatal(err)
+	}
+	payload, at, ok, err := st.LoadCollectionSummaryCache(ctx, "unit-summary")
+	if err != nil || !ok || string(payload) != string(first) || at.IsZero() {
+		t.Fatalf("snapshot round-trip = %q ok=%v at=%v err=%v", payload, ok, at, err)
+	}
+	second := []byte(`{"stats":{"posts":2}}`)
+	if err := st.SaveCollectionSummaryCache(ctx, "unit-summary", second); err != nil {
+		t.Fatal(err)
+	}
+	payload, _, ok, err = st.LoadCollectionSummaryCache(ctx, "unit-summary")
+	if err != nil || !ok || string(payload) != string(second) {
+		t.Fatalf("snapshot overwrite = %q ok=%v err=%v", payload, ok, err)
+	}
+}
+
+func TestCollectionStatsForSourcesPoolMembership(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.SeedSources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	movieA := domain.Movie{NormalizedCode: "STAT-001", Title: "stats a"}
+	movieB := domain.Movie{NormalizedCode: "STAT-002", Title: "stats b"}
+	for _, movie := range []*domain.Movie{&movieA, &movieB} {
+		if err := st.UpsertMovie(ctx, movie); err != nil {
+			t.Fatal(err)
+		}
+	}
+	postA := domain.ContentPost{
+		SourceID: "sehuatang", ExternalID: "stats-a", Title: "stats a",
+		URL: "https://fixture.invalid/stats-a", Images: []string{"https://images.invalid/stats-a.jpg"},
+	}
+	resourceA := domain.Resource{
+		SourceID: "sehuatang", MovieID: movieA.ID, AssetType: "magnet",
+		URI:      "magnet:?xt=urn:btih:" + strings.Repeat("a", 40),
+		Infohash: strings.Repeat("a", 40),
+	}
+	if err := st.SaveContentBundle(ctx, &postA, []domain.Resource{resourceA}); err != nil {
+		t.Fatal(err)
+	}
+	postB := domain.ContentPost{
+		SourceID: "agaghhh", ExternalID: "stats-b", Title: "stats b",
+		URL: "https://fixture.invalid/stats-b",
+	}
+	resourceB := domain.Resource{
+		SourceID: "agaghhh", AssetType: "magnet",
+		URI:      "magnet:?xt=urn:btih:" + strings.Repeat("b", 40),
+		Infohash: strings.Repeat("b", 40),
+	}
+	if err := st.SaveContentBundle(ctx, &postB, []domain.Resource{resourceB}); err != nil {
+		t.Fatal(err)
+	}
+	// A resource owned by an out-of-pool post but shared into post A counts.
+	owner := domain.ContentPost{
+		SourceID: "avfan", ExternalID: "stats-owner", Title: "owner",
+		URL: "https://fixture.invalid/stats-owner",
+	}
+	shared := domain.Resource{
+		SourceID: "avfan", MovieID: movieB.ID, AssetType: "magnet",
+		URI:      "magnet:?xt=urn:btih:" + strings.Repeat("c", 40),
+		Infohash: strings.Repeat("c", 40),
+	}
+	if err := st.SaveContentBundle(ctx, &owner, []domain.Resource{shared}); err != nil {
+		t.Fatal(err)
+	}
+	ownerResources, err := st.ResourcesForPost(ctx, owner.ID)
+	if err != nil || len(ownerResources) != 1 {
+		t.Fatalf("owner resources = %#v err=%v", ownerResources, err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `
+		INSERT INTO resource_posts(resource_id, post_id, created_at) VALUES($1, $2, now())`,
+		ownerResources[0].ID, postA.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Orphan retained resource (post_id NULL, no link) must stay excluded.
+	if _, err := st.DB().ExecContext(ctx, `
+		INSERT INTO resources(id, source_id, post_id, movie_id, asset_type, uri_encrypted, uri_hash, created_at)
+		VALUES($1, 'sehuatang', NULL, NULL, 'magnet', $2, $3, now())`,
+		"orphan-resource", []byte{0}, "orphan-uri-hash"); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := st.CollectionStatsForSources(ctx, []string{"sehuatang", "agaghhh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all.Posts != 2 || all.ImagePosts != 1 || all.Resources != 3 || all.Movies != 2 {
+		t.Fatalf("pool stats = %#v", all)
+	}
+	if all.LastCapturedAt == nil {
+		t.Fatal("pool stats lost last_captured_at")
+	}
+	single, err := st.CollectionStatsForSources(ctx, []string{"sehuatang"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if single.Posts != 1 || single.Resources != 2 || single.Movies != 2 {
+		t.Fatalf("single-source stats = %#v", single)
+	}
+	other, err := st.CollectionStatsForSources(ctx, []string{"agaghhh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Posts != 1 || other.Resources != 1 || other.Movies != 0 {
+		t.Fatalf("second-source stats = %#v", other)
 	}
 }

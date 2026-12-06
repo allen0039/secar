@@ -1,6 +1,11 @@
 package api
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -64,18 +69,25 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 	// The console list only needs to know whether a next page exists. Other
 	// callers keep the exact count and the historical total field.
 	skipCount := values.Get("count") == "0"
+	cursorAt, cursorID, err := decodeCollectionCursor(values.Get("cursor"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_cursor", "invalid cursor")
+		return
+	}
 	pageData, err := s.App.Store.CollectionPostsPage(r.Context(), store.CollectionPostQuery{
-		SourceIDs:    sourceIDs,
-		SourceID:     values.Get("source"),
-		ForumID:      values.Get("forum"),
-		Search:       values.Get("q"),
-		ResourceType: values.Get("type"),
-		Status:       values.Get("status"),
-		Sort:         values.Get("sort"),
-		Page:         page,
-		PageSize:     pageSize,
-		SkipCount:    skipCount,
-		Lightweight:  skipCount,
+		SourceIDs:       sourceIDs,
+		SourceID:        values.Get("source"),
+		ForumID:         values.Get("forum"),
+		Search:          values.Get("q"),
+		ResourceType:    values.Get("type"),
+		Status:          values.Get("status"),
+		Sort:            values.Get("sort"),
+		Page:            page,
+		PageSize:        pageSize,
+		SkipCount:       skipCount,
+		Lightweight:     skipCount,
+		CursorFetchedAt: cursorAt,
+		CursorID:        cursorID,
 	})
 	if err != nil {
 		s.internalError(w, err)
@@ -108,6 +120,11 @@ func (s *Server) collectionResults(w http.ResponseWriter, r *http.Request) {
 		"pages":     pages,
 		"total":     total,
 		"has_more":  pageData.HasMore,
+	}
+	// The keyset cursor is only defined for the default order; other sorts keep
+	// page/page_size navigation exclusively.
+	if pageData.HasMore && pageData.NextCursorFetchedAt != nil && collectionCursorSort(values.Get("sort")) {
+		result["next_cursor"] = encodeCollectionCursor(*pageData.NextCursorFetchedAt, pageData.NextCursorID)
 	}
 	if values.Get("summary") != "0" {
 		summary, err := s.collectionSummaryData(r)
@@ -237,18 +254,84 @@ func (s *Server) collectionSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) collectionSummaryData(r *http.Request) (map[string]any, error) {
-	if cached, ok := s.cachedCollectionSummary(); ok {
-		return cached, nil
+	force := strings.TrimSpace(r.URL.Query().Get("refresh")) == "1"
+	version := s.App.Store.CollectionVersion()
+	now := time.Now()
+	s.collectionSummaryMu.Lock()
+	cached := s.collectionSummaryCache
+	s.collectionSummaryMu.Unlock()
+	if cached.value != nil {
+		if !force && cached.version == version && now.Sub(cached.at) < collectionSummaryTTL {
+			return cached.value, nil
+		}
+		if !force {
+			// Stale-while-revalidate: answer from memory instantly and rebuild
+			// behind the request. Bursts (a bulk import saving many posts) are
+			// coalesced into a single debounced rebuild.
+			s.scheduleCollectionSummaryRefresh()
+			return cached.value, nil
+		}
+	} else if !force {
+		// Cold memory. A snapshot persisted by a previous process lets a
+		// restart answer instantly instead of repeating the heavy aggregate.
+		payload, at, ok, err := s.App.Store.LoadCollectionSummaryCache(r.Context(), collectionSummaryCacheKey)
+		if err == nil && ok {
+			var value map[string]any
+			if json.Unmarshal(payload, &value) == nil && value != nil {
+				s.collectionSummaryMu.Lock()
+				// Another request may have computed a value while we were here.
+				if s.collectionSummaryCache.value == nil {
+					// Tag the snapshot with the boot version, not the current one:
+					// any write since boot must invalidate it so the scheduled
+					// refresh below actually recomputes instead of trusting it.
+					s.collectionSummaryCache = collectionSummaryCacheEntry{
+						version: s.bootCollectionVersion, at: at, value: value,
+					}
+				}
+				hydrated := s.collectionSummaryCache.value
+				s.collectionSummaryMu.Unlock()
+				// Any write since boot, or an old snapshot, means the numbers may
+				// have moved; refresh behind the instant response.
+				if now.Sub(at) >= collectionSummaryTTL || version != s.bootCollectionVersion {
+					s.scheduleCollectionSummaryRefresh()
+				}
+				return hydrated, nil
+			}
+		}
 	}
-	// Single-flight the cold rebuild: the second caller waits here, then finds
-	// the first caller's fresh entry instead of repeating the heavy aggregate.
+	return s.rebuildCollectionSummary(r.Context(), force)
+}
+
+// collectionSummaryKey is the persisted snapshot row; bump the suffix when the
+// payload shape changes.
+const collectionSummaryCacheKey = "pool_summary_v1"
+
+const (
+	// Bounds staleness from writes this process did not see (for example a
+	// maintenance SQL session or a previous container life).
+	collectionSummaryTTL = 15 * time.Minute
+	// Coalesces a burst of stale reads into one rebuild.
+	collectionSummaryRefreshDelay = 3 * time.Second
+	collectionSummaryTimeout      = 30 * time.Second
+)
+
+// rebuildCollectionSummary computes the aggregate once, single-flighted.
+func (s *Server) rebuildCollectionSummary(ctx context.Context, force bool) (map[string]any, error) {
 	s.collectionSummaryCompute.Lock()
 	defer s.collectionSummaryCompute.Unlock()
-	if cached, ok := s.cachedCollectionSummary(); ok {
-		return cached, nil
-	}
 	version := s.App.Store.CollectionVersion()
-	summary, err := s.computeCollectionSummary(r)
+	if !force {
+		// A concurrent request may have finished a rebuild while we waited for
+		// the lock; reuse it when it is still both version-current and young.
+		s.collectionSummaryMu.Lock()
+		cached := s.collectionSummaryCache
+		s.collectionSummaryMu.Unlock()
+		if cached.value != nil && cached.version == version &&
+			time.Since(cached.at) < collectionSummaryTTL {
+			return cached.value, nil
+		}
+	}
+	summary, err := s.computeCollectionSummary(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -257,33 +340,50 @@ func (s *Server) collectionSummaryData(r *http.Request) (map[string]any, error) 
 		version: version, at: time.Now(), value: summary,
 	}
 	s.collectionSummaryMu.Unlock()
+	if encoded, err := json.Marshal(summary); err == nil {
+		// Persistence is an optimisation: a missing table or a shut-down store
+		// must not fail the response. Bound the write so teardown cannot block.
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = s.App.Store.SaveCollectionSummaryCache(saveCtx, collectionSummaryCacheKey, encoded)
+	}
 	return summary, nil
 }
 
-func (s *Server) cachedCollectionSummary() (map[string]any, bool) {
-	version := s.App.Store.CollectionVersion()
-	now := time.Now()
+// scheduleCollectionSummaryRefresh starts one debounced background rebuild.
+func (s *Server) scheduleCollectionSummaryRefresh() {
 	s.collectionSummaryMu.Lock()
-	defer s.collectionSummaryMu.Unlock()
-	cached := s.collectionSummaryCache
-	if cached.value != nil && cached.version == version && now.Sub(cached.at) < collectionSummaryTTL {
-		return cached.value, true
+	if s.collectionSummaryRefreshQueued {
+		s.collectionSummaryMu.Unlock()
+		return
 	}
-	return nil, false
+	s.collectionSummaryRefreshQueued = true
+	s.collectionSummaryMu.Unlock()
+	time.AfterFunc(collectionSummaryRefreshDelay, s.refreshCollectionSummary)
 }
 
-// collectionSummaryTTL bounds staleness from writes this process did not see
-// (for example a maintenance SQL session). Writes through the store bump the
-// version and bypass the TTL.
-const collectionSummaryTTL = 30 * time.Second
+func (s *Server) refreshCollectionSummary() {
+	defer func() {
+		s.collectionSummaryMu.Lock()
+		s.collectionSummaryRefreshQueued = false
+		s.collectionSummaryMu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), collectionSummaryTimeout)
+	defer cancel()
+	if _, err := s.rebuildCollectionSummary(ctx, false); err != nil {
+		// A store closed during test teardown or shutdown is expected here; the
+		// next request retries the rebuild. Never fail a background task loudly.
+		s.Logger.Debug("collection summary background refresh skipped", "error", err.Error())
+	}
+}
 
-func (s *Server) computeCollectionSummary(r *http.Request) (map[string]any, error) {
+func (s *Server) computeCollectionSummary(ctx context.Context) (map[string]any, error) {
 	sourceIDs, sources := collectionSourceCatalog()
-	stats, err := s.App.Store.CollectionStatsForSources(r.Context(), sourceIDs)
+	stats, err := s.App.Store.CollectionStatsForSources(ctx, sourceIDs)
 	if err != nil {
 		return nil, err
 	}
-	facets, err := s.App.Store.CollectionForumFacets(r.Context(), sourceIDs)
+	facets, err := s.App.Store.CollectionForumFacets(ctx, sourceIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -320,6 +420,51 @@ func (s *Server) computeCollectionSummary(r *http.Request) (map[string]any, erro
 	}, nil
 }
 
+// collectionCursor mirrors store.CollectionPostQuery's keyset position for the
+// default fetched_at DESC, id order. Raw URL-safe base64 keeps arbitrary post
+// ids unambiguous.
+type collectionCursor struct {
+	FetchedAt time.Time `json:"f"`
+	ID        string    `json:"i"`
+}
+
+func encodeCollectionCursor(at time.Time, id string) string {
+	encoded, err := json.Marshal(collectionCursor{FetchedAt: at.UTC(), ID: id})
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(encoded)
+}
+
+func decodeCollectionCursor(raw string) (*time.Time, string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, "", nil
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, "", err
+	}
+	var cursor collectionCursor
+	if err := json.Unmarshal(decoded, &cursor); err != nil {
+		return nil, "", err
+	}
+	if cursor.ID == "" || cursor.FetchedAt.IsZero() {
+		return nil, "", errors.New("incomplete cursor")
+	}
+	at := cursor.FetchedAt
+	return &at, cursor.ID, nil
+}
+
+func collectionCursorSort(sort string) bool {
+	switch strings.TrimSpace(strings.ToLower(sort)) {
+	case "", "recent", "fetched":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
 	parsed, err := url.Parse(rawURL)
@@ -328,7 +473,9 @@ func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_image_url", "invalid image URL")
 		return
 	}
-	owner, allowed, err := s.App.Store.FindCollectionImage(r.Context(), collectionSourceIDs(), rawURL)
+	// The allowlist is checked BEFORE the disk cache: a post removed by pool
+	// cleanup must 404 even when its image bytes are still cached.
+	owner, allowed, err := s.collectionImageAllowlist(r.Context(), rawURL)
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -336,6 +483,13 @@ func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		writeError(w, http.StatusNotFound, "image_not_found", "image not found")
 		return
+	}
+	cacheKey := collectionImageCacheKey(owner.SourceID, rawURL)
+	if s.collectionImageCache != nil {
+		if data, meta, ok := s.collectionImageCache.Get(collectionImageCacheBucket, cacheKey); ok && len(data) > 0 {
+			writeCollectionImage(w, meta.ContentType, data, true)
+			return
+		}
 	}
 	settings := s.App.Integrations.Settings()
 	headers := map[string]string{
@@ -372,11 +526,84 @@ func (s *Server) collectionImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "image_invalid", "source returned a non-image response")
 		return
 	}
+	if s.collectionImageCache != nil {
+		// A bounded disk cache; a failed write still serves the fresh bytes.
+		_, _ = s.collectionImageCache.Put(collectionImageCacheBucket, cacheKey, contentType, 0, 0, response.Body)
+	}
+	writeCollectionImage(w, contentType, response.Body, false)
+}
+
+const (
+	collectionImageCacheBucket     = "pool"
+	collectionImageCacheMaxBytes   = 64 << 20
+	collectionImageCacheMaxEntries = 512
+	collectionImageAllowTTL        = 10 * time.Minute
+	collectionImageAllowMax        = 512
+)
+
+func collectionImageCacheKey(sourceID, rawURL string) string {
+	sum := sha256.Sum256([]byte(sourceID + "\x00" + rawURL))
+	return hex.EncodeToString(sum[:])
+}
+
+// collectionImageAllowlist returns the verified owner for an image URL, using a
+// small bounded in-memory cache in front of the store lookup. Only positive
+// hits are cached, and entries expire with the collection version so a pool
+// cleanup invalidates them immediately.
+func (s *Server) collectionImageAllowlist(ctx context.Context, rawURL string) (store.CollectionImageOwner, bool, error) {
+	version := s.App.Store.CollectionVersion()
+	now := time.Now()
+	s.collectionImageMu.Lock()
+	if entry, ok := s.collectionImageAllow[rawURL]; ok {
+		if entry.version == version && now.Before(entry.expires) {
+			s.collectionImageMu.Unlock()
+			return entry.owner, true, nil
+		}
+		delete(s.collectionImageAllow, rawURL)
+	}
+	s.collectionImageMu.Unlock()
+	owner, allowed, err := s.App.Store.FindCollectionImage(ctx, collectionSourceIDs(), rawURL)
+	if err != nil || !allowed {
+		return owner, allowed, err
+	}
+	s.collectionImageMu.Lock()
+	if s.collectionImageAllow == nil {
+		s.collectionImageAllow = map[string]collectionImageAllowEntry{}
+	}
+	if len(s.collectionImageAllow) >= collectionImageAllowMax {
+		// Drop expired/version-stale entries first; if still full, evict the
+		// entry closest to expiry so the map stays strictly bounded.
+		var oldestKey string
+		var oldestExpiry time.Time
+		for key, entry := range s.collectionImageAllow {
+			if entry.version != version || !now.Before(entry.expires) {
+				delete(s.collectionImageAllow, key)
+				continue
+			}
+			if oldestKey == "" || entry.expires.Before(oldestExpiry) {
+				oldestKey, oldestExpiry = key, entry.expires
+			}
+		}
+		if len(s.collectionImageAllow) >= collectionImageAllowMax && oldestKey != "" {
+			delete(s.collectionImageAllow, oldestKey)
+		}
+	}
+	s.collectionImageAllow[rawURL] = collectionImageAllowEntry{
+		owner: owner, version: version, expires: now.Add(collectionImageAllowTTL),
+	}
+	s.collectionImageMu.Unlock()
+	return owner, true, nil
+}
+
+func writeCollectionImage(w http.ResponseWriter, contentType string, data []byte, cacheHit bool) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if cacheHit {
+		w.Header().Set("X-Collection-Image-Cache", "hit")
+	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(response.Body)
+	_, _ = w.Write(data)
 }
 
 const collectionImageUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +

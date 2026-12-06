@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"mgb-light/internal/domain"
 )
@@ -34,14 +36,24 @@ type CollectionPostQuery struct {
 	// The default keeps the historical 1200-rune excerpt cap; neither response
 	// serializes the body, and the authenticated detail endpoint reads it.
 	Lightweight bool
+	// CursorFetchedAt / CursorID are the keyset position for the default
+	// fetched_at DESC, id order. They only take effect together with SkipCount
+	// (the console list mode); exact-count and other sort callers keep using
+	// Page/OFFSET so their totals stay unchanged.
+	CursorFetchedAt *time.Time
+	CursorID        string
 }
 
 // CollectionPage is one page of pool posts. Total is -1 when the caller asked
 // to skip the exact count; HasMore is then authoritative for pagination.
+// NextCursorFetchedAt / NextCursorID describe the keyset position of the row
+// after the last returned post, for the default fetched_at DESC, id order.
 type CollectionPage struct {
-	Posts   []domain.ContentPost
-	Total   int
-	HasMore bool
+	Posts               []domain.ContentPost
+	Total               int
+	HasMore             bool
+	NextCursorFetchedAt *time.Time
+	NextCursorID        string
 }
 
 type CollectionForumFacet struct {
@@ -159,6 +171,19 @@ func (s *Store) CollectionPostsPage(ctx context.Context, query CollectionPostQue
 	if page <= 0 {
 		page = 1
 	}
+	// Keyset pagination is only defined for the default fetched_at DESC, id
+	// order, and only in SkipCount mode (the console list). Exact-count callers
+	// and other sort modes keep the Page/OFFSET behaviour they rely on.
+	cursorActive := query.SkipCount && collectionDefaultSort(query.Sort) &&
+		query.CursorFetchedAt != nil && strings.TrimSpace(query.CursorID) != ""
+	if cursorActive {
+		// The order mixes directions (fetched_at DESC, id ASC), so a row-value
+		// tuple comparison is wrong. The leading fetched_at <= $t is what lets
+		// Postgres use (fetched_at DESC, id) as an Index Cond.
+		at := add(*query.CursorFetchedAt)
+		id := add(strings.TrimSpace(query.CursorID))
+		where = append(where, "p.fetched_at <= "+at+" AND (p.fetched_at < "+at+" OR p.id > "+id+")")
+	}
 	whereSQL := strings.Join(where, " AND ")
 	fromSQL := "content_posts p"
 	querySQL := "SELECT p.id FROM content_posts p WHERE " + whereSQL
@@ -168,7 +193,6 @@ func (s *Store) CollectionPostsPage(ctx context.Context, query CollectionPostQue
 		textMatch := `lower(
 			coalesce(p.title,'') || ' ' ||
 			coalesce(p.author,'') || ' ' ||
-			coalesce(p.body_text,'') || ' ' ||
 			coalesce(p.metadata_json->>'forum_name','') || ' ' ||
 			coalesce(p.metadata_json->>'forum_type','') || ' ' ||
 			coalesce(p.metadata_json->>'thread_type','') || ' ' ||
@@ -213,7 +237,13 @@ func (s *Store) CollectionPostsPage(ctx context.Context, query CollectionPostQue
 		// the whole filtered set.
 		limit = pageSize + 1
 	}
-	args = append(args, limit, (page-1)*pageSize)
+	offset := (page - 1) * pageSize
+	if cursorActive {
+		// Cursor requests always read from the keyset position, never from a
+		// page offset.
+		offset = 0
+	}
+	args = append(args, limit, offset)
 	// The list only renders an excerpt; selecting the full text (even the old
 	// 1200-rune cap) made every page read more body than it can show. The
 	// authenticated detail query is the only full-body read.
@@ -268,7 +298,18 @@ func (s *Store) CollectionPostsPage(ctx context.Context, query CollectionPostQue
 		// silently false for every non-final page.
 		hasMore = page*pageSize < total
 	}
-	return CollectionPage{Posts: posts, Total: total, HasMore: hasMore}, nil
+	result := CollectionPage{Posts: posts, Total: total, HasMore: hasMore}
+	// Publish the keyset position of the next row only for the default order;
+	// other sort modes have no cursor contract.
+	if hasMore && collectionDefaultSort(query.Sort) && len(posts) > 0 {
+		last := posts[len(posts)-1]
+		if !last.FetchedAt.IsZero() && last.ID != "" {
+			at := last.FetchedAt
+			result.NextCursorFetchedAt = &at
+			result.NextCursorID = last.ID
+		}
+	}
+	return result, nil
 }
 
 func (s *Store) CollectionForumFacets(ctx context.Context, sourceIDs []string) ([]CollectionForumFacet, error) {
@@ -405,40 +446,93 @@ func (s *Store) CollectionStats(ctx context.Context, sourceID string) (domain.Co
 
 func (s *Store) CollectionStatsForSources(ctx context.Context, sourceIDs []string) (domain.CollectionStats, error) {
 	var stats domain.CollectionStats
-	var lastCaptured sql.NullTime
 	filter, args := collectionSourceFilter(sourceIDs)
 	if filter == "" {
 		return stats, nil
 	}
+	// Split the old monster query (a JSONB scan plus a UNION temp table that
+	// spilled at work_mem=2MB and joined resources twice) into lean reads that
+	// each hit a purpose-built index. Every query keeps the exact same
+	// semantics as the aggregate it replaces.
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT count(*) FROM content_posts p
+		WHERE p.source_id IN (`+filter+`)`, args...).Scan(&stats.Posts); err != nil {
+		return stats, err
+	}
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT count(*) FROM content_posts p
+		WHERE p.source_id IN (`+filter+`) AND `+collectionPostHasImages(), args...).Scan(&stats.ImagePosts); err != nil {
+		return stats, err
+	}
+	// O(1) single index-leaf lookup on (source_id, fetched_at DESC, id).
+	var lastCaptured sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT posts.total, assets.total, assets.movies, posts.images, posts.last_capture
-		FROM (
-			SELECT count(*) AS total, count(*) FILTER (WHERE `+collectionPostHasImages()+`) AS images,
-				max(fetched_at) AS last_capture
-			FROM content_posts p WHERE p.source_id IN (`+filter+`)
-		) posts
-		CROSS JOIN (
-			SELECT count(*) AS total, count(DISTINCT r.movie_id) AS movies
-			FROM resources r
-			JOIN (
-				SELECT r.id FROM resources r JOIN content_posts p ON p.id = r.post_id
-				WHERE p.source_id IN (`+filter+`)
-				UNION
-				SELECT link.resource_id FROM resource_posts link JOIN content_posts p ON p.id = link.post_id
-				WHERE p.source_id IN (`+filter+`)
-			) pool ON pool.id = r.id
-		) assets
-	`, args...).Scan(
-		&stats.Posts, &stats.Resources, &stats.Movies, &stats.ImagePosts, &lastCaptured,
-	)
-	if err != nil {
+		SELECT p.fetched_at FROM content_posts p
+		WHERE p.source_id IN (`+filter+`)
+		ORDER BY p.fetched_at DESC, p.id
+		LIMIT 1`, args...).Scan(&lastCaptured)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return stats, err
 	}
 	if lastCaptured.Valid {
 		value := lastCaptured.Time
 		stats.LastCapturedAt = &value
 	}
+	// A single streaming scan over resources with PK semi-joins replaces the
+	// UNION + double join. Orphaned retained rows (post_id IS NULL and no
+	// resource_posts link) stay excluded, matching the old query.
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT count(*), count(DISTINCT r.movie_id)
+		FROM resources r
+		WHERE (
+			r.post_id IS NOT NULL AND EXISTS (
+				SELECT 1 FROM content_posts p
+				WHERE p.id = r.post_id AND p.source_id IN (`+filter+`)
+			)
+		) OR EXISTS (
+			SELECT 1 FROM resource_posts link
+			JOIN content_posts p ON p.id = link.post_id
+			WHERE link.resource_id = r.id AND p.source_id IN (`+filter+`)
+		)`, args...).Scan(&stats.Resources, &stats.Movies); err != nil {
+		return stats, err
+	}
 	return stats, nil
+}
+
+// LoadCollectionSummaryCache reads a persisted summary snapshot. A missing row
+// or a database that predates the cache table both report ok=false, err=nil so
+// callers simply fall back to recomputing.
+func (s *Store) LoadCollectionSummaryCache(ctx context.Context, key string) ([]byte, time.Time, bool, error) {
+	var payload []byte
+	var updatedAt time.Time
+	err := s.db.QueryRowContext(ctx, `
+		SELECT payload_json, updated_at FROM collection_summary_cache WHERE cache_key = $1`,
+		key).Scan(&payload, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, time.Time{}, false, nil
+	}
+	if err != nil {
+		if IsMissingRelation(err) {
+			return nil, time.Time{}, false, nil
+		}
+		return nil, time.Time{}, false, err
+	}
+	return payload, updatedAt, true, nil
+}
+
+// SaveCollectionSummaryCache upserts a summary snapshot. A missing cache table
+// is tolerated: persistence is an optimisation, never a requirement.
+func (s *Store) SaveCollectionSummaryCache(ctx context.Context, key string, payload []byte) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO collection_summary_cache(cache_key, payload_json, updated_at)
+		VALUES($1, $2::jsonb, now())
+		ON CONFLICT (cache_key) DO UPDATE
+		SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
+		key, string(payload))
+	if err != nil && IsMissingRelation(err) {
+		return nil
+	}
+	return err
 }
 
 func (s *Store) FindCollectionImage(ctx context.Context, sourceIDs []string, imageURL string) (CollectionImageOwner, bool, error) {
@@ -533,6 +627,15 @@ func collectionMovieExists() string {
 			WHERE rp.post_id = p.id AND r.movie_id IS NOT NULL
 		)
 	)`
+}
+
+func collectionDefaultSort(sort string) bool {
+	switch strings.TrimSpace(strings.ToLower(sort)) {
+	case "", "recent", "fetched":
+		return true
+	default:
+		return false
+	}
 }
 
 func collectionPostOrder(sort string) string {

@@ -1675,3 +1675,50 @@ func TestConsoleTelegramSettingsCard(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleUsesKeysetCursorPagination(t *testing.T) {
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(script)
+	for _, want := range []string{
+		`cursorStack: [""]`,
+		`nextCursor: ""`,
+		`function resetCollectionCursor()`,
+		`params.set("cursor", cursor)`,
+		`filters.cursorStack[filters.page] = filters.nextCursor || ""`,
+		`state.collection.nextCursor = data?.next_cursor || ""`,
+		`"/api/sehuatang/results?page=1&page_size=8&summary=0&count=0"`,
+		`"/api/sehuatang/summary?refresh=1"`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("console cursor pagination is missing %q", want)
+		}
+	}
+}
+
+func TestConsoleLoadsImportsLazilyAndBoundsCoverProbes(t *testing.T) {
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(script)
+	if strings.Contains(source, `await Promise.all([loadCollectionResults(), loadImports()])`) {
+		t.Fatal("opening the resource pool still eagerly loads the import history")
+	}
+	if !strings.Contains(source, `openDrawer("import");`) ||
+		!strings.Contains(source, `loadImports().catch(reportError);`) {
+		t.Fatal("the import drawer does not load its history on demand")
+	}
+	for _, want := range []string{
+		`images.slice(0, 3)`,
+		`collectionCoverProbeLimit = 2`,
+		`!cover.isConnected`,
+		`collectionCoverLoadedImages`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("cover probing is not bounded: missing %q", want)
+		}
+	}
+}

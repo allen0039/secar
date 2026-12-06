@@ -5,12 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"mgb-light/internal/api"
 	"mgb-light/internal/domain"
 )
 
@@ -221,5 +227,182 @@ func TestCollectionLightweightListAndAuthenticatedDetail(t *testing.T) {
 	item, _ := detail["item"].(map[string]any)
 	if !strings.Contains(fmt.Sprint(item["body_text"]), "FULL-BODY-END") {
 		t.Fatal("authenticated detail did not return the full stored body")
+	}
+}
+
+func TestCollectionResultsCursorPagination(t *testing.T) {
+	env := newEnvironment(t, nil)
+	ctx := context.Background()
+	for index := 0; index < 5; index++ {
+		post := domain.ContentPost{
+			SourceID: "sehuatang", ExternalID: "cursor-http-" + strconv.Itoa(index),
+			Title: "cursor http", URL: "https://fixture.invalid/cursor-http-" + strconv.Itoa(index),
+		}
+		if err := env.app.Store.SaveContentBundle(ctx, &post, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status, body, _ := env.request(t, http.MethodGet,
+		"/api/sehuatang/results?page=1&page_size=2&count=0&summary=0", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("first cursor page status=%d body=%#v", status, body)
+	}
+	if body["next_cursor"] == nil || body["has_more"] != true {
+		t.Fatalf("first cursor page = %#v", body)
+	}
+	seen := map[string]bool{}
+	collect := func(payload map[string]any) {
+		items, _ := payload["items"].([]any)
+		for _, raw := range items {
+			item, _ := raw.(map[string]any)
+			post, _ := item["post"].(map[string]any)
+			id, _ := post["id"].(string)
+			if id == "" {
+				t.Fatalf("cursor item has no post id: %#v", item)
+			}
+			if seen[id] {
+				t.Fatalf("cursor page repeated post %s", id)
+			}
+			seen[id] = true
+		}
+	}
+	collect(body)
+	cursor, _ := body["next_cursor"].(string)
+	for page := 2; page <= 3; page++ {
+		status, body, _ = env.request(t, http.MethodGet,
+			"/api/sehuatang/results?page=1&page_size=2&count=0&summary=0&cursor="+url.QueryEscape(cursor), nil, "")
+		if status != http.StatusOK {
+			t.Fatalf("cursor page %d status=%d body=%#v", page, status, body)
+		}
+		collect(body)
+		next, _ := body["next_cursor"].(string)
+		if page < 3 && next == "" {
+			t.Fatalf("cursor page %d did not return next_cursor: %#v", page, body)
+		}
+		cursor = next
+	}
+	if len(seen) != 5 {
+		t.Fatalf("cursor pages saw %d posts, want 5", len(seen))
+	}
+
+	status, body, _ = env.request(t, http.MethodGet,
+		"/api/sehuatang/results?count=0&summary=0&cursor="+url.QueryEscape("not-a-cursor"), nil, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("invalid cursor status=%d body=%#v", status, body)
+	}
+	envelope, _ := body["error"].(map[string]any)
+	if envelope["code"] != "invalid_cursor" {
+		t.Fatalf("invalid cursor error = %#v", body["error"])
+	}
+}
+
+func TestCollectionSummaryPersistedSnapshotAcrossRestart(t *testing.T) {
+	env := newEnvironment(t, nil)
+	ctx := context.Background()
+	save := func(externalID string) {
+		t.Helper()
+		post := domain.ContentPost{
+			SourceID: "sehuatang", ExternalID: externalID, Title: externalID,
+			URL: "https://fixture.invalid/" + externalID,
+		}
+		if err := env.app.Store.SaveContentBundle(ctx, &post, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("summary-first")
+	status, body, _ := env.request(t, http.MethodGet, "/api/sehuatang/summary", nil, "")
+	stats, _ := body["stats"].(map[string]any)
+	if status != http.StatusOK || stats["posts"] != float64(1) {
+		t.Fatalf("initial summary status=%d body=%#v", status, body)
+	}
+	snapshot, _, ok, err := env.app.Store.LoadCollectionSummaryCache(ctx, "pool_summary_v1")
+	if err != nil || !ok || len(snapshot) == 0 {
+		t.Fatalf("summary snapshot not persisted: ok=%v err=%v", ok, err)
+	}
+
+	save("summary-second")
+	// A second Server over the same store simulates a fresh process: its
+	// in-memory cache is empty, so the first answer must come from the snapshot
+	// written above (a recompute would report two posts).
+	restarted := api.NewServer(env.app, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	restartedHTTP := httptest.NewServer(restarted.Router())
+	t.Cleanup(restartedHTTP.Close)
+
+	fetch := func(path string) map[string]any {
+		t.Helper()
+		response, err := http.Get(restartedHTTP.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		raw, _ := io.ReadAll(response.Body)
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", path, response.StatusCode, raw)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return decoded
+	}
+	hydrated := fetch("/api/sehuatang/summary")
+	stats, _ = hydrated["stats"].(map[string]any)
+	if stats["posts"] != float64(1) {
+		t.Fatalf("restarted server did not serve the persisted snapshot: %#v", hydrated["stats"])
+	}
+
+	// An explicit refresh recomputes synchronously and repersists.
+	fresh := fetch("/api/sehuatang/summary?refresh=1")
+	stats, _ = fresh["stats"].(map[string]any)
+	if stats["posts"] != float64(2) {
+		t.Fatalf("refresh summary = %#v", fresh["stats"])
+	}
+	snapshot, _, ok, err = env.app.Store.LoadCollectionSummaryCache(ctx, "pool_summary_v1")
+	if err != nil || !ok || !strings.Contains(string(snapshot), `"posts":2`) {
+		t.Fatalf("refreshed snapshot = %s ok=%v err=%v", snapshot, ok, err)
+	}
+}
+
+func TestCollectionSummaryStaleWhileRevalidate(t *testing.T) {
+	env := newEnvironment(t, nil)
+	ctx := context.Background()
+	post := domain.ContentPost{
+		SourceID: "sehuatang", ExternalID: "swr-first", Title: "swr first",
+		URL: "https://fixture.invalid/swr-first",
+	}
+	if err := env.app.Store.SaveContentBundle(ctx, &post, nil); err != nil {
+		t.Fatal(err)
+	}
+	status, body, _ := env.request(t, http.MethodGet, "/api/sehuatang/summary", nil, "")
+	stats, _ := body["stats"].(map[string]any)
+	if status != http.StatusOK || stats["posts"] != float64(1) {
+		t.Fatalf("initial summary status=%d body=%#v", status, body)
+	}
+	second := domain.ContentPost{
+		SourceID: "sehuatang", ExternalID: "swr-second", Title: "swr second",
+		URL: "https://fixture.invalid/swr-second",
+	}
+	if err := env.app.Store.SaveContentBundle(ctx, &second, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A write bumped the version: the next read answers with the stale value
+	// immediately and schedules a debounced background rebuild.
+	status, body, _ = env.request(t, http.MethodGet, "/api/sehuatang/summary", nil, "")
+	stats, _ = body["stats"].(map[string]any)
+	if status != http.StatusOK || stats["posts"] != float64(1) {
+		t.Fatalf("stale-while-revalidate summary status=%d body=%#v", status, body)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		snapshot, _, ok, err := env.app.Store.LoadCollectionSummaryCache(ctx, "pool_summary_v1")
+		if err == nil && ok && strings.Contains(string(snapshot), `"posts":2`) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_, body, _ = env.request(t, http.MethodGet, "/api/sehuatang/summary", nil, "")
+	stats, _ = body["stats"].(map[string]any)
+	if stats["posts"] != float64(2) {
+		t.Fatalf("background refresh did not update the summary: %#v", body["stats"])
 	}
 }
