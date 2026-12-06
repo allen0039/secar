@@ -281,7 +281,7 @@ instance without losing images or forum metadata.
 
 In **资源池 → 数据管理 → 导入色花堂 / x1080 资源包**, choose a SECAR ZIP
 or JSON exchange bundle. The form defaults to a read-only check. Clear
-**仅预检** to apply the import. Use **导入 x1080 CSV** for x1080x CSV files.
+**仅预检** to apply the import. Use **导入资源 CSV** for unified resource CSV files; each record keeps its own source_site.
 
 In **资源池 → 清理资源池**, clear one source or the entire pool. To clean a
 single completed or failed CSV or exchange import, choose **查看导入批次** and
@@ -470,7 +470,7 @@ It assumes one `mgbd` process; there is no PostgreSQL leader election.
 
 Key API groups:
 
-- `/api/imports` and `/api/imports/upload` for x1080 CSV jobs;
+- `/api/imports` and `/api/imports/upload` for resource CSV jobs;
 - `/api/tasks/{id}/logs` for a task's execution timeline and status;
 - `/api/sehuatang/results?summary=0` for paginated pool items without global
   aggregates, and `/api/sehuatang/summary` for pool statistics and facets;

@@ -287,7 +287,7 @@ func (a *App) startTelegramImport(ctx context.Context, chat telegram.Chat, user 
 }
 
 // startMomoImportForTelegram is overridable in tests; production always uses
-// the existing x1080 import path with cleanup owned by the task.
+// the existing unified resource CSV import path with cleanup owned by the task.
 func (a *App) startMomoImportForTelegram(path string, cleanup func(string)) (*tasks.Operation, error) {
 	if a.telegramImportStart != nil {
 		return a.telegramImportStart(path, cleanup)
@@ -360,7 +360,7 @@ func (a *App) waitTelegramImport(started *tasks.Operation, chat telegram.Chat, u
 	switch {
 	case err != nil:
 		a.markTelegramFile(uniqueID, telegramFileFailed)
-		text = "x1080 CSV 导入失败：" + proxy.RedactText(err.Error())
+		text = "资源 CSV 导入失败：" + proxy.RedactText(err.Error())
 	case operation.State == tasks.StateSucceeded:
 		a.markTelegramFile(uniqueID, telegramFileCompleted)
 		text = formatTelegramImportResult(operation.Result)
@@ -370,10 +370,10 @@ func (a *App) waitTelegramImport(started *tasks.Operation, chat telegram.Chat, u
 		if reason == "" {
 			reason = "导入任务未完成"
 		}
-		text = "x1080 CSV 导入失败：" + truncateTextForTelegram(proxy.RedactText(reason), 500)
+		text = "资源 CSV 导入失败：" + truncateTextForTelegram(proxy.RedactText(reason), 500)
 	default:
 		a.markTelegramFile(uniqueID, telegramFileFailed)
-		text = "x1080 CSV 导入状态未知。"
+		text = "资源 CSV 导入状态未知。"
 	}
 	// The import itself completes and releases its file under the task
 	// manager. The result reply, however, belongs to the configuration that
@@ -411,13 +411,13 @@ func (a *App) telegramReceiptAllowed(origin telegramRuntime, chat telegram.Chat,
 func formatTelegramImportResult(value any) string {
 	result, ok := value.(*momo.Result)
 	if !ok || result == nil {
-		return "x1080 CSV 导入成功。"
+		return "资源 CSV 导入成功。"
 	}
 	stats := result.Stats
 	return fmt.Sprintf(
-		"x1080 CSV 导入成功：\n行数 %d\n新增资源 %d\n跳过资源 %d\n新增影片 %d\nED2K %d",
+		"资源 CSV 导入成功：\n行数 %d\n新增资源 %d\n跳过资源 %d\n新增影片 %d\nED2K %d%s",
 		stats.RowsTotal, stats.ResourcesCreated, stats.ResourcesSkipped,
-		stats.MoviesCreated, stats.ED2KLinks,
+		stats.MoviesCreated, stats.ED2KLinks, formatImportAnomalies(stats),
 	)
 }
 

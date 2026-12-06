@@ -724,14 +724,14 @@ func (a *App) StartMomoImport(path string, dryRun bool, batchSize int) (*tasks.O
 func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int, cleanup func(string)) (*tasks.Operation, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return nil, errors.New("x1080 CSV path is required")
+		return nil, errors.New("resource CSV path is required")
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("read x1080 CSV: %w", err)
+		return nil, fmt.Errorf("read resource CSV: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("x1080 CSV path must be a regular file")
+		return nil, errors.New("resource CSV path must be a regular file")
 	}
 	if dryRun {
 		batchSize = 0
@@ -740,13 +740,13 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 	if cleanup != nil {
 		options.Done = func() { cleanup(path) }
 	}
-	return a.Tasks.StartWithOptions("momo:import", "momo_import", "导入 x1080 CSV", 6*time.Hour,
+	return a.Tasks.StartWithOptions("momo:import", "momo_import", "导入资源 CSV", 6*time.Hour,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			if !a.poolWrites.TryRLock() {
 				return nil, ErrPoolCleanupBusy
 			}
 			defer a.poolWrites.RUnlock()
-			progress(1, "正在分析 CSV，统计行数和重复链接")
+			progress(1, "正在分析 CSV，统计行数、重复链接与异常记录")
 			autoPushed := 0
 			autoFailed := 0
 			seenMovies := map[string]bool{}
@@ -806,10 +806,17 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 			}
 			if result != nil {
 				if dryRun {
-					progress(98, fmt.Sprintf("预检完成：共 %d 行，没有写入数据", result.Stats.RowsAnalyzed))
+					notice := fmt.Sprintf("预检完成：共 %d 行，可导入 %d 行%s，没有写入数据",
+						result.Stats.RowsAnalyzed, result.Stats.ImportableRows,
+						formatImportAnomalies(result.Stats))
+					if result.Notice != "" {
+						notice += "。" + result.Notice
+					}
+					progress(98, notice)
 				} else {
-					progress(98, fmt.Sprintf("导入完成：处理 %d 行，新增 %d 个资源，跳过 %d 个资源",
-						result.Stats.RowsTotal, result.Stats.ResourcesCreated, result.Stats.ResourcesSkipped))
+					progress(98, fmt.Sprintf("导入完成：处理 %d 行，新增 %d 个资源，跳过 %d 个资源%s",
+						result.Stats.RowsTotal, result.Stats.ResourcesCreated,
+						result.Stats.ResourcesSkipped, formatImportAnomalies(result.Stats)))
 				}
 				message := formatImportNotification(&result.Stats)
 				if a.Config.Automation.PushAutoOnImport {
@@ -821,7 +828,7 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 			}
 			if !dryRun && len(ingestedMovieIDs) > 0 {
 				if ingestErr := a.OnResourcesIngested(ctx, ingestedMovieIDs, nil); ingestErr != nil {
-					a.Logger.Warn("subscription ingestion hook failed after x1080 import",
+					a.Logger.Warn("subscription ingestion hook failed after resource CSV import",
 						"error", proxy.RedactText(ingestErr.Error()))
 				}
 			}

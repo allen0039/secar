@@ -1417,11 +1417,11 @@
       <form id="resource-upload-form" class="stack-form">
         <label>资源文件
           <input id="resource-file" type="file" accept=".csv,.zip,.json" required>
-          <small class="field-hint">支持 x1080 导出的 CSV，以及 SECAR 导出的色花堂 / x1080 ZIP 或 JSON 资源包；服务端会按文件内容自动识别。</small>
+          <small class="field-hint">支持统一的资源 CSV（例如色花堂、x1080 导出），以及 SECAR 导出的色花堂 / x1080 ZIP 或 JSON 资源包；服务端按文件内容自动识别，CSV 的资源来源以每条记录为准。</small>
         </label>
         <div class="switch-list">
           <label class="switch-row">
-            <span class="switch-text"><b>仅预检</b><small>校验格式并统计去重结果，不写入数据库</small></span>
+            <span class="switch-text"><b>仅预检</b><small>校验格式与 magnet/ED2K 链接，统计可导入、异常与去重结果，不写入数据库</small></span>
             <input id="resource-dry-run" class="switch-input" type="checkbox">
           </label>
         </div>
@@ -1435,7 +1435,7 @@
         </div>
         <span class="progress-bar large"><i id="momo-upload-progress-bar"></i></span>
       </div>
-      <p id="resource-upload-status" class="fine-print" role="status">CSV 会在后台导入，资源包会立即校验并返回统计；磁力与 ED2K 自动去重后汇入资源池。</p>
+      <p id="resource-upload-status" class="fine-print" role="status">CSV 会在后台导入，来源由每条记录决定；资源包会立即校验并返回统计；磁力与 ED2K 自动去重后汇入资源池，无可用链接的记录会单独统计。</p>
       <h3 class="drawer-subtitle">近期导入记录</h3>
       <div id="import-list" class="compact-list loading-block">正在读取导入记录…</div>
     </div>

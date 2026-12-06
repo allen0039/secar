@@ -167,6 +167,11 @@ func TestConsoleUsesUnifiedResourceImportAndSourceExports(t *testing.T) {
 		`q("#open-collect-import-drawer").addEventListener("click", () => openImportDrawer());`,
 		`withBusy(q("#resource-upload"), () => uploadResource())`,
 		`apiForm("/api/resources/import/upload", data, {`,
+		`momo_import: "导入资源 CSV"`,
+		`"Import x1080 CSV": "导入资源 CSV"`,
+		`"导入 x1080 CSV": "导入资源 CSV"`,
+		`stats.skipped?.no_usable_links`,
+		`stats.anomaly_rows`,
 	} {
 		if !strings.Contains(string(script), want) {
 			t.Fatalf("console unified import is missing %q", want)

@@ -60,23 +60,27 @@ type Row struct {
 	PublishedAt string
 	CreatedAt   string
 	SourceSite  string
-	Duration    string
-	Resolution  string
-	Format      string
-	Language    string
-	Subtitles   bool
-	CoverURL    string
-	Screenshots []string
-	Posters     []string
-	Tags        []string
-	Categories  []string
-	Rating      float64
-	InEmby      bool
-	EmbyItemID  string
-	Downloaded  bool
-	ImportID    string
-	Quality     []string
-	Warnings    []string
+	// NoUsableLinks marks a record whose link field was read but produced no
+	// valid magnet or ED2K link. It is a record-level data anomaly, not a
+	// structural CSV error: the rest of the row still carries a usable post.
+	NoUsableLinks bool
+	Duration      string
+	Resolution    string
+	Format        string
+	Language      string
+	Subtitles     bool
+	CoverURL      string
+	Screenshots   []string
+	Posters       []string
+	Tags          []string
+	Categories    []string
+	Rating        float64
+	InEmby        bool
+	EmbyItemID    string
+	Downloaded    bool
+	ImportID      string
+	Quality       []string
+	Warnings      []string
 }
 
 func parseRecord(header map[string]int, record []string, rowNumber int) (*Row, error) {
@@ -170,7 +174,11 @@ func parseRecord(header map[string]int, record []string, rowNumber int) (*Row, e
 		row.Magnets = append(row.Magnets, magnet)
 	}
 	if len(row.Magnets) == 0 && len(row.ED2K) == 0 {
-		return nil, errors.New("no valid magnet or ED2K links")
+		// A record whose link field yields nothing usable is a data anomaly,
+		// not a reason to abort the whole file: real exports contain a small
+		// number of them. Keep the parsed post and let the planner decide
+		// whether it can be retained or must be skipped.
+		row.NoUsableLinks = true
 	}
 	row.Quality = inferQuality(row.Title, row.Resolution)
 	row.Warnings = uniqueStrings(row.Warnings)

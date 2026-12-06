@@ -33,7 +33,7 @@ func (s *Server) createImport(w http.ResponseWriter, r *http.Request) {
 	operation, err := s.App.StartMomoImport(request.Path, request.DryRun, request.BatchSize)
 	if err != nil {
 		if errors.Is(err, tasks.ErrAlreadyRunning) {
-			writeError(w, http.StatusConflict, "task_running", "an x1080 import is already running")
+			writeError(w, http.StatusConflict, "task_running", "a resource CSV import is already running")
 			return
 		}
 		writeError(w, http.StatusBadRequest, "invalid_import", err.Error())
@@ -63,7 +63,7 @@ func (s *Server) uploadImport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		_ = os.Remove(upload.Path)
 		if errors.Is(err, tasks.ErrAlreadyRunning) {
-			writeError(w, http.StatusConflict, "task_running", "an x1080 import is already running")
+			writeError(w, http.StatusConflict, "task_running", "a resource CSV import is already running")
 			return
 		}
 		writeError(w, http.StatusBadRequest, "invalid_import", err.Error())
@@ -90,7 +90,7 @@ func (s *Server) listImports(w http.ResponseWriter, r *http.Request) {
 // one drawer whose file picker accepts a CSV export or a SECAR ZIP/JSON
 // package. The route is decided by the bytes on disk, never by the name or by
 // a user-selected source: an operator cannot accidentally send a sehuatang CSV
-// through the x1080 reader or import a misnamed file under the wrong parser.
+// through the x1080 parser or import a misnamed file under the wrong parser.
 
 const (
 	resourceImportCSV  = "csv"
@@ -161,7 +161,7 @@ func detectResourceImport(path string) (string, *domain.ExchangeBundle, error) {
 	closeErr = file.Close()
 	if headerErr != nil {
 		return "", nil, fmt.Errorf(
-			"不支持的文件格式：既不是 x1080 CSV（%v），也不是 SECAR ZIP/JSON 资源包",
+			"不支持的文件格式：既不是资源 CSV（%v），也不是 SECAR ZIP/JSON 资源包",
 			headerErr,
 		)
 	}
@@ -217,7 +217,7 @@ func (s *Server) uploadResourceImport(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			_ = os.Remove(upload.Path)
 			if errors.Is(err, tasks.ErrAlreadyRunning) {
-				writeError(w, http.StatusConflict, "task_running", "an x1080 import is already running")
+				writeError(w, http.StatusConflict, "task_running", "a resource CSV import is already running")
 				return
 			}
 			writeError(w, http.StatusBadRequest, "invalid_import", err.Error())

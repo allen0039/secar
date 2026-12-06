@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,7 +34,16 @@ type Options struct {
 type Result struct {
 	Job   domain.ImportJob   `json:"job"`
 	Stats domain.ImportStats `json:"stats"`
+	// Notice carries an explicit, bounded explanation for a dry run that found
+	// nothing importable. It keeps such a preflight from reading as an
+	// ordinary success without discarding the counts and row samples.
+	Notice string `json:"notice,omitempty"`
 }
+
+// ErrNoImportableRecords marks a file that produced no post and no resource.
+// It is distinct from a structural/parse failure: the records were read, but
+// every one was skipped as a data anomaly.
+var ErrNoImportableRecords = errors.New("no importable records")
 
 type importStore interface {
 	EnsureSource(context.Context, string, string, string, string) error
@@ -83,7 +94,11 @@ func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, err
 		job.Status = "dry_run"
 		finished := time.Now().UTC()
 		job.FinishedAt = &finished
-		return &Result{Job: job, Stats: job.Stats}, nil
+		result := &Result{Job: job, Stats: job.Stats}
+		if plan.ImportableRows == 0 {
+			result.Notice = noImportableNotice(plan.Stats)
+		}
+		return result, nil
 	}
 	if st == nil {
 		return nil, errors.New("import store is required unless --dry-run is set")
@@ -130,36 +145,43 @@ func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, err
 	var batch []domain.ImportRow
 	var items []domain.ImportItem
 	flush := func() error {
-		if len(batch) == 0 {
+		if len(batch) == 0 && len(items) == 0 {
 			return nil
 		}
-		results, err := st.ApplyImportRowsForJob(ctx, job.ID, batch)
-		if err != nil {
-			return err
-		}
-		for index, result := range results {
-			stats.PostsCreated += boolInt(result.PostCreated)
-			stats.PostsUpdated += boolInt(!result.PostCreated)
-			stats.MoviesCreated += boolInt(result.MovieCreated)
-			if batch[index].Movie != nil && !result.MovieCreated {
-				stats.MoviesUpdated++
+		var results []domain.ImportRowResult
+		hasBatch := len(batch) > 0
+		if hasBatch {
+			var err error
+			results, err = st.ApplyImportRowsForJob(ctx, job.ID, batch)
+			if err != nil {
+				return err
 			}
-			stats.ResourcesCreated += result.ResourcesCreated
-			stats.ResourcesSkipped += result.ResourcesSkipped
-			if result.Skipped > 0 {
-				items = append(items, domain.ImportItem{
-					RowNumber:  batch[index].RowNumber,
-					Outcome:    "skipped",
-					Reason:     "duplicate_existing",
-					MovieID:    result.MovieID,
-					ExternalID: batch[index].Post.ExternalID,
-				})
+			for index, result := range results {
+				stats.PostsCreated += boolInt(result.PostCreated)
+				stats.PostsUpdated += boolInt(!result.PostCreated)
+				stats.MoviesCreated += boolInt(result.MovieCreated)
+				if batch[index].Movie != nil && !result.MovieCreated {
+					stats.MoviesUpdated++
+				}
+				stats.ResourcesCreated += result.ResourcesCreated
+				stats.ResourcesSkipped += result.ResourcesSkipped
+				if result.Skipped > 0 {
+					items = append(items, domain.ImportItem{
+						RowNumber:  batch[index].RowNumber,
+						Outcome:    "skipped",
+						Reason:     "duplicate_existing",
+						MovieID:    result.MovieID,
+						ExternalID: batch[index].Post.ExternalID,
+					})
+				}
 			}
 		}
+		// Anomaly-only files never fill a write batch, so diagnostics must be
+		// flushed on their own without inventing a row to write.
 		if err := st.AppendImportItems(ctx, job.ID, items); err != nil {
 			return err
 		}
-		if options.OnBatch != nil {
+		if hasBatch && options.OnBatch != nil {
 			options.OnBatch(batch, results)
 		}
 		batch = batch[:0]
@@ -182,11 +204,19 @@ func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, err
 		if err != nil {
 			return fail(err)
 		}
-		importRow, rowItems := buildImportRow(row, plan)
-		batch = append(batch, importRow)
+		importRow, rowItems, write := buildImportRow(row, plan)
 		items = append(items, rowItems...)
 		stats.RowsTotal++
-		if len(batch) >= options.BatchSize {
+		if write {
+			batch = append(batch, importRow)
+			if len(batch) >= options.BatchSize {
+				if err := flush(); err != nil {
+					return fail(err)
+				}
+			}
+			continue
+		}
+		if len(items) >= options.BatchSize {
 			if err := flush(); err != nil {
 				return fail(err)
 			}
@@ -195,6 +225,11 @@ func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, err
 	if err := flush(); err != nil {
 		return fail(err)
 	}
+	if plan.ImportableRows == 0 {
+		// Reading succeeded, but there is nothing to write. Report a distinct
+		// outcome instead of a clean success with zero rows imported.
+		return fail(noImportableRecordsError(plan.Stats))
+	}
 	job.Status = "completed"
 	finished := time.Now().UTC()
 	job.FinishedAt = &finished
@@ -202,20 +237,59 @@ func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, err
 	if err := st.UpdateImportJob(ctx, &job); err != nil {
 		return fail(err)
 	}
-	options.Logger.Info("x1080 CSV import completed",
+	options.Logger.Info("resource CSV import completed",
 		"job_id", job.ID, "rows", stats.RowsTotal, "rows_analyzed", stats.RowsAnalyzed,
 		"resources_created", stats.ResourcesCreated,
-		"resources_skipped", stats.ResourcesSkipped)
+		"resources_skipped", stats.ResourcesSkipped,
+		"no_usable_links", stats.Skipped["no_usable_links"])
 	return &Result{Job: job, Stats: stats}, nil
 }
 
-func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem) {
+func noImportableNotice(stats domain.ImportStats) string {
+	if stats.RowsTotal == 0 {
+		return "CSV 没有数据记录"
+	}
+	notice := fmt.Sprintf("CSV 没有可导入的记录：共 %d 行，其中 %d 行没有可用的 magnet/ED2K 链接",
+		stats.RowsTotal, stats.Skipped["no_usable_links"])
+	if samples := anomalyRowSamples(stats.AnomalyRows); samples != "" {
+		notice += "（行 " + samples + "）"
+	}
+	return notice
+}
+
+// anomalyRowSamples renders at most eight logical row numbers. It never
+// includes a link, title or body, so the text is safe for task logs and
+// notifications.
+func anomalyRowSamples(rows []int) string {
+	total := len(rows)
+	if total > 8 {
+		rows = rows[:8]
+	}
+	parts := make([]string, 0, len(rows))
+	for _, row := range rows {
+		parts = append(parts, strconv.Itoa(row))
+	}
+	samples := strings.Join(parts, "、")
+	if total > len(parts) {
+		samples += " 等"
+	}
+	return samples
+}
+
+func noImportableRecordsError(stats domain.ImportStats) error {
+	return fmt.Errorf("%w: %s", ErrNoImportableRecords, noImportableNotice(stats))
+}
+
+func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem, bool) {
 	sourceID := row.SourceSite
 	if sourceID == "" {
 		sourceID = "momo"
 	}
 	degraded := row.Warnings
 	items := []domain.ImportItem{}
+	if row.NoUsableLinks {
+		degraded = append(degraded, "no_usable_links")
+	}
 	if row.Code == "" {
 		degraded = append(degraded, "no_code_collection")
 	}
@@ -347,7 +421,10 @@ func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem
 		})
 	}
 	var movie *domain.Movie
-	if row.Code != "" {
+	// A record with no usable link must not create a resource-less movie; the
+	// Sehuatang post is retained, but the catalogue entry is left untouched so
+	// an existing valid movie keeps its resources.
+	if row.Code != "" && !row.NoUsableLinks {
 		movie = &domain.Movie{
 			NormalizedCode: row.Code,
 			Title:          row.Title,
@@ -396,6 +473,21 @@ func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem
 		RowNumber: row.RowNumber,
 		Degraded:  strings.Join(uniqueStrings(degraded), ","),
 	}
+	if row.NoUsableLinks {
+		// Only a bounded sample is persisted, so a file with thousands of bad
+		// records still keeps import_items small. The exact count lives in
+		// Stats.Skipped["no_usable_links"].
+		if plan.IsAnomalySample(row.RowNumber) {
+			outcome := "skipped"
+			if retainNoLinkPost(row) {
+				outcome = "degraded"
+			}
+			items = append(items, domain.ImportItem{
+				RowNumber: row.RowNumber, Outcome: outcome, Reason: "no_usable_links",
+			})
+		}
+		return importRow, items, retainNoLinkPost(row)
+	}
 	switch {
 	case len(resources) == 0:
 		reason := "duplicate_global"
@@ -411,7 +503,7 @@ func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem
 			Reason: importRow.Degraded, ExternalID: post.ExternalID,
 		})
 	}
-	return importRow, items
+	return importRow, items, true
 }
 
 func importPostMetadata(row *Row) map[string]any {
@@ -432,6 +524,11 @@ func importPostMetadata(row *Row) map[string]any {
 	}
 	if row.CreatedAt != "" {
 		metadata["import_created_at"] = row.CreatedAt
+	}
+	if row.CoverURL != "" {
+		// A post retained without a movie has no other place to keep its cover,
+		// so preserve the existing CSV cover mapping on the post itself.
+		metadata["cover_url"] = row.CoverURL
 	}
 	if row.Resolution != "" {
 		metadata["resolution"] = row.Resolution
@@ -462,6 +559,7 @@ func cloneStats(stats domain.ImportStats) domain.ImportStats {
 	out := stats
 	out.Skipped = cloneMap(stats.Skipped)
 	out.Degraded = cloneMap(stats.Degraded)
+	out.AnomalyRows = append([]int(nil), stats.AnomalyRows...)
 	return out
 }
 

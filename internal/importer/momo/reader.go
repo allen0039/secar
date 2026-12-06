@@ -93,7 +93,7 @@ type Reader struct {
 
 func NewReader(input io.Reader) (*Reader, error) {
 	if input == nil {
-		return nil, errors.New("MOMO CSV input is required")
+		return nil, errors.New("resource CSV input is required")
 	}
 	buffered := bufio.NewReaderSize(input, 256<<10)
 	parser := csv.NewReader(buffered)
@@ -104,9 +104,9 @@ func NewReader(input io.Reader) (*Reader, error) {
 	headerRecord, err := parser.Read()
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			return nil, errors.New("MOMO CSV is empty")
+			return nil, errors.New("resource CSV is empty")
 		}
-		return nil, fmt.Errorf("read MOMO CSV header: %w", err)
+		return nil, fmt.Errorf("read resource CSV header: %w", err)
 	}
 	header := make(map[string]int, len(headerRecord))
 	for index, raw := range headerRecord {
@@ -123,7 +123,7 @@ func NewReader(input io.Reader) (*Reader, error) {
 	}
 	for _, required := range []string{"title", "magnets", "is_uncensored", "forum_id", "magnet_hash"} {
 		if _, ok := header[required]; !ok {
-			return nil, fmt.Errorf("MOMO CSV is missing required column %q", required)
+			return nil, fmt.Errorf("resource CSV is missing required column %q", required)
 		}
 	}
 	return &Reader{csv: parser, header: header}, nil
@@ -135,10 +135,12 @@ func (r *Reader) Read() (*Row, error) {
 		if err != nil {
 			return nil, err
 		}
-		r.row++
 		if recordEmpty(record) {
 			continue
 		}
+		// Count logical data records only, so the first data record is always 1
+		// even when the export contains blank lines.
+		r.row++
 		row, err := parseRecord(r.header, record, r.row)
 		if err != nil {
 			return nil, fmt.Errorf("row %d: %w", r.row, err)

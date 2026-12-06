@@ -1158,7 +1158,7 @@ func commandSyncSehuatang(ctx context.Context, cfg config.Config, logger *slog.L
 func commandImportMomo(ctx context.Context, cfg config.Config, logger *slog.Logger, args []string) int {
 	importFlags := flag.NewFlagSet("import x1080", flag.ContinueOnError)
 	importFlags.SetOutput(os.Stderr)
-	filePath := importFlags.String("file", "", "x1080 CSV export")
+	filePath := importFlags.String("file", "", "resource CSV export (x1080/MOMO compatible)")
 	dryRun := importFlags.Bool("dry-run", false, "analyze and report without writing")
 	reportPath := importFlags.String("report", "", "write the JSON report to this path")
 	batchSize := importFlags.Int("batch-size", 1000, "rows per database transaction")
@@ -1196,7 +1196,7 @@ func commandImportMomo(ctx context.Context, cfg config.Config, logger *slog.Logg
 				return
 			}
 			lastProgress = stats.RowsTotal
-			logger.Info("x1080 CSV import progress",
+			logger.Info("resource CSV import progress",
 				"rows", stats.RowsTotal,
 				"rows_analyzed", stats.RowsAnalyzed,
 				"movies_created", stats.MoviesCreated,
@@ -1210,7 +1210,7 @@ func commandImportMomo(ctx context.Context, cfg config.Config, logger *slog.Logg
 	}
 	if application != nil {
 		application.Notify(ctx, fmt.Sprintf(
-			"x1080 导入完成：行 %d，资源新增 %d，跳过 %d，影片新增 %d。",
+			"资源 CSV 导入完成：行 %d，资源新增 %d，跳过 %d，影片新增 %d。",
 			result.Stats.RowsTotal, result.Stats.ResourcesCreated,
 			result.Stats.ResourcesSkipped, result.Stats.MoviesCreated))
 	}

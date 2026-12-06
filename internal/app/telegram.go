@@ -376,10 +376,35 @@ func formatImportNotification(result *domain.ImportStats) string {
 		return ""
 	}
 	return fmt.Sprintf(
-		"x1080 导入完成：行 %d，资源新增 %d，跳过 %d，影片新增 %d，ED2K %d。",
+		"资源 CSV 导入完成：行 %d，资源新增 %d，跳过 %d，影片新增 %d，ED2K %d%s。",
 		result.RowsTotal, result.ResourcesCreated, result.ResourcesSkipped,
-		result.MoviesCreated, result.ED2KLinks,
+		result.MoviesCreated, result.ED2KLinks, formatImportAnomalies(*result),
 	)
+}
+
+// formatImportAnomalies renders only counts and logical row numbers. Raw link
+// values and post bodies must never reach a notification or task log.
+func formatImportAnomalies(stats domain.ImportStats) string {
+	count := stats.Skipped["no_usable_links"]
+	if count == 0 {
+		return ""
+	}
+	rows := stats.AnomalyRows
+	if len(rows) > 8 {
+		rows = rows[:8]
+	}
+	if len(rows) == 0 {
+		return fmt.Sprintf("，数据异常 %d 条", count)
+	}
+	parts := make([]string, 0, len(rows))
+	for _, row := range rows {
+		parts = append(parts, strconv.Itoa(row))
+	}
+	suffix := ""
+	if count > len(rows) {
+		suffix = " 等"
+	}
+	return fmt.Sprintf("，数据异常 %d 条（行 %s%s）", count, strings.Join(parts, "、"), suffix)
 }
 
 func truncateTextForTelegram(value string, max int) string {

@@ -96,6 +96,25 @@ func (s *Store) GetImportJob(ctx context.Context, id string) (*domain.ImportJob,
 	}
 	_ = json.Unmarshal([]byte(skippedJSON), &job.Stats.Skipped)
 	_ = json.Unmarshal([]byte(degradedJSON), &job.Stats.Degraded)
+	// Row-number diagnostics reuse import_items instead of a new column. The
+	// count remains exact in skipped_json; this only reloads the bounded sample
+	// so import history can show which records were rejected. Jobs without the
+	// anomaly never run the extra query.
+	if job.Stats.Skipped["no_usable_links"] > 0 {
+		rows, queryErr := s.db.QueryContext(ctx, `
+			SELECT row_number FROM import_items
+			WHERE job_id = $1 AND reason = 'no_usable_links'
+			ORDER BY row_number LIMIT $2`, id, domain.MaxImportAnomalySamples)
+		if queryErr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var rowNumber int
+				if scanErr := rows.Scan(&rowNumber); scanErr == nil {
+					job.Stats.AnomalyRows = append(job.Stats.AnomalyRows, rowNumber)
+				}
+			}
+		}
+	}
 	return &job, nil
 }
 
@@ -118,6 +137,11 @@ func (s *Store) ListImportJobs(ctx context.Context, limit int) ([]domain.ImportJ
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Release the cursor before loading per-job details, which issue their own
+	// queries. Holding both would deadlock a single-connection pool.
+	if err := rows.Close(); err != nil {
 		return nil, err
 	}
 	out := make([]domain.ImportJob, 0, len(ids))

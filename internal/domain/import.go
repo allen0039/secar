@@ -39,25 +39,40 @@ type ImportBatchResult struct {
 	Rows             []ImportRowResult `json:"rows,omitempty"`
 }
 
+// MaxImportAnomalySamples bounds the per-job row-number diagnostics. A file can
+// contain thousands of unusable records; the count stays exact while only this
+// many logical row numbers (first data record is 1) are retained.
+const MaxImportAnomalySamples = 20
+
 // ImportStats is the job-level report. Skipped and Degraded are counters keyed
 // by reason so an operator can tell "already imported" apart from "bad data".
 type ImportStats struct {
-	RowsAnalyzed     int            `json:"rows_analyzed"`
-	RowsTotal        int            `json:"rows_total"`
-	LinksTotal       int            `json:"links_total"`
-	MagnetLinks      int            `json:"magnet_links"`
-	ED2KLinks        int            `json:"ed2k_links"`
-	DistinctInfohash int            `json:"distinct_infohash"`
-	DistinctED2K     int            `json:"distinct_ed2k"`
-	PostsCreated     int            `json:"posts_created"`
-	PostsUpdated     int            `json:"posts_updated"`
-	MoviesCreated    int            `json:"movies_created"`
-	MoviesUpdated    int            `json:"movies_updated"`
-	ResourcesCreated int            `json:"resources_created"`
-	ResourcesSkipped int            `json:"resources_skipped"`
-	SizeBytesTotal   int64          `json:"size_bytes_total"`
-	Skipped          map[string]int `json:"skipped"`
-	Degraded         map[string]int `json:"degraded"`
+	RowsAnalyzed     int   `json:"rows_analyzed"`
+	RowsTotal        int   `json:"rows_total"`
+	LinksTotal       int   `json:"links_total"`
+	MagnetLinks      int   `json:"magnet_links"`
+	ED2KLinks        int   `json:"ed2k_links"`
+	DistinctInfohash int   `json:"distinct_infohash"`
+	DistinctED2K     int   `json:"distinct_ed2k"`
+	PostsCreated     int   `json:"posts_created"`
+	PostsUpdated     int   `json:"posts_updated"`
+	MoviesCreated    int   `json:"movies_created"`
+	MoviesUpdated    int   `json:"movies_updated"`
+	ResourcesCreated int   `json:"resources_created"`
+	ResourcesSkipped int   `json:"resources_skipped"`
+	SizeBytesTotal   int64 `json:"size_bytes_total"`
+	// ImportableRows counts records that can persist at least something: a
+	// usable link, or a Sehuatang post retained without one. It is deliberately
+	// not persisted; it exists so a run with nothing to import cannot look like
+	// an ordinary success.
+	ImportableRows int `json:"importable_rows,omitempty"`
+	// AnomalyRows is a bounded sample of logical row numbers that were rejected
+	// as record-level data anomalies (currently no usable magnet/ED2K). The
+	// exact count lives in Skipped["no_usable_links"]; row numbers are stored in
+	// import_items and reloaded from there for persisted jobs.
+	AnomalyRows []int          `json:"anomaly_rows,omitempty"`
+	Skipped     map[string]int `json:"skipped"`
+	Degraded    map[string]int `json:"degraded"`
 }
 
 // ImportJob is the persisted status of one import run.

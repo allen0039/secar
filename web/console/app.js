@@ -206,7 +206,8 @@ const legacyTaskLabels = {
   "Sync Emby library": "同步 Emby 媒体库",
   "Repair movie covers": "修复影片封面",
   "Extract downloaded archives": "解压下载文件",
-  "Import x1080 CSV": "导入 x1080 CSV",
+  "Import x1080 CSV": "导入资源 CSV",
+  "导入 x1080 CSV": "导入资源 CSV",
 };
 const taskKindLabels = {
   avfan_auto_sync: "自动更新 AVFan 榜单",
@@ -219,7 +220,7 @@ const taskKindLabels = {
   cover_repair: "修复影片封面",
   archive_extract: "解压下载文件",
   emby_sync: "同步 Emby 媒体库",
-  momo_import: "导入 x1080 CSV",
+  momo_import: "导入资源 CSV",
   sehuatang_sync: "采集资源",
   pool_cleanup: "清理资源池",
 };
@@ -3289,10 +3290,12 @@ async function uploadResource(button) {
   progressLabel.textContent = "上传完成";
   if (result?.kind === "csv") {
     status.replaceChildren(
-      dryRun ? "预检任务已启动，不会写入数据库。" : "导入任务已启动，完成后可在导入记录中查看。",
+      dryRun
+        ? "预检任务已启动，将统计可导入记录与数据异常，不会写入数据库。"
+        : "导入任务已启动，资源来源按每条记录识别，完成后可在导入记录中查看。",
       result.operation?.id ? taskLogButton(result.operation) : "",
     );
-    toast(dryRun ? "CSV 预检已启动" : "CSV 导入已启动");
+    toast(dryRun ? "资源 CSV 预检已启动" : "资源 CSV 导入已启动");
     await refreshTasks();
     await loadImports();
     highlightTask(result.operation?.id);
@@ -3358,6 +3361,14 @@ function renderImports(items) {
   }
   for (const job of items) {
     const stats = job.stats || {};
+    const anomalyCount = Number(stats.skipped?.no_usable_links || 0);
+    const anomalyRows = Array.isArray(stats.anomaly_rows) ? stats.anomaly_rows : [];
+    let summary = `行 ${Number(stats.rows_total || 0).toLocaleString("zh-CN")} · 资源新增 ${Number(stats.resources_created || 0).toLocaleString("zh-CN")} · 跳过 ${Number(stats.resources_skipped || 0).toLocaleString("zh-CN")}`;
+    if (anomalyCount > 0) {
+      const shown = anomalyRows.slice(0, 8).join("、");
+      summary += ` · 数据异常 ${Number(anomalyCount).toLocaleString("zh-CN")} 条`;
+      if (shown) summary += `（行 ${shown}${anomalyCount > anomalyRows.length ? " 等" : ""}）`;
+    }
     const cleanup = job.tracks_pool_data && ["completed", "failed"].includes(job.status)
       ? el("button", { className: "text-button danger-text", type: "button", text: "清理此批次" })
       : false;
@@ -3368,7 +3379,7 @@ function renderImports(items) {
       el("span", { className: `status-badge ${job.status === "completed" ? "succeeded" : job.status === "failed" ? "failed" : "running"}`, text: job.status }),
       el("span", {},
         el("b", { text: job.file_name || job.id }),
-        el("small", { text: `行 ${Number(stats.rows_total || 0).toLocaleString("zh-CN")} · 资源新增 ${Number(stats.resources_created || 0).toLocaleString("zh-CN")} · 跳过 ${Number(stats.resources_skipped || 0).toLocaleString("zh-CN")}` }),
+        el("small", { text: summary }),
       ),
       el("span", {}, el("small", { text: formatTime(job.finished_at || job.started_at) }), cleanup ||
         (!job.tracks_pool_data && el("small", { text: "旧批次，仅支持按来源清理" }))),

@@ -33,6 +33,22 @@ type Plan struct {
 	ED2K        map[string]*ED2KPlan
 	Stats       domain.ImportStats
 	SourceSites map[string]struct{}
+	// ImportableRows counts records that can persist at least a post or a
+	// resource. It drives the explicit "nothing importable" result.
+	ImportableRows int
+
+	anomalySampleSet map[int]struct{}
+}
+
+// retainNoLinkPost reports whether a record without usable links still carries
+// a Sehuatang post worth keeping. Other sources are skipped entirely so their
+// faulty rows cannot create empty posts.
+func retainNoLinkPost(row *Row) bool {
+	if row == nil || !row.NoUsableLinks || strings.TrimSpace(row.ID) == "" {
+		return false
+	}
+	source := strings.ToLower(strings.TrimSpace(row.SourceSite))
+	return source == "sehuatang" || strings.HasPrefix(source, "sehuatang.")
 }
 
 type canonicalCandidate struct {
@@ -59,6 +75,7 @@ func analyze(ctx context.Context, input io.Reader, report func(int)) (*Plan, err
 			Skipped:  map[string]int{},
 			Degraded: map[string]int{},
 		},
+		anomalySampleSet: make(map[int]struct{}),
 	}
 	candidates := make(map[string]canonicalCandidate)
 	ed2kCandidates := make(map[string]canonicalCandidate)
@@ -83,6 +100,15 @@ func analyze(ctx context.Context, input io.Reader, report func(int)) (*Plan, err
 		plan.SourceSites[row.SourceSite] = struct{}{}
 		for _, warning := range row.Warnings {
 			plan.Stats.Degraded[warning]++
+		}
+		if row.NoUsableLinks {
+			// One count per record, in the first pass only. The apply pass reuses
+			// this plan and must not add the same anomaly again.
+			plan.Stats.Skipped["no_usable_links"]++
+			plan.recordAnomalySample(row.RowNumber)
+		}
+		if len(row.Magnets)+len(row.ED2K) > 0 || retainNoLinkPost(row) {
+			plan.ImportableRows++
 		}
 		if row.Code == "" {
 			plan.Stats.Degraded["no_code_collection"]++
@@ -171,7 +197,31 @@ func analyze(ctx context.Context, input io.Reader, report func(int)) (*Plan, err
 	plan.Stats.ED2KLinks = ed2kEntries
 	plan.Stats.DistinctInfohash = len(plan.Hashes)
 	plan.Stats.DistinctED2K = len(plan.ED2K)
+	plan.Stats.ImportableRows = plan.ImportableRows
 	return plan, nil
+}
+
+// recordAnomalySample keeps only a bounded, deterministic sample of logical
+// row numbers. The full count is tracked in Stats.Skipped.
+func (p *Plan) recordAnomalySample(rowNumber int) {
+	if len(p.Stats.AnomalyRows) >= domain.MaxImportAnomalySamples {
+		return
+	}
+	if _, exists := p.anomalySampleSet[rowNumber]; exists {
+		return
+	}
+	p.anomalySampleSet[rowNumber] = struct{}{}
+	p.Stats.AnomalyRows = append(p.Stats.AnomalyRows, rowNumber)
+}
+
+// IsAnomalySample reports whether a row number is inside the bounded sample
+// that the apply pass may persist as an import item.
+func (p *Plan) IsAnomalySample(rowNumber int) bool {
+	if p == nil {
+		return false
+	}
+	_, ok := p.anomalySampleSet[rowNumber]
+	return ok
 }
 
 func betterCanonical(next, current canonicalCandidate) bool {
