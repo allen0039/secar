@@ -30,6 +30,9 @@ type Server struct {
 	server   *httptest.Server
 	mu       sync.Mutex
 	lastAuth string
+
+	connectMu         sync.Mutex
+	lastConnectTarget string
 }
 
 func New() *Server {
@@ -56,6 +59,15 @@ func (s *Server) LastAuthorization() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastAuth
+}
+
+// LastConnectTarget reports the authority of the most recent CONNECT request.
+// Tests use it to prove that the tunnel destination is the address the caller
+// validated rather than a hostname the proxy had to resolve.
+func (s *Server) LastConnectTarget() string {
+	s.connectMu.Lock()
+	defer s.connectMu.Unlock()
+	return s.lastConnectTarget
 }
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
@@ -86,6 +98,9 @@ func (s *Server) forwardConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := r.Host
+	s.connectMu.Lock()
+	s.lastConnectTarget = target
+	s.connectMu.Unlock()
 	if s.ConnectTarget != "" {
 		target = s.ConnectTarget
 	}

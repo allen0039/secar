@@ -43,13 +43,11 @@ type Proxy struct {
 	// for deployments that intentionally proxy a LAN-hosted image server; the
 	// shipped configuration leaves it false.
 	AllowPrivate bool
-	// AllowProxiedTarget permits cover downloads through a configured HTTP
-	// proxy. A proxy resolves the destination itself, so the connect-time dial
-	// guard only sees the proxy and cannot verify the target; treating that as
-	// acceptable is an explicit trust decision. The shipped configuration
-	// leaves it false and refuses the route instead of assuming the target was
-	// checked.
-	AllowProxiedTarget bool
+	// Lookup optionally replaces the system resolver for cover target checks and
+	// for the concrete address bound to a verified proxy tunnel. It is nil by
+	// default; deployment configuration can select a fixed HTTPS DoH resolver for
+	// the cover route only (see ProxyDNSResolver).
+	Lookup IPLookup
 
 	initOnce sync.Once
 	slots    chan struct{}
@@ -190,15 +188,18 @@ func (p *Proxy) fetchUpstream(ctx context.Context, movieID, candidateID, source,
 		NoCache:         true,
 		NoSolver:        true,
 		ProtectRedirect: true,
-		URLGuard:        URLGuard(p.AllowPrivate),
-		DialGuard:       GuardDial(p.AllowPrivate),
-		// Cookies are only sent to an explicitly allowed HTTPS origin. A route
-		// through an HTTP proxy resolves the target itself, so the connect-time
-		// guard cannot verify the peer. Such a route is refused unless the
-		// deployment has explicitly opted into a trusted proxy.
-		StripCredentialsOnProxy:   true,
-		AllowUnverifiedProxyRoute: p.AllowProxiedTarget,
-		MaxBodyBytes:              p.MaxBytes,
+		URLGuard:        URLGuardWithLookup(p.AllowPrivate, p.Lookup),
+		DialGuard:       GuardDialWithLookup(p.AllowPrivate, p.Lookup),
+		// A configured HTTP(S) proxy is used through a CONNECT tunnel to the
+		// concrete address the guard approved. The proxy never resolves the image
+		// hostname, TLS still verifies the original host, and every redirect hop is
+		// checked and dialed through the same rule.
+		VerifiedProxyTunnel: true,
+		// Cookies are only sent to an explicitly allowed HTTPS origin. Keep them
+		// off a proxied route as well: even a tunnel to the validated address can
+		// be observed by the proxy when the target scheme is plaintext.
+		StripCredentialsOnProxy: true,
+		MaxBodyBytes:            p.MaxBytes,
 	})
 	if err != nil {
 		p.recordFailure(movieID, candidateID, err.Error())

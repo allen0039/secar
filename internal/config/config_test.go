@@ -16,6 +16,7 @@ func clearProxyEnv(t *testing.T) {
 		"MGB_MASTER_KEY", "MGB_PROXY_URL", "MGB_NO_PROXY",
 		"MGB_PROXY_CONNECT_TIMEOUT", "MGB_PROXY_REQUEST_TIMEOUT", "MGB_PROXY_LOCK",
 		"MGB_FLARESOLVERR_URL", "MGB_FLARESOLVERR_ENABLED", "MGB_FLARESOLVERR_TIMEOUT",
+		"MGB_COVER_PROXY_DNS",
 		"MGB_DATABASE_URL", "MGB_DB_HOST", "MGB_DB_PORT", "MGB_DB_NAME",
 		"MGB_DB_USER", "MGB_DB_PASSWORD", "MGB_DB_SSLMODE",
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
@@ -318,6 +319,25 @@ func TestTelegramImportDefaultsAndEnvironment(t *testing.T) {
 	}
 	if strings.Join(cfg.Telegram.AllowedChatIDs, ",") != "-100123,-100456" {
 		t.Fatalf("chat allow-list = %#v", cfg.Telegram.AllowedChatIDs)
+	}
+}
+
+func TestCoverProxyDNSEnvironment(t *testing.T) {
+	clearProxyEnv(t)
+	if cfg, err := Load(""); err != nil || cfg.Cover.ProxyDNS != "" {
+		t.Fatalf("default cover proxy DNS = %q, %v", cfg.Cover.ProxyDNS, err)
+	}
+	t.Setenv("MGB_COVER_PROXY_DNS", "Google")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Cover.ProxyDNS != "google" {
+		t.Fatalf("cover proxy DNS = %q", cfg.Cover.ProxyDNS)
+	}
+	t.Setenv("MGB_COVER_PROXY_DNS", "https://resolver.example/dns-query")
+	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "cover.proxy_dns") {
+		t.Fatalf("expected a fixed-provider validation error, got %v", err)
 	}
 }
 

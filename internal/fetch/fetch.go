@@ -84,6 +84,17 @@ type Request struct {
 	// policy for deployments that trust their proxy; the default refuses such a
 	// route rather than implying the target address was verified.
 	AllowUnverifiedProxyRoute bool
+	// VerifiedProxyTunnel routes an HTTP(S) proxy request through a CONNECT
+	// tunnel whose destination is the concrete address DialGuard validated. The
+	// proxy never resolves the target itself: DialGuard runs for the first
+	// request and for every redirect hop, and the validated ip:port is what the
+	// CONNECT request names. TLS still verifies the original hostname, so an
+	// HTTP(S) proxy cannot substitute a certificate or redirect the tunnel to a
+	// different peer. A plaintext HTTP target uses the same pinned tunnel, but
+	// the proxy can observe and modify the payload, so proxied requests keep
+	// StripCredentialsOnProxy in force. This flag replaces the weaker
+	// AllowUnverifiedProxyRoute policy; it never permits an unvalidated route.
+	VerifiedProxyTunnel bool
 	// MaxBodyBytes, when positive, overrides the source body limit for
 	// this request only. It lets a large one-off download (for example a
 	// Telegram CSV) use a bigger bound without widening every Telegram call.
@@ -451,28 +462,48 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 			httpReq.Header.Set("If-Modified-Since", cached.LastModified)
 		}
 	}
-	proxied := false
-	if transport.Proxy != nil {
-		if proxyURL, proxyErr := transport.Proxy(httpReq); proxyErr == nil && proxyURL != nil {
-			proxied = true
-		}
+	var proxySelect func(*http.Request) (*url.URL, error)
+	if transport != nil {
+		proxySelect = transport.Proxy
 	}
-	if req.DialGuard != nil && proxied && !req.AllowUnverifiedProxyRoute {
+	proxied := false
+	if proxySelect != nil {
+		proxyURL, proxyErr := proxySelect(httpReq)
+		if proxyErr != nil {
+			return result(nil, &Error{Kind: NetworkError, Message: "proxy selection failed"})
+		}
+		proxied = proxyURL != nil
+	}
+	if req.DialGuard != nil && proxied && !req.AllowUnverifiedProxyRoute && !req.VerifiedProxyTunnel {
 		// A proxy resolves the destination itself; the local dialer only sees the
 		// proxy address, so the target policy cannot be enforced. Refusing is the
 		// default: stripping credentials alone does not stop a proxy from reaching
 		// a restricted address.
 		return result(nil, &Error{Kind: NetworkError, Message: "proxied request target cannot be verified"})
 	}
-	if req.StripCredentialsOnProxy && proxied {
-		// An HTTP proxy resolves the destination itself, so a connect-time
-		// address check can only see the proxy. Keep session credentials off
-		// that path instead of pretending the target was verified.
+	if req.StripCredentialsOnProxy && (proxied || (req.VerifiedProxyTunnel && proxySelect != nil)) {
+		// A proxied route lets the proxy observe the request (and, for plaintext
+		// HTTP, modify it). The verified tunnel decides the proxy per hop, so strip
+		// whenever the request could travel through one, not only when the first
+		// hop happens to be proxied.
 		httpReq.Header.Del("Cookie")
 		httpReq.Header.Del("Authorization")
 		httpReq.Header.Del("Proxy-Authorization")
 	}
-	if req.DialGuard != nil && transport != nil && !proxied {
+	if req.VerifiedProxyTunnel {
+		// Proxy authentication belongs only on the CONNECT request the tunnel
+		// dialer builds. It must never be copied into an origin request.
+		httpReq.Header.Del("Proxy-Authorization")
+	}
+	switch {
+	case req.DialGuard != nil && req.VerifiedProxyTunnel && proxySelect != nil:
+		// The proxy will receive a CONNECT for the concrete address the guard
+		// approved, not for the hostname. The transport therefore keeps doing TLS
+		// with the original URL host as the server name, while the proxy has no
+		// opportunity to re-resolve the target to another peer.
+		transport = newVerifiedProxyTransport(transport, proxySelect, req.DialGuard)
+		defer transport.CloseIdleConnections()
+	case req.DialGuard != nil && transport != nil && !proxied:
 		// A connect-time guard needs a transport whose dialer it owns. Clone the
 		// shared source transport for this request and release its idle pool when
 		// the request finishes; the configured transport itself is never mutated,

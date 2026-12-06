@@ -151,10 +151,17 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	// reads live integration settings on every solve, so later saves take effect
 	// without a restart.
 	application.EnableFlareSolverr()
+	coverLookup, lookupErr := cover.ProxyDNSResolver(cfg.Cover.ProxyDNS)
+	if lookupErr != nil {
+		fetcher.Close()
+		st.Close()
+		return nil, fmt.Errorf("initialize cover resolver: %w", lookupErr)
+	}
 	application.CoverProxy = &cover.Proxy{
 		Fetcher: fetcher,
 		Cache:   cover.NewMediaCache(filepath.Join(cfg.App.DataDir, "cover-cache")),
 		Headers: application.coverRequestHeaders,
+		Lookup:  coverLookup,
 	}
 	return application, nil
 }

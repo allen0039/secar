@@ -30,6 +30,13 @@ var blockedPrefixes = []netip.Prefix{
 // used for the first request and for every redirect hop. A nil AllowPrivate
 // means only globally routable addresses are accepted.
 func GuardTarget(ctx context.Context, target *url.URL, allowPrivate bool) error {
+	return GuardTargetWithLookup(ctx, target, allowPrivate, nil)
+}
+
+// GuardTargetWithLookup is GuardTarget with a deployment-selected resolver.
+// Redirect hops use the same lookup, so a proxy DNS answer cannot be replaced by
+// the system resolver on any hop. A nil lookup keeps the system resolver.
+func GuardTargetWithLookup(ctx context.Context, target *url.URL, allowPrivate bool, lookup IPLookup) error {
 	if target == nil {
 		return errors.New("cover target is missing")
 	}
@@ -58,7 +65,7 @@ func GuardTarget(ctx context.Context, target *url.URL, allowPrivate bool) error 
 		}
 		return nil
 	}
-	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	addresses, err := lookupAddresses(ctx, lookup, host)
 	if err != nil {
 		return fmt.Errorf("cover target host cannot be resolved: %w", err)
 	}
@@ -92,8 +99,13 @@ func publicAddr(addr netip.Addr) bool {
 
 // URLGuard adapts GuardTarget to fetch.Request.URLGuard.
 func URLGuard(allowPrivate bool) func(context.Context, *url.URL) error {
+	return URLGuardWithLookup(allowPrivate, nil)
+}
+
+// URLGuardWithLookup is URLGuard with a deployment-selected resolver.
+func URLGuardWithLookup(allowPrivate bool, lookup IPLookup) func(context.Context, *url.URL) error {
 	return func(ctx context.Context, target *url.URL) error {
-		return GuardTarget(ctx, target, allowPrivate)
+		return GuardTargetWithLookup(ctx, target, allowPrivate, lookup)
 	}
 }
 
@@ -106,7 +118,25 @@ func URLGuard(allowPrivate bool) func(context.Context, *url.URL) error {
 // server name remain unchanged. A route through an HTTP proxy cannot verify the
 // target and is refused by the fetcher unless the caller explicitly opts in.
 func GuardDial(allowPrivate bool) func(context.Context, string, string) (string, error) {
-	return guardDial(allowPrivate, net.DefaultResolver.LookupNetIP)
+	return GuardDialWithLookup(allowPrivate, nil)
+}
+
+// GuardDialWithLookup is GuardDial with a deployment-selected resolver. The
+// concrete address it returns is also the address the verified proxy tunnel
+// names in CONNECT, so the validated answer, not a proxy-side re-resolution, is
+// the actual tunnel destination.
+func GuardDialWithLookup(allowPrivate bool, lookup IPLookup) func(context.Context, string, string) (string, error) {
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupNetIP
+	}
+	return guardDial(allowPrivate, lookup)
+}
+
+func lookupAddresses(ctx context.Context, lookup IPLookup, host string) ([]netip.Addr, error) {
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupNetIP
+	}
+	return lookup(ctx, "ip", host)
 }
 
 func guardDial(allowPrivate bool, lookup func(context.Context, string, string) ([]netip.Addr, error)) func(context.Context, string, string) (string, error) {

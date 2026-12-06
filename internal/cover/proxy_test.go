@@ -9,6 +9,8 @@ import (
 	"image/color"
 	"image/png"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"sync"
 	"testing"
@@ -18,21 +20,23 @@ import (
 )
 
 type stubFetcher struct {
-	mu        sync.Mutex
-	calls     int
-	active    int
-	maxActive int
-	body      []byte
-	status    int
-	kind      fetch.Kind
-	header    http.Header
-	err       error
+	mu          sync.Mutex
+	calls       int
+	active      int
+	maxActive   int
+	body        []byte
+	status      int
+	kind        fetch.Kind
+	header      http.Header
+	err         error
+	lastRequest fetch.Request
 }
 
-func (s *stubFetcher) Get(_ context.Context, _ fetch.Request) (*fetch.Response, error) {
+func (s *stubFetcher) Get(_ context.Context, request fetch.Request) (*fetch.Response, error) {
 	s.mu.Lock()
 	s.calls++
 	s.active++
+	s.lastRequest = request
 	if s.active > s.maxActive {
 		s.maxActive = s.active
 	}
@@ -69,6 +73,12 @@ func (s *stubFetcher) peak() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.maxActive
+}
+
+func (s *stubFetcher) request() fetch.Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastRequest
 }
 
 func pngBytes(t *testing.T, width, height int) []byte {
@@ -311,5 +321,66 @@ func TestProxyFailureCacheHasHardCap(t *testing.T) {
 	proxy.failMu.Unlock()
 	if size > maxFailureEntries {
 		t.Fatalf("failure cache grew past its cap: %d", size)
+	}
+}
+
+func TestProxyRequestsVerifiedProxyTunnelWithCoverLookup(t *testing.T) {
+	fetcher := &stubFetcher{body: pngBytes(t, 20, 30)}
+	proxy := newTestProxy(fetcher)
+	proxy.AllowPrivate = false
+	proxy.Cache = NewMediaCache(t.TempDir())
+	var lookupCalls int
+	proxy.Lookup = func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		lookupCalls++
+		if network != "ip" || host != "img.example" {
+			return nil, errors.New("unexpected lookup")
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	if _, err := proxy.Fetch(context.Background(), "movie", "candidate", "avfan", "https://img.example/a.png", ""); err != nil {
+		t.Fatal(err)
+	}
+	request := fetcher.request()
+	if !request.VerifiedProxyTunnel {
+		t.Fatal("cover request did not enable the verified proxy tunnel")
+	}
+	if request.AllowUnverifiedProxyRoute {
+		t.Fatal("cover request fell back to the unverified proxy policy")
+	}
+	if !request.StripCredentialsOnProxy {
+		t.Fatal("cover request stopped stripping credentials on proxied routes")
+	}
+	if request.URLGuard == nil || request.DialGuard == nil {
+		t.Fatal("cover request is missing its guards")
+	}
+	target, _ := url.Parse("https://img.example/a.png")
+	if err := request.URLGuard(context.Background(), target); err != nil {
+		t.Fatal(err)
+	}
+	if lookupCalls == 0 {
+		t.Fatal("URL guard used the system resolver instead of the cover lookup")
+	}
+	dialed, err := request.DialGuard(context.Background(), "tcp", "img.example:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dialed != "93.184.216.34:443" {
+		t.Fatalf("dial guard returned %q", dialed)
+	}
+
+	proxy.Lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("198.18.0.44")}, nil
+	}
+	fetcher2 := &stubFetcher{body: pngBytes(t, 20, 30)}
+	proxy2 := newTestProxy(fetcher2)
+	proxy2.AllowPrivate = false
+	proxy2.Cache = NewMediaCache(t.TempDir())
+	proxy2.Lookup = proxy.Lookup
+	if _, err := proxy2.Fetch(context.Background(), "movie", "candidate", "avfan", "https://img.example/a.png", ""); err != nil {
+		t.Fatal(err)
+	}
+	fakeTarget, _ := url.Parse("https://img.example/a.png")
+	if err := fetcher2.request().URLGuard(context.Background(), fakeTarget); err == nil {
+		t.Fatal("cover guard accepted the fake-IP resolver answer")
 	}
 }

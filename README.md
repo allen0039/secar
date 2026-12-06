@@ -336,6 +336,25 @@ Supported proxy schemes are `http://`, `https://`, `socks5://`, and
 `socks5h://`. Each source has its own `http.Transport`, and each source can be
 configured as `inherit`, `direct`, or `custom`.
 
+Cover images use a verified CONNECT path when the `cover` source inherits an
+HTTP(S) proxy: the target hostname is resolved and every answer is checked
+against the public-address policy, then the approved concrete `ip:port` is what
+the proxy receives in `CONNECT`. TLS still verifies the original image host, so
+the proxy cannot redirect the tunnel to another peer. Redirect hops repeat the
+check. A plaintext HTTP cover can use the same pinned tunnel, but the proxy can
+observe or modify plaintext, so cookies and authorization are stripped on every
+proxied cover request. `socks5`/`socks5h` keep their existing local validation
+path.
+
+A container whose system DNS returns fake-IP answers for image hosts can set
+`MGB_COVER_PROXY_DNS=cloudflare` (or `google`). That option applies only to
+cover target resolution and uses a fixed, certificate-verified HTTPS DoH
+endpoint with fixed bootstrap addresses; it is empty by default, so the system
+resolver and every other source keep their existing behaviour. Only cover image
+hostnames are sent to that provider — never URL paths, queries, referers, or
+cookies. If the provider is unreachable, cover fetches fail closed with a
+generic error; direct fetching and other sources are unaffected.
+
 Supported application variables:
 
 ```text
@@ -358,6 +377,7 @@ MGB_NO_PROXY
 MGB_PROXY_CONNECT_TIMEOUT
 MGB_PROXY_REQUEST_TIMEOUT
 MGB_PROXY_LOCK
+MGB_COVER_PROXY_DNS
 MGB_FLARESOLVERR_URL
 MGB_FLARESOLVERR_ENABLED
 MGB_FLARESOLVERR_TIMEOUT

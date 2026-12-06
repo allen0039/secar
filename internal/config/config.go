@@ -80,6 +80,15 @@ type Source struct {
 	MaxBodyBytes int64    `yaml:"max_body_bytes"`
 }
 
+// Cover configures the cover image pipeline. ProxyDNS is intentionally narrow:
+// it selects one of the fixed HTTPS DNS-over-HTTPS providers for cover target
+// resolution. Deployments normally enable it when the cover route uses a proxy
+// and the container's system DNS returns fake-IP answers. It is not a URL and
+// cannot redirect the resolver to another endpoint.
+type Cover struct {
+	ProxyDNS string `yaml:"proxy_dns"`
+}
+
 type Qbittorrent struct {
 	URL      string `yaml:"-"`
 	Username string `yaml:"-"`
@@ -183,6 +192,7 @@ type Database struct {
 type Config struct {
 	App             App               `yaml:"app"`
 	Proxy           Proxy             `yaml:"proxy"`
+	Cover           Cover             `yaml:"cover"`
 	Database        Database          `yaml:"database"`
 	Sources         map[string]Source `yaml:"sources"`
 	Delivery        map[string]Source `yaml:"delivery"`
@@ -383,6 +393,7 @@ func applyEnvironment(cfg *Config) error {
 	if value, ok := os.LookupEnv("MGB_COVER_AUTO_REPAIR"); ok {
 		cfg.Automation.CoverAutoRepair = parseEnvBool(value)
 	}
+	set("MGB_COVER_PROXY_DNS", &cfg.Cover.ProxyDNS)
 	if value, ok := os.LookupEnv("MGB_COVER_REPAIR_INTERVAL_MINUTES"); ok {
 		if minutes, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && minutes >= 5 {
 			cfg.Automation.CoverRepairIntervalMin = minutes
@@ -648,6 +659,7 @@ func normalize(cfg *Config) {
 	if cfg.Automation.CoverRepairIntervalMin < 5 {
 		cfg.Automation.CoverRepairIntervalMin = 360
 	}
+	cfg.Cover.ProxyDNS = strings.ToLower(strings.TrimSpace(cfg.Cover.ProxyDNS))
 	if cfg.Automation.CoverRepairLimit <= 0 || cfg.Automation.CoverRepairLimit > 5000 {
 		cfg.Automation.CoverRepairLimit = 100
 	}
@@ -755,6 +767,11 @@ func Validate(cfg Config) error {
 	}
 	if cfg.Proxy.ConnectTimeout <= 0 || cfg.Proxy.RequestTimeout <= 0 {
 		return errors.New("proxy timeouts must be positive")
+	}
+	switch cfg.Cover.ProxyDNS {
+	case "", "cloudflare", "google":
+	default:
+		return errors.New("invalid cover.proxy_dns: expected cloudflare, google, or empty")
 	}
 	if endpoint := strings.TrimSpace(cfg.FlareSolverr.Endpoint); endpoint != "" {
 		parsed, err := url.Parse(endpoint)
