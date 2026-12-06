@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -65,11 +66,50 @@ func (a *App) TelegramRuntime() telegramRuntime {
 		ChatID:               chatID,
 		AllowedUserIDs:       append([]string(nil), cfg.AllowedUserIDs...),
 		AllowedChatIDs:       append([]string(nil), cfg.AllowedChatIDs...),
-		ImportEnabled:        cfg.ImportEnabled,
-		AutoImport:           cfg.AutoImport,
-		BaseURL:              cfg.BaseURL,
-		ImportMaxBytes:       cfg.ImportMaxBytes,
+		// CSV delivery needs the receive loop; do not advertise imports that
+		// can never be delivered.
+		ImportEnabled:  cfg.Enabled && cfg.ImportEnabled,
+		AutoImport:     cfg.Enabled && cfg.ImportEnabled && cfg.AutoImport,
+		BaseURL:        cfg.BaseURL,
+		ImportMaxBytes: cfg.ImportMaxBytes,
 	}
+}
+
+// sameTelegramIDs compares two id lists as sets after trimming.
+func sameTelegramIDs(left, right []string) bool {
+	leftSet := make(map[string]bool, len(left))
+	for _, id := range left {
+		if id = strings.TrimSpace(id); id != "" {
+			leftSet[id] = true
+		}
+	}
+	rightSet := make(map[string]bool, len(right))
+	for _, id := range right {
+		if id = strings.TrimSpace(id); id != "" {
+			rightSet[id] = true
+		}
+	}
+	if len(leftSet) != len(rightSet) {
+		return false
+	}
+	for id := range leftSet {
+		if !rightSet[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// telegramSnapshotCurrent reports whether a poller snapshot still describes the
+// live configuration. A queued message handled after a save must not start an
+// import under permissions or credentials the operator already replaced.
+func (a *App) telegramSnapshotCurrent(snapshot telegramRuntime) bool {
+	current := a.TelegramRuntime()
+	return strings.TrimSpace(current.BotToken) == strings.TrimSpace(snapshot.BotToken) &&
+		current.CommandsEnabled == snapshot.CommandsEnabled &&
+		current.ImportEnabled == snapshot.ImportEnabled &&
+		sameTelegramIDs(current.AllowedUserIDs, snapshot.AllowedUserIDs) &&
+		sameTelegramIDs(current.AllowedChatIDs, snapshot.AllowedChatIDs)
 }
 
 func (a *App) telegramFetcherOrDefault() telegram.Fetcher {
@@ -184,11 +224,16 @@ func (a *App) SendTelegramTest(ctx context.Context, token, chatID string) (int64
 	client := telegram.New(a.telegramFetcherOrDefault(), telegram.Config{
 		BotToken: token, ChatID: chatID, BaseURL: snapshot.BaseURL,
 	})
-	messageID, err := client.SendMessage(ctx, chatID, "SECAR 测试通知：Telegram 配置有效。", 0)
+	sent, err := client.SendMessageResult(ctx, chatID, "SECAR 测试通知：Telegram 配置有效。", 0)
 	if err != nil {
 		return 0, "", err
 	}
-	return messageID, chatID, nil
+	if sent.ChatID == 0 {
+		// The Bot API always reports the resolved chat. Without it there is no
+		// proof where the message landed, so a test cannot claim success.
+		return 0, "", errors.New("Telegram 测试响应缺少实际聊天 ID")
+	}
+	return sent.MessageID, strconv.FormatInt(sent.ChatID, 10), nil
 }
 
 func (a *App) handleTelegramMessage(ctx context.Context, message telegram.Message) (string, error) {
@@ -196,6 +241,12 @@ func (a *App) handleTelegramMessage(ctx context.Context, message telegram.Messag
 }
 
 func (a *App) handleTelegramMessageWithConfig(ctx context.Context, message telegram.Message, snapshot telegramRuntime) (string, error) {
+	// The supervisor cancels the old poller on save, but a message already in
+	// its batch can still reach the handler. Dropping it here prevents an
+	// import from starting under credentials or permissions that were replaced.
+	if !a.telegramSnapshotCurrent(snapshot) {
+		return "", nil
+	}
 	// A forwarded CSV is handled before ordinary text: the document itself has
 	// no text, and a caption is only an optional command hint.
 	if message.Document != nil {

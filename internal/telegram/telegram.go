@@ -124,15 +124,32 @@ func (c *Client) SendTo(ctx context.Context, chatID, text string) error {
 	return err
 }
 
+// SentMessage is the Bot API confirmation for a delivered message. ChatID is
+// the server-resolved numeric destination, which may differ from the username
+// the caller targeted.
+type SentMessage struct {
+	MessageID int64
+	ChatID    int64
+	ChatType  string
+}
+
 // SendMessage sends a text message and returns its message id. The id can be
 // stored so a later /import reply to that confirmation can be resolved.
 func (c *Client) SendMessage(ctx context.Context, chatID, text string, replyToMessageID int64) (int64, error) {
+	sent, err := c.SendMessageResult(ctx, chatID, text, replyToMessageID)
+	return sent.MessageID, err
+}
+
+// SendMessageResult is SendMessage plus the resolved chat identity. Callers
+// that must prove where a message landed use the Bot API result, never the
+// requested chat id (a username target resolves to a numeric id).
+func (c *Client) SendMessageResult(ctx context.Context, chatID, text string, replyToMessageID int64) (SentMessage, error) {
 	if !c.Configured() {
-		return 0, errors.New("Telegram bot token is not configured")
+		return SentMessage{}, errors.New("Telegram bot token is not configured")
 	}
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" {
-		return 0, errors.New("Telegram chat id is required")
+		return SentMessage{}, errors.New("Telegram chat id is required")
 	}
 	text = truncate(text, maxMessageBytes)
 	values := url.Values{
@@ -149,27 +166,33 @@ func (c *Client) SendMessage(ctx context.Context, chatID, text string, replyToMe
 		URL:     c.config.messageURL("sendMessage"),
 		Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
 		Body:    []byte(values.Encode()), Purpose: "telegram_send", NoCache: true,
+		NoSolver: true, NoRedirect: true,
 	})
 	if err != nil {
-		return 0, err
+		return SentMessage{}, c.safeError(err)
 	}
 	if response == nil || response.Status != http.StatusOK {
-		return 0, errors.New("Telegram sendMessage failed")
+		return SentMessage{}, errors.New("Telegram sendMessage failed")
 	}
 	var result struct {
 		OK          bool   `json:"ok"`
 		Description string `json:"description"`
 		Result      struct {
 			MessageID int64 `json:"message_id"`
+			Chat      Chat  `json:"chat"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(response.Body, &result); err != nil {
-		return 0, errors.New("Telegram response is invalid")
+		return SentMessage{}, errors.New("Telegram response is invalid")
 	}
 	if !result.OK {
-		return 0, errors.New("Telegram rejected the message")
+		return SentMessage{}, errors.New("Telegram rejected the message")
 	}
-	return result.Result.MessageID, nil
+	return SentMessage{
+		MessageID: result.Result.MessageID,
+		ChatID:    result.Result.Chat.ID,
+		ChatType:  result.Result.Chat.Type,
+	}, nil
 }
 
 // GetFile resolves a file_id to a download path. The returned FilePath is not
@@ -186,10 +209,10 @@ func (c *Client) GetFile(ctx context.Context, fileID string) (*File, error) {
 	response, err := c.fetcher.Do(ctx, fetch.Request{
 		SourceID: "telegram", Method: http.MethodGet,
 		URL:     c.config.messageURL("getFile") + "?" + values.Encode(),
-		Purpose: "telegram_get_file", NoCache: true,
+		Purpose: "telegram_get_file", NoCache: true, NoSolver: true, NoRedirect: true,
 	})
 	if err != nil {
-		return nil, err
+		return nil, c.safeError(err)
 	}
 	if response == nil || response.Status != http.StatusOK {
 		return nil, errors.New("Telegram getFile failed")
@@ -222,14 +245,14 @@ func (c *Client) DownloadFile(ctx context.Context, filePath string, maxBytes int
 	request := fetch.Request{
 		SourceID: "telegram", Method: http.MethodGet,
 		URL:     c.config.fileURL(filePath),
-		Purpose: "telegram_file", NoCache: true,
+		Purpose: "telegram_file", NoCache: true, NoSolver: true, NoRedirect: true,
 	}
 	if maxBytes > 0 {
 		request.MaxBodyBytes = maxBytes
 	}
 	response, err := c.fetcher.Do(ctx, request)
 	if err != nil {
-		return nil, err
+		return nil, c.safeError(err)
 	}
 	if response == nil || response.Status != http.StatusOK {
 		return nil, errors.New("Telegram file download failed")
@@ -262,6 +285,35 @@ func safeFilePath(filePath string) bool {
 	return true
 }
 
+// redactedError keeps the original error reachable for errors.Is/As while its
+// rendered text is safe to log or return to an operator.
+type redactedError struct {
+	message string
+	err     error
+}
+
+func (e *redactedError) Error() string { return e.message }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// safeError scrubs the active Bot API token (including a candidate token used
+// by a settings test) from a fetcher error. Bot API tokens sit in the URL path,
+// so a transport error that quotes the URL would otherwise leak them.
+func (c *Client) safeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	message := err.Error()
+	token := strings.TrimSpace(c.config.BotToken)
+	if token != "" {
+		for _, variant := range []string{token, url.PathEscape(token), url.QueryEscape(token)} {
+			if variant != "" {
+				message = strings.ReplaceAll(message, variant, "[redacted]")
+			}
+		}
+	}
+	return &redactedError{message: message, err: err}
+}
+
 func (c *Client) Authorized(message Message) bool {
 	if len(c.allowed) == 0 {
 		return true
@@ -281,10 +333,10 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error)
 	response, err := c.fetcher.Do(ctx, fetch.Request{
 		SourceID: "telegram", Method: http.MethodGet,
 		URL:     c.config.BaseURL + "/bot" + c.config.BotToken + "/getUpdates?" + values.Encode(),
-		Purpose: "telegram_poll", NoCache: true,
+		Purpose: "telegram_poll", NoCache: true, NoSolver: true, NoRedirect: true,
 	})
 	if err != nil {
-		return nil, err
+		return nil, c.safeError(err)
 	}
 	if response == nil || response.Status != http.StatusOK {
 		return nil, errors.New("Telegram getUpdates failed")

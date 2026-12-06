@@ -703,3 +703,184 @@ func TestRequestTimeoutHotUpdateAppliesToNewRequests(t *testing.T) {
 	}
 	t.Logf("runtime_timeout=20ms timed_out=true runtime_timeout=500ms succeeded=true")
 }
+
+func newTelegramSolverTestFetcher(t *testing.T) *Fetcher {
+	t.Helper()
+	cfg := config.Defaults()
+	source := cfg.Sources["telegram"]
+	source.MinInterval = config.Duration(0)
+	source.MaxRetries = 0
+	source.Timeout = config.Duration(2 * time.Second)
+	cfg.Sources["telegram"] = source
+	fetcher := New(staticProvider{transport: &http.Transport{}}, cfg, nil)
+	t.Cleanup(fetcher.Close)
+	return fetcher
+}
+
+func TestTelegramChallengeNeverReachesSolver(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html><title>Just a moment...</title>cf_chl_opt</html>"))
+	}))
+	defer server.Close()
+	fetcher := newTelegramSolverTestFetcher(t)
+	solver := &stubSolver{results: []*SolverResult{{Status: http.StatusOK, Body: []byte("<html>solved content</html>")}}}
+	fetcher.SetSolver(solver)
+
+	secret := "123456:path-token"
+	_, err := fetcher.Get(context.Background(), Request{
+		SourceID: "telegram", Method: http.MethodGet,
+		URL:     server.URL + "/bot" + secret + "/getUpdates",
+		Purpose: "telegram_poll", NoCache: true, NoSolver: true, NoRedirect: true,
+	})
+	if err == nil {
+		t.Fatal("challenge page was accepted")
+	}
+	if solver.calls != 0 {
+		t.Fatalf("Telegram request reached the solver %d time(s)", solver.calls)
+	}
+	var fetchErr *Error
+	if !errors.As(err, &fetchErr) || fetchErr.Kind != Challenge {
+		t.Fatalf("challenge classification = %#v", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("challenge error leaked the token: %s", err.Error())
+	}
+}
+
+func TestTelegramNetworkFailureNeverReachesSolver(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := server.URL
+	server.Close()
+
+	fetcher := newTelegramSolverTestFetcher(t)
+	solver := &stubSolver{results: []*SolverResult{{Status: http.StatusOK, Body: []byte("<html>solved content</html>")}}}
+	fetcher.SetSolver(solver)
+
+	secret := "123456:path-token"
+	_, err := fetcher.Get(context.Background(), Request{
+		SourceID: "telegram", Method: http.MethodGet,
+		URL:     closedURL + "/bot" + secret + "/getUpdates",
+		Purpose: "telegram_poll", NoCache: true, NoSolver: true, NoRedirect: true,
+	})
+	if err == nil {
+		t.Fatal("network failure was not reported")
+	}
+	if solver.calls != 0 {
+		t.Fatalf("Telegram network failure reached the solver %d time(s)", solver.calls)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("network error leaked the token: %s", err.Error())
+	}
+}
+
+func TestTelegramRedirectIsNotFollowed(t *testing.T) {
+	var targetHits atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		_, _ = w.Write([]byte("should not be reached"))
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/steal", http.StatusFound)
+	}))
+	defer source.Close()
+
+	fetcher := newTelegramSolverTestFetcher(t)
+	_, err := fetcher.Get(context.Background(), Request{
+		SourceID: "telegram", Method: http.MethodGet,
+		URL:     source.URL + "/bot123456:path-token/getUpdates",
+		Purpose: "telegram_poll", NoCache: true, NoSolver: true, NoRedirect: true,
+	})
+	if err == nil {
+		t.Fatal("redirect was reported as success")
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("Telegram token was replayed to the redirect target %d time(s)", targetHits.Load())
+	}
+}
+
+func TestCrossOriginRedirectStripsCredentialHeadersAndReferer(t *testing.T) {
+	type captured struct {
+		authorization string
+		cookie        string
+		apiKey        string
+		referer       string
+	}
+	got := make(chan captured, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- captured{
+			authorization: r.Header.Get("Authorization"),
+			cookie:        r.Header.Get("Cookie"),
+			apiKey:        r.Header.Get("X-Api-Key"),
+			referer:       r.Header.Get("Referer"),
+		}
+		_, _ = w.Write([]byte("<html>target</html>"))
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/landing", http.StatusFound)
+	}))
+	defer source.Close()
+
+	fetcher := newTestFetcher(t, 0, 1<<20, 0)
+	_, err := fetcher.Get(context.Background(), Request{
+		SourceID: "avfan",
+		// The query stands in for any credential a source may put in a URL.
+		URL: source.URL + "/resource?api_key=query-secret",
+		Headers: map[string]string{
+			"Authorization": "Bearer header-secret",
+			"Cookie":        "session=cookie-secret",
+			"X-Api-Key":     "custom-header-secret",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case headers := <-got:
+		for name, value := range map[string]string{
+			"Authorization": headers.authorization,
+			"Cookie":        headers.cookie,
+			"X-Api-Key":     headers.apiKey,
+			"Referer":       headers.referer,
+		} {
+			if value != "" {
+				t.Fatalf("%s crossed origins: %q", name, value)
+			}
+		}
+	case <-time.After(time.Second):
+		t.Fatal("redirect target was not reached")
+	}
+}
+
+func TestSameOriginRedirectKeepsRequestHeaders(t *testing.T) {
+	got := make(chan string, 1)
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, server.URL+"/finish", http.StatusFound)
+			return
+		}
+		got <- r.Header.Get("X-Api-Key")
+		_, _ = w.Write([]byte("<html>same origin</html>"))
+	}))
+	defer server.Close()
+
+	fetcher := newTestFetcher(t, 0, 1<<20, 0)
+	_, err := fetcher.Get(context.Background(), Request{
+		SourceID: "avfan", URL: server.URL + "/start",
+		Headers: map[string]string{"X-Api-Key": "same-origin-key"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case key := <-got:
+		if key != "same-origin-key" {
+			t.Fatalf("same-origin redirect dropped a non-sensitive header: %q", key)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("same-origin redirect was not followed")
+	}
+}

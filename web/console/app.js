@@ -5290,12 +5290,28 @@ function telegramList(value) {
     .filter(Boolean);
 }
 
+// CSV delivery is part of the receive loop: without bot commands no file can
+// ever arrive, so the import switches are disabled and cleared together.
+function syncTelegramReceiveFields() {
+  const commands = q("#setting-telegram-commands").checked;
+  const importSwitch = q("#setting-telegram-import");
+  const autoSwitch = q("#setting-telegram-auto-import");
+  if (!commands) {
+    importSwitch.checked = false;
+    autoSwitch.checked = false;
+  }
+  if (!importSwitch.checked) autoSwitch.checked = false;
+  importSwitch.disabled = !commands;
+  autoSwitch.disabled = !commands || !importSwitch.checked;
+}
+
 function fillTelegramSettings(settings) {
   if (!settings) return;
   q("#setting-telegram-notifications").checked = Boolean(settings.telegram_notifications_enabled);
   q("#setting-telegram-commands").checked = Boolean(settings.telegram_commands_enabled);
   q("#setting-telegram-import").checked = Boolean(settings.telegram_import_enabled);
   q("#setting-telegram-auto-import").checked = Boolean(settings.telegram_auto_import);
+  syncTelegramReceiveFields();
   q("#setting-telegram-chat").value = settings.telegram_chat_id || "";
   const token = q("#setting-telegram-token");
   token.value = "";
@@ -6713,6 +6729,8 @@ function bindEvents() {
   });
   q("#test-telegram").addEventListener("click", () => testTelegramCard(q("#test-telegram")).catch(reportError));
   q("#clear-telegram-token").addEventListener("click", () => clearTelegramToken(q("#clear-telegram-token")).catch(reportError));
+  q("#setting-telegram-commands").addEventListener("change", syncTelegramReceiveFields);
+  q("#setting-telegram-import").addEventListener("change", syncTelegramReceiveFields);
   q("#load-emby-libraries").addEventListener("click", () => loadEmbyLibraries(q("#load-emby-libraries")).catch(reportError));
   q("#provision-emby-webhook").addEventListener("click", () => provisionEmbyWebhook(q("#provision-emby-webhook")).catch(reportError));
   q("#rotate-emby-webhook").addEventListener("click", () => provisionEmbyWebhook(q("#rotate-emby-webhook"), true).catch(reportError));

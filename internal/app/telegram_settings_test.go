@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,10 +13,13 @@ import (
 	"time"
 
 	"mgb-light/internal/config"
+	"mgb-light/internal/domain"
 	"mgb-light/internal/fetch"
+	"mgb-light/internal/importer/momo"
 	"mgb-light/internal/integrations"
 	"mgb-light/internal/store"
 	"mgb-light/internal/tasks"
+	"mgb-light/internal/telegram"
 )
 
 type telegramSettingStore struct {
@@ -54,14 +58,19 @@ func (s *telegramSettingStore) DeleteSetting(_ context.Context, key string) erro
 // canceled. That makes overlapping pollers observable: the supervisor must
 // wait for the old loop to exit before starting the new one.
 type switchableTelegramFetcher struct {
-	mu             sync.Mutex
-	polls          []string
-	sends          []url.Values
-	activePolls    int
-	maxActivePolls int
+	mu               sync.Mutex
+	polls            []string
+	requests         []string
+	sends            []url.Values
+	activePolls      int
+	maxActivePolls   int
+	sendResultChatID int64
 }
 
 func (f *switchableTelegramFetcher) Do(ctx context.Context, request fetch.Request) (*fetch.Response, error) {
+	f.mu.Lock()
+	f.requests = append(f.requests, request.URL)
+	f.mu.Unlock()
 	switch {
 	case strings.Contains(request.URL, "/getUpdates"):
 		f.mu.Lock()
@@ -80,10 +89,17 @@ func (f *switchableTelegramFetcher) Do(ctx context.Context, request fetch.Reques
 		values, _ := url.ParseQuery(string(request.Body))
 		f.mu.Lock()
 		f.sends = append(f.sends, values)
+		chatID := f.sendResultChatID
+		if chatID == 0 {
+			chatID = 424242
+		}
 		f.mu.Unlock()
 		return &fetch.Response{
 			Status: http.StatusOK,
-			Body:   []byte(`{"ok":true,"result":{"message_id":7}}`),
+			Body: []byte(fmt.Sprintf(
+				`{"ok":true,"result":{"message_id":7,"chat":{"id":%d,"type":"private"}}}`,
+				chatID,
+			)),
 		}, nil
 	default:
 		return &fetch.Response{Status: http.StatusNotFound, Body: []byte(`{"ok":false}`)}, nil
@@ -94,6 +110,12 @@ func (f *switchableTelegramFetcher) snapshot() (polls []string, sends []url.Valu
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.polls...), append([]url.Values(nil), f.sends...), f.maxActivePolls
+}
+
+func (f *switchableTelegramFetcher) requestURLs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.requests...)
 }
 
 func waitForTelegramCondition(t *testing.T, message string, condition func() bool) {
@@ -259,7 +281,8 @@ func TestSendTelegramTestUsesCandidateValuesWithoutPersisting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if messageID != 7 || chatID != "999" {
+	// The reported destination is the Bot API result, not the requested id.
+	if messageID != 7 || chatID != "424242" {
 		t.Fatalf("message=%d chat=%q", messageID, chatID)
 	}
 	_, sends, _ := fetcher.snapshot()
@@ -273,9 +296,31 @@ func TestSendTelegramTestUsesCandidateValuesWithoutPersisting(t *testing.T) {
 		t.Fatal("test send marked the Telegram card as saved")
 	}
 
-	// Empty candidates fall back to the saved credentials.
-	if _, chatID, err := application.SendTelegramTest(context.Background(), "", ""); err != nil || chatID != "saved-chat" {
+	// Empty candidates fall back to the saved credentials; the returned chat
+	// is still the resolved numeric id from the Bot API.
+	if _, chatID, err := application.SendTelegramTest(context.Background(), "", ""); err != nil || chatID != "424242" {
 		t.Fatalf("fallback chat=%q err=%v", chatID, err)
+	}
+}
+
+func TestSendTelegramTestReportsResolvedChatIDForUsername(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Telegram.Enabled = true
+	cfg.Telegram.BotToken = "saved-token"
+	cfg.Telegram.ChatID = "@channel_name"
+	fetcher := &switchableTelegramFetcher{sendResultChatID: -1001234567890}
+	application := newTelegramRuntimeTestApp(t, cfg, fetcher)
+
+	messageID, chatID, err := application.SendTelegramTest(context.Background(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messageID != 7 || chatID != "-1001234567890" {
+		t.Fatalf("message=%d chat=%q, want the resolved numeric chat", messageID, chatID)
+	}
+	_, sends, _ := fetcher.snapshot()
+	if len(sends) != 1 || sends[0].Get("chat_id") != "@channel_name" {
+		t.Fatalf("request did not target the configured username: %#v", sends)
 	}
 }
 
@@ -288,5 +333,170 @@ func TestSendTelegramTestRequiresCredentials(t *testing.T) {
 	}
 	if _, _, err := application.SendTelegramTest(context.Background(), "token", ""); err == nil {
 		t.Fatal("test send without a chat succeeded")
+	}
+}
+
+func startTelegramReceiptTestTask(t *testing.T, application *App, release <-chan struct{}) *tasks.Operation {
+	t.Helper()
+	operation, err := application.Tasks.StartWithOptions("momo:import", "momo_import", "receipt test", time.Minute,
+		func(_ context.Context, _ func(int, string)) (any, error) {
+			<-release
+			return &momo.Result{Stats: domain.ImportStats{RowsTotal: 1, ResourcesCreated: 1}}, nil
+		}, tasks.StartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return operation
+}
+
+func TestTelegramImportReceiptUsesOriginalCredentialsAndAuthorization(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Telegram.Enabled = true
+	cfg.Telegram.BotToken = "token-one"
+	cfg.Telegram.ChatID = "chat"
+	cfg.Telegram.AllowedUserIDs = []string{"42"}
+	cfg.Telegram.ImportEnabled = true
+	fetcher := &switchableTelegramFetcher{}
+	application := newTelegramRuntimeTestApp(t, cfg, fetcher)
+	manager, _ := telegramManager(t, cfg)
+	application.Integrations = manager
+
+	origin := application.TelegramRuntime()
+	release := make(chan struct{})
+	operation := startTelegramReceiptTestTask(t, application, release)
+	chat := telegram.Chat{ID: 1, Type: "private"}
+	user := telegram.User{ID: 42}
+	finished := make(chan struct{})
+	go func() {
+		application.waitTelegramImport(operation, chat, user, origin, "receipt-allowed")
+		close(finished)
+	}()
+	close(release)
+	<-finished
+
+	if state := application.telegramFileState("receipt-allowed"); state != telegramFileCompleted {
+		t.Fatalf("file state = %q, want completed", state)
+	}
+	_, sends, _ := fetcher.snapshot()
+	if len(sends) != 1 || sends[0].Get("chat_id") != "1" {
+		t.Fatalf("import receipt was not sent once: %#v", sends)
+	}
+}
+
+func TestTelegramImportReceiptSuppressedAfterTokenChange(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Telegram.Enabled = true
+	cfg.Telegram.BotToken = "token-one"
+	cfg.Telegram.ChatID = "chat"
+	cfg.Telegram.AllowedUserIDs = []string{"42"}
+	cfg.Telegram.ImportEnabled = true
+	fetcher := &switchableTelegramFetcher{}
+	application := newTelegramRuntimeTestApp(t, cfg, fetcher)
+	manager, _ := telegramManager(t, cfg)
+	application.Integrations = manager
+
+	origin := application.TelegramRuntime()
+	release := make(chan struct{})
+	operation := startTelegramReceiptTestTask(t, application, release)
+	chat := telegram.Chat{ID: 1, Type: "private"}
+	user := telegram.User{ID: 42}
+	finished := make(chan struct{})
+	go func() {
+		application.waitTelegramImport(operation, chat, user, origin, "receipt-token-change")
+		close(finished)
+	}()
+
+	replacement := "token-two"
+	if _, err := manager.Update(context.Background(), integrations.Update{TelegramBotToken: &replacement}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-finished
+
+	// The task still completes and releases its state, but the new bot must not
+	// address the old chat.
+	if state := application.telegramFileState("receipt-token-change"); state != telegramFileCompleted {
+		t.Fatalf("file state = %q, want completed", state)
+	}
+	if _, sends, _ := fetcher.snapshot(); len(sends) != 0 {
+		t.Fatalf("receipt used the replacement token: %#v", sends)
+	}
+}
+
+func TestTelegramImportReceiptSuppressedAfterAllowListChange(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Telegram.Enabled = true
+	cfg.Telegram.BotToken = "token-one"
+	cfg.Telegram.ChatID = "chat"
+	cfg.Telegram.AllowedUserIDs = []string{"42"}
+	cfg.Telegram.ImportEnabled = true
+	fetcher := &switchableTelegramFetcher{}
+	application := newTelegramRuntimeTestApp(t, cfg, fetcher)
+	manager, _ := telegramManager(t, cfg)
+	application.Integrations = manager
+
+	origin := application.TelegramRuntime()
+	release := make(chan struct{})
+	operation := startTelegramReceiptTestTask(t, application, release)
+	chat := telegram.Chat{ID: 1, Type: "private"}
+	user := telegram.User{ID: 42}
+	finished := make(chan struct{})
+	go func() {
+		application.waitTelegramImport(operation, chat, user, origin, "receipt-users-change")
+		close(finished)
+	}()
+
+	replacementUsers := []string{"99"}
+	if _, err := manager.Update(context.Background(), integrations.Update{
+		TelegramAllowedUserIDs: &replacementUsers,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-finished
+
+	if state := application.telegramFileState("receipt-users-change"); state != telegramFileCompleted {
+		t.Fatalf("file state = %q, want completed", state)
+	}
+	if _, sends, _ := fetcher.snapshot(); len(sends) != 0 {
+		t.Fatalf("receipt escaped the revoked allow-list: %#v", sends)
+	}
+}
+
+func TestQueuedTelegramMessageCannotStartImportAfterConfigChange(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Telegram.Enabled = true
+	cfg.Telegram.BotToken = "token-one"
+	cfg.Telegram.ChatID = "chat"
+	cfg.Telegram.AllowedUserIDs = []string{"42"}
+	cfg.Telegram.ImportEnabled = true
+	fetcher := &switchableTelegramFetcher{}
+	application := newTelegramRuntimeTestApp(t, cfg, fetcher)
+	manager, _ := telegramManager(t, cfg)
+	application.Integrations = manager
+
+	stale := application.TelegramRuntime()
+	replacement := "token-two"
+	if _, err := manager.Update(context.Background(), integrations.Update{TelegramBotToken: &replacement}); err != nil {
+		t.Fatal(err)
+	}
+
+	message := telegram.Message{
+		MessageID: 10,
+		Chat:      telegram.Chat{ID: 1, Type: "private"},
+		From:      telegram.User{ID: 42},
+		Document: &telegram.Document{
+			FileID: "file-1", FileUniqueID: "unique-queued", FileName: "queued.csv", FileSize: 32,
+		},
+	}
+	reply, err := application.handleTelegramMessageWithConfig(context.Background(), message, stale)
+	if err != nil || reply != "" {
+		t.Fatalf("stale queued message was handled: reply=%q err=%v", reply, err)
+	}
+	if _, sends, _ := fetcher.snapshot(); len(sends) != 0 {
+		t.Fatalf("stale queued message sent a reply: %#v", sends)
+	}
+	if requests := fetcher.requestURLs(); len(requests) != 0 {
+		t.Fatalf("stale queued message reached Telegram: %#v", requests)
 	}
 }

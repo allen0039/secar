@@ -100,7 +100,19 @@ const (
 	// upload ceiling follows the bundle limit. Both existing parsers keep
 	// enforcing their own archive/expanded-byte budgets after this.
 	resourceImportMaxUpload = exchange.MaxBundleBytes
+	// legacyCSVUploadMaxBytes is the ceiling the dedicated CSV upload endpoint
+	// always enforced. The unified endpoint accepts larger ZIP/JSON packages,
+	// but CSV content must still be rejected at the same bound before it can
+	// reach the background importer.
+	legacyCSVUploadMaxBytes int64 = 512 << 20
 )
+
+// csvResourceImportTooLarge reports whether CSV content exceeds the legacy CSV
+// upload ceiling. It is a pure size check so tests can exercise the boundary
+// without staging a real 512 MiB file.
+func csvResourceImportTooLarge(size int64) bool {
+	return size > legacyCSVUploadMaxBytes
+}
 
 // detectResourceImport inspects the actual content and returns the parser that
 // must handle it. For JSON it returns the already-decoded bundle so a large
@@ -182,6 +194,21 @@ func (s *Server) uploadResourceImport(w http.ResponseWriter, r *http.Request) {
 	}
 	dryRun := upload.Fields.boolValue("dry_run")
 	if kind == resourceImportCSV {
+		// CSV keeps the legacy 512 MiB ceiling even though the unified endpoint
+		// accepts larger resource packages. Reject it after content detection
+		// but before any import job exists or an importer can read the file.
+		info, statErr := os.Stat(upload.Path)
+		if statErr != nil {
+			_ = os.Remove(upload.Path)
+			s.internalError(w, statErr)
+			return
+		}
+		if csvResourceImportTooLarge(info.Size()) {
+			_ = os.Remove(upload.Path)
+			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large",
+				"CSV file exceeds the 512 MiB import limit")
+			return
+		}
 		// The CSV task owns the temp file and removes it on every terminal
 		// state. Starting the existing background task keeps the asynchronous
 		// response semantics and the persisted import history unchanged.

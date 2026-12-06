@@ -46,6 +46,13 @@ type Request struct {
 	// and polling endpoints must set it so tokens never become cache keys and
 	// unbounded offsets do not accumulate.
 	NoCache bool
+	// NoSolver keeps a credential-bearing request away from the out-of-band
+	// challenge solver. Bot API tokens live in the URL path and must never be
+	// forwarded to FlareSolverr.
+	NoSolver bool
+	// NoRedirect refuses to follow redirects. A server-chosen Location must not
+	// replay a URL-path credential to another host or expose it through Referer.
+	NoRedirect bool
 	// MaxBodyBytes, when positive, overrides the source body limit for
 	// this request only. It lets a large one-off download (for example a
 	// Telegram CSV) use a bigger bound without widening every Telegram call.
@@ -409,9 +416,28 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 	}
 	client := &http.Client{
 		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if req.NoRedirect {
+				// Do not replay a URL credential to a Location chosen by the
+				// upstream server. The caller sees the 3xx as an error instead.
+				return http.ErrUseLastResponse
+			}
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
+			}
+			previous := next.URL
+			if len(via) > 0 {
+				previous = via[len(via)-1].URL
+			}
+			if strings.EqualFold(previous.Scheme, "https") && !strings.EqualFold(next.URL.Scheme, "https") {
+				// Never downgrade an authenticated request to plaintext.
+				return http.ErrUseLastResponse
+			}
+			if !strings.EqualFold(previous.Host, next.URL.Host) {
+				// Go already drops Authorization/Cookie on a domain change, but
+				// custom credential headers and a Referer containing the original
+				// query string would still cross origins. Strip them together.
+				stripCrossOriginRedirectHeaders(next.Header)
 			}
 			return nil
 		},
@@ -421,7 +447,7 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 		// A transport-level failure can still be a TLS/JS challenge injected at
 		// the connection layer. Give the solver one chance before classifying it
 		// as a plain network error.
-		if method == http.MethodGet {
+		if method == http.MethodGet && solverAllowed(req) {
 			if solved, ok := f.solveChallenge(ctx, req, maxBytes); ok {
 				return result(solved, nil)
 			}
@@ -461,7 +487,7 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 	// A Cloudflare/anti-bot challenge is not a hard failure when an operator has
 	// deployed FlareSolverr: retry that single GET through the solver and, if it
 	// returns real HTML, hand the caller a normal 200 response.
-	if challenge != "" && method == http.MethodGet && solverableChallenge(challenge) {
+	if challenge != "" && method == http.MethodGet && solverAllowed(req) && solverableChallenge(challenge) {
 		if solved, ok := f.solveChallenge(ctx, req, maxBytes); ok {
 			return result(solved, nil)
 		}
@@ -502,6 +528,35 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 		}
 		response.Kind = NetworkError
 		return result(response, &Error{Kind: NetworkError, Status: httpResp.StatusCode, Message: "unexpected upstream status"})
+	}
+}
+
+// telegramRequest recognizes today's Bot API calls even when a caller forgets
+// NoSolver. Bot API tokens sit in the URL path, so they must never be handed to
+// FlareSolverr or replayed through a redirect.
+func telegramRequest(req Request) bool {
+	if strings.EqualFold(req.SourceID, "telegram") {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(req.Purpose), "telegram_")
+}
+
+// solverAllowed reports whether the challenge solver may receive this request.
+func solverAllowed(req Request) bool {
+	return !req.NoSolver && !telegramRequest(req)
+}
+
+// stripCrossOriginRedirectHeaders removes credentials and the synthesised
+// Referer before a redirect is followed to another host. The standard library
+// already drops Authorization and Cookie on a domain change, but caller-defined
+// credential headers and a Referer carrying the original query do not have to
+// cross origins with the request.
+func stripCrossOriginRedirectHeaders(header http.Header) {
+	for _, name := range []string{
+		"Authorization", "Cookie", "Cookie2", "Proxy-Authorization", "Referer",
+		"X-Api-Key", "X-Auth-Token", "X-Csrf-Token", "X-Xsrf-Token",
+	} {
+		header.Del(name)
 	}
 }
 

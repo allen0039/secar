@@ -366,8 +366,10 @@ func Bootstrap(cfg config.Config) Settings {
 		TelegramChatID:          strings.TrimSpace(cfg.Telegram.ChatID),
 		TelegramAllowedUserIDs:  normalizeIDs(cfg.Telegram.AllowedUserIDs),
 		TelegramAllowedChatIDs:  normalizeIDs(cfg.Telegram.AllowedChatIDs),
-		TelegramImportEnabled:   cfg.Telegram.ImportEnabled,
-		TelegramAutoImport:      cfg.Telegram.AutoImport,
+		// CSV delivery needs the receive loop. Without it the switch could
+		// display "accepts CSV" while no message can ever arrive.
+		TelegramImportEnabled: cfg.Telegram.Enabled && cfg.Telegram.ImportEnabled,
+		TelegramAutoImport:    cfg.Telegram.Enabled && cfg.Telegram.ImportEnabled && cfg.Telegram.AutoImport,
 	}
 }
 
@@ -414,6 +416,13 @@ func NewManager(ctx context.Context, settingStore SettingStore, cfg config.Confi
 	// explicit false switches, empty allow-lists and a cleared token.
 	if !settings.TelegramConfigured {
 		applyTelegramDefaults(&settings, manager.bootstrap)
+	}
+	// CSV delivery runs through the long-poll receive loop. A document written
+	// by an older build can carry import=true while commands are off; fail
+	// closed on load so the card never advertises files no poller can receive.
+	if !settings.TelegramCommandsEnabled {
+		settings.TelegramImportEnabled = false
+		settings.TelegramAutoImport = false
 	}
 	if err := Validate(settings); err != nil {
 		manager.loadWarning = "stored integration settings failed validation; environment defaults are active"
@@ -881,15 +890,22 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	if telegramTouched {
 		// Saving the card makes the database values authoritative, including
 		// explicit false switches and empty lists. Before this point a load
-		// keeps refreshing them from the deployment bootstrap.
+		// keeps refreshing them from the deployment bootstrap, so legacy
+		// documents that no operator has saved keep working as before.
 		next.TelegramConfigured = true
-		// Turning on command polling or file import for the first time must be
-		// a deliberate, bounded decision. Legacy documents that already had
-		// these enabled keep working; only a new enable requires the list.
-		enablingReceive := next.TelegramCommandsEnabled && !m.current.TelegramCommandsEnabled
-		enablingImport := next.TelegramImportEnabled && !m.current.TelegramImportEnabled
-		if (enablingReceive || enablingImport) && len(next.TelegramAllowedUserIDs) == 0 {
-			return View{}, errors.New("enable Telegram commands or CSV import only with at least one allowed user ID")
+		// CSV import is delivered by the long-poll receive loop. Disabling
+		// receive therefore clears the import switches instead of leaving a
+		// saved "accepts CSV" state that can never receive a file.
+		if !next.TelegramCommandsEnabled {
+			next.TelegramImportEnabled = false
+			next.TelegramAutoImport = false
+		}
+		// A UI-managed configuration that receives commands must carry an
+		// explicit user allow-list. An empty list would otherwise authorize
+		// every Telegram user (Client.Authorized treats it as "allow all" for
+		// legacy deployments).
+		if next.TelegramCommandsEnabled && len(next.TelegramAllowedUserIDs) == 0 {
+			return View{}, errors.New("enable Telegram commands only with at least one allowed user ID")
 		}
 	}
 	// An Emby card without a URL cannot monitor anything, so keep the effective

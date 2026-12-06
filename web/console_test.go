@@ -1659,6 +1659,10 @@ func TestConsoleTelegramSettingsCard(t *testing.T) {
 		`async function clearTelegramToken(button)`,
 		`api("/api/settings/integrations/telegram/test", {`,
 		`telegram_bot_token: ""`,
+		`function syncTelegramReceiveFields()`,
+		`syncTelegramReceiveFields();`,
+		`q("#setting-telegram-commands").addEventListener("change", syncTelegramReceiveFields);`,
+		`q("#setting-telegram-import").addEventListener("change", syncTelegramReceiveFields);`,
 		`q('[data-settings-card="telegram"]').addEventListener("submit",`,
 	} {
 		if !strings.Contains(js, want) {

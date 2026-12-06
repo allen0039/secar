@@ -561,11 +561,15 @@ func TestTelegramSettingsBootstrapFallbackAndMasking(t *testing.T) {
 	}
 
 	// Saving the card makes explicit false, cleared and empty values stick.
+	// Receive is disabled in the same save because a new managed configuration
+	// cannot keep commands enabled with an empty user allow-list.
 	disabled := false
 	emptyChat := ""
 	emptyUsers := []string{}
 	view, err = mgr.Update(ctx, Update{
 		TelegramNotificationsEnabled: &disabled,
+		TelegramCommandsEnabled:      &disabled,
+		TelegramImportEnabled:        &disabled,
 		TelegramChatID:               &emptyChat,
 		TelegramAllowedUserIDs:       &emptyUsers,
 	})
@@ -573,6 +577,7 @@ func TestTelegramSettingsBootstrapFallbackAndMasking(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !view.TelegramConfigured || view.TelegramNotificationsEnabled || view.TelegramNotificationsReady ||
+		view.TelegramCommandsEnabled || view.TelegramImportEnabled ||
 		view.TelegramChatID != "" || len(view.TelegramAllowedUserIDs) != 0 {
 		t.Fatalf("explicit Telegram values were not saved: %#v", view)
 	}
@@ -640,23 +645,18 @@ func TestTelegramLegacyDocumentFollowsBootstrapUntilSaved(t *testing.T) {
 	}
 }
 
-func TestTelegramEnablingCommandsOrImportRequiresAllowedUsers(t *testing.T) {
+func TestTelegramManagedReceiveRequiresAllowedUsers(t *testing.T) {
 	ctx := context.Background()
 	cfg := config.Defaults()
 	cfg.Telegram.ImportEnabled = false
 	mgr := NewManager(ctx, &memorySettingStore{}, cfg)
 
 	token := "123456:token"
-	enabled := true
+	enabled, disabled := true, false
 	if _, err := mgr.Update(ctx, Update{
 		TelegramBotToken: &token, TelegramCommandsEnabled: &enabled,
 	}); err == nil {
 		t.Fatal("enabling commands without an allowed user succeeded")
-	}
-	if _, err := mgr.Update(ctx, Update{
-		TelegramBotToken: &token, TelegramImportEnabled: &enabled,
-	}); err == nil {
-		t.Fatal("enabling CSV import without an allowed user succeeded")
 	}
 
 	users := []string{"42"}
@@ -671,8 +671,102 @@ func TestTelegramEnablingCommandsOrImportRequiresAllowedUsers(t *testing.T) {
 	if !view.TelegramCommandsReady {
 		t.Fatalf("commands were not enabled: %#v", view)
 	}
-	if _, err := mgr.Update(ctx, Update{TelegramAllowedUserIDs: &[]string{}}); err != nil {
-		t.Fatalf("clearing the allow-list after enabling must stay possible: %v", err)
+
+	// Clearing the allow-list while receive stays enabled is rejected: the
+	// saved configuration would otherwise accept every Telegram user.
+	if _, err := mgr.Update(ctx, Update{TelegramAllowedUserIDs: &[]string{}}); err == nil {
+		t.Fatal("clearing the allow-list while receive stays enabled succeeded")
+	}
+
+	// Turning receive off and clearing the list in one save is the supported
+	// way to remove the allow-list; CSV switches fail closed with it.
+	view, err = mgr.Update(ctx, Update{
+		TelegramCommandsEnabled: &disabled,
+		TelegramAllowedUserIDs:  &[]string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.TelegramCommandsEnabled || view.TelegramImportEnabled || view.TelegramAutoImport {
+		t.Fatalf("disabling receive did not clear CSV switches: %#v", view)
+	}
+	if len(view.TelegramAllowedUserIDs) != 0 {
+		t.Fatalf("allow-list was not cleared: %#v", view.TelegramAllowedUserIDs)
+	}
+}
+
+func TestTelegramCSVImportCannotBeEnabledWithoutReceive(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Defaults()
+	cfg.Telegram.ImportEnabled = false
+	mgr := NewManager(ctx, &memorySettingStore{}, cfg)
+
+	token := "123456:token"
+	enabled := true
+	users := []string{"42"}
+	view, err := mgr.Update(ctx, Update{
+		TelegramBotToken:        &token,
+		TelegramImportEnabled:   &enabled,
+		TelegramAutoImport:      &enabled,
+		TelegramAllowedUserIDs:  &users,
+		TelegramCommandsEnabled: &enabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.TelegramImportEnabled || !view.TelegramAutoImport {
+		t.Fatalf("CSV switches were not saved with receive enabled: %#v", view)
+	}
+
+	// Disabling receive clears CSV import so the card can never claim it
+	// accepts files while no poller is running.
+	disabled := false
+	view, err = mgr.Update(ctx, Update{TelegramCommandsEnabled: &disabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.TelegramImportEnabled || view.TelegramAutoImport {
+		t.Fatalf("CSV switches survived receive being disabled: %#v", view)
+	}
+
+	// A direct attempt to enable only CSV import also fails closed: receive is
+	// off, so the switch cannot stay on.
+	view, err = mgr.Update(ctx, Update{TelegramImportEnabled: &enabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.TelegramImportEnabled {
+		t.Fatalf("CSV import stayed enabled without receive: %#v", view)
+	}
+}
+
+func TestTelegramBootstrapDoesNotAdvertiseImportsWithoutReceive(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Defaults()
+	cfg.Telegram.Enabled = false
+	cfg.Telegram.ImportEnabled = true
+	cfg.Telegram.AutoImport = true
+	mgr := NewManager(ctx, &memorySettingStore{}, cfg)
+	settings := mgr.Settings()
+	if settings.TelegramImportEnabled || settings.TelegramAutoImport {
+		t.Fatalf("disabled bot advertised CSV import: %#v", settings)
+	}
+}
+
+func TestTelegramLegacyStoredImportsFailClosedWithoutReceive(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Defaults()
+	stored := []byte(`{"telegram_configured":true,"telegram_commands_enabled":false,` +
+		`"telegram_import_enabled":true,"telegram_auto_import":true,` +
+		`"telegram_bot_token":"legacy-token","telegram_allowed_user_ids":["42"]}`)
+	st := &memorySettingStore{data: map[string][]byte{DBKey: stored}}
+	mgr := NewManager(ctx, st, cfg)
+	settings := mgr.Settings()
+	if !settings.TelegramConfigured {
+		t.Fatal("legacy managed document was discarded")
+	}
+	if settings.TelegramImportEnabled || settings.TelegramAutoImport {
+		t.Fatalf("legacy document advertised CSV import without receive: %#v", settings)
 	}
 }
 

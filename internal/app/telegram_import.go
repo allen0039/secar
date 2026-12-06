@@ -222,6 +222,12 @@ func telegramImportLimit(snapshot telegramRuntime) int64 {
 }
 
 func (a *App) startTelegramImport(ctx context.Context, chat telegram.Chat, user telegram.User, document telegram.Document, snapshot telegramRuntime) (string, error) {
+	// Re-check immediately before downloading: a save can land between the
+	// handler entry check and this point, and the downloaded file must not be
+	// imported under a configuration the operator already replaced.
+	if !a.telegramSnapshotCurrent(snapshot) {
+		return "Telegram 配置已变更，本次文件未导入。", nil
+	}
 	uniqueID := strings.TrimSpace(document.FileUniqueID)
 	if !a.beginTelegramFile(uniqueID) {
 		switch a.telegramFileState(uniqueID) {
@@ -245,7 +251,11 @@ func (a *App) startTelegramImport(ctx context.Context, chat telegram.Chat, user 
 		}
 		return "导入启动失败：" + proxy.RedactText(err.Error()), nil
 	}
-	go a.waitTelegramImport(operation, chat.ID, uniqueID)
+	// The task runs on the application task manager, not on the poller
+	// context: canceling the old poller must not cancel an import that was
+	// already authorized and started. The receipt stays bound to the original
+	// snapshot and is suppressed if the live configuration no longer matches.
+	go a.waitTelegramImport(operation, chat, user, snapshot, uniqueID)
 	return fmt.Sprintf("已开始导入 %s，完成后会在此聊天发送结果。",
 		telegramDocumentDisplayName(document.FileName)), nil
 }
@@ -318,7 +328,7 @@ func (a *App) downloadTelegramCSV(ctx context.Context, document *telegram.Docume
 	return path, func(string) { _ = os.Remove(path) }, nil
 }
 
-func (a *App) waitTelegramImport(started *tasks.Operation, chatID int64, uniqueID string) {
+func (a *App) waitTelegramImport(started *tasks.Operation, chat telegram.Chat, user telegram.User, origin telegramRuntime, uniqueID string) {
 	operation, err := a.Tasks.Wait(context.Background(), started.ID)
 	var text string
 	switch {
@@ -339,9 +349,41 @@ func (a *App) waitTelegramImport(started *tasks.Operation, chatID int64, uniqueI
 		a.markTelegramFile(uniqueID, telegramFileFailed)
 		text = "x1080 CSV 导入状态未知。"
 	}
-	if sendErr := a.sendTelegramText(context.Background(), chatID, text); sendErr != nil && a.Logger != nil {
+	// The import itself completes and releases its file under the task
+	// manager. The result reply, however, belongs to the configuration that
+	// authorized it: after a token or allow-list change the new bot must not
+	// address the old chat. The original user/chat is re-authorized against the
+	// live snapshot before anything is sent.
+	if !a.telegramReceiptAllowed(origin, chat, user) {
+		if a.Logger != nil {
+			a.Logger.Warn("Telegram import result suppressed after configuration change",
+				"purpose", "telegram_import_receipt")
+		}
+		return
+	}
+	current := a.TelegramRuntime()
+	if sendErr := a.telegramClientFor(current).SendTo(context.Background(),
+		strconv.FormatInt(chat.ID, 10), text); sendErr != nil && a.Logger != nil {
 		a.Logger.Warn("send Telegram import result failed", "error", proxy.RedactText(sendErr.Error()))
 	}
+}
+
+// telegramReceiptAllowed binds an asynchronous import receipt to the
+// configuration that started it. A different token, a disabled receive loop or
+// any allow-list change makes the old receipt stale, even when the requester
+// happens to remain authorized.
+func (a *App) telegramReceiptAllowed(origin telegramRuntime, chat telegram.Chat, user telegram.User) bool {
+	if !origin.CommandsEnabled || !origin.ImportEnabled {
+		return false
+	}
+	if !a.telegramSnapshotCurrent(origin) {
+		return false
+	}
+	current := a.TelegramRuntime()
+	if !current.CommandsEnabled || !current.ImportEnabled {
+		return false
+	}
+	return a.telegramImportAccessError(chat, user, current) == ""
 }
 
 func formatTelegramImportResult(value any) string {
@@ -382,14 +424,6 @@ func isTelegramBodyLimitError(err error) bool {
 		return strings.Contains(fetchErr.Message, "exceeds configured limit")
 	}
 	return false
-}
-
-func (a *App) sendTelegramText(ctx context.Context, chatID int64, text string) error {
-	snapshot := a.TelegramRuntime()
-	if snapshot.BotToken == "" {
-		return errors.New("Telegram bot token is not configured")
-	}
-	return a.telegramClientFor(snapshot).SendTo(ctx, strconv.FormatInt(chatID, 10), text)
 }
 
 func (a *App) sendTelegramTextWithID(ctx context.Context, chatID int64, text string, snapshot telegramRuntime) (int64, error) {

@@ -3,6 +3,8 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -239,5 +241,89 @@ func TestRunHandlesDocumentOnlyMessages(t *testing.T) {
 	}
 	if fetcher.hasDoc {
 		t.Fatal("document message should not have been sent a reply")
+	}
+}
+
+type errorFetcher struct {
+	err     error
+	request fetch.Request
+	calls   int
+}
+
+func (f *errorFetcher) Do(_ context.Context, request fetch.Request) (*fetch.Response, error) {
+	f.request = request
+	f.calls++
+	return nil, f.err
+}
+
+func TestFetcherErrorsRedactBotTokenAndKeepCancellation(t *testing.T) {
+	token := "{{SECRET_r8vpnq2m}}"
+	underlying := fmt.Errorf(
+		`Get "https://api.telegram.test/bot%s/getUpdates": dial failed: %w`,
+		token, context.Canceled,
+	)
+	fetcher := &errorFetcher{err: underlying}
+	client := New(fetcher, Config{Enabled: true, BotToken: token, ChatID: "1", BaseURL: "https://api.telegram.test"})
+
+	checks := map[string]func() error{
+		"send": func() error {
+			_, err := client.SendMessage(context.Background(), "1", "hello", 0)
+			return err
+		},
+		"getFile": func() error {
+			_, err := client.GetFile(context.Background(), "file-1")
+			return err
+		},
+		"download": func() error {
+			_, err := client.DownloadFile(context.Background(), "documents/file.csv", 1024)
+			return err
+		},
+		"updates": func() error {
+			_, err := client.GetUpdates(context.Background(), 0)
+			return err
+		},
+	}
+	for name, call := range checks {
+		err := call()
+		if err == nil {
+			t.Fatalf("%s: expected error", name)
+		}
+		if strings.Contains(err.Error(), token) {
+			t.Fatalf("%s: error leaked the bot token: %s", name, err.Error())
+		}
+		if !strings.Contains(err.Error(), "[redacted]") {
+			t.Fatalf("%s: error was not redacted: %s", name, err.Error())
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s: cancellation is no longer discoverable: %v", name, err)
+		}
+		if fetcher.request.NoSolver != true || fetcher.request.NoRedirect != true {
+			t.Fatalf("%s: request may reach the solver or follow a redirect", name)
+		}
+	}
+	if fetcher.calls != len(checks) {
+		t.Fatalf("fetcher calls = %d, want %d", fetcher.calls, len(checks))
+	}
+}
+
+func TestSendMessageResultReportsServerResolvedChat(t *testing.T) {
+	fetcher := &fakeFetcher{response: &fetch.Response{
+		Status: http.StatusOK,
+		Body:   []byte(`{"ok":true,"result":{"message_id":31,"chat":{"id":-1009876543210,"type":"supergroup"}}}`),
+	}}
+	client := New(fetcher, Config{Enabled: true, BotToken: "token"})
+	sent, err := client.SendMessageResult(context.Background(), "@channel_name", "hello", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent.MessageID != 31 || sent.ChatID != -1009876543210 || sent.ChatType != "supergroup" {
+		t.Fatalf("sent = %#v", sent)
+	}
+	values, err := url.ParseQuery(string(fetcher.request.Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if values.Get("chat_id") != "@channel_name" {
+		t.Fatalf("request chat_id = %q", values.Get("chat_id"))
 	}
 }
