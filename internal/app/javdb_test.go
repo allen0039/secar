@@ -71,6 +71,9 @@ func newJavDBTestApp(t *testing.T) (*App, *time.Time, *sync.Mutex) {
 	if err := application.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	// Fixture image servers listen on loopback, so the public-address guard is
+	// explicitly relaxed for this test application only.
+	application.CoverProxy.AllowPrivate = true
 	var clockMu sync.Mutex
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	application.JavDBGuard().SetClockForTesting(

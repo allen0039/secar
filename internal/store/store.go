@@ -415,15 +415,30 @@ var upsertMovieSQL = `
 						ELSE jsonb_typeof(entry.value) <> 'null' END
 			)
 		) || jsonb_build_object(
-			'tags', (
-				SELECT COALESCE(jsonb_agg(DISTINCT entry.value), '[]'::jsonb)
-				FROM jsonb_array_elements(
-					(CASE WHEN jsonb_typeof(movies.metadata_json->'tags') = 'array'
-						THEN movies.metadata_json->'tags' ELSE '[]'::jsonb END)
-					|| (CASE WHEN jsonb_typeof(excluded.metadata_json->'tags') = 'array'
-						THEN excluded.metadata_json->'tags' ELSE '[]'::jsonb END)
-				) AS entry(value)
-			),
+			'tags', CASE
+				WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'tags','') IN ` + secondaryAuthoritySQL + `
+					THEN (
+						SELECT COALESCE(jsonb_agg(DISTINCT entry.value), '[]'::jsonb)
+						FROM jsonb_array_elements(
+							(CASE WHEN jsonb_typeof(movies.metadata_json->'tags') = 'array'
+								THEN movies.metadata_json->'tags' ELSE '[]'::jsonb END)
+							|| (CASE WHEN jsonb_typeof(excluded.metadata_json->'tags') = 'array'
+								THEN excluded.metadata_json->'tags' ELSE '[]'::jsonb END)
+						) AS entry(value)
+					)
+				WHEN jsonb_typeof(excluded.metadata_json->'tags') = 'array'
+					AND jsonb_array_length(excluded.metadata_json->'tags') > 0
+					THEN excluded.metadata_json->'tags'
+				ELSE (
+					SELECT COALESCE(jsonb_agg(DISTINCT entry.value), '[]'::jsonb)
+					FROM jsonb_array_elements(
+						(CASE WHEN jsonb_typeof(movies.metadata_json->'tags') = 'array'
+							THEN movies.metadata_json->'tags' ELSE '[]'::jsonb END)
+						|| (CASE WHEN jsonb_typeof(excluded.metadata_json->'tags') = 'array'
+							THEN excluded.metadata_json->'tags' ELSE '[]'::jsonb END)
+					) AS entry(value)
+				)
+			END,
 			'performers', CASE
 				WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'performers','') NOT IN ` + secondaryAuthoritySQL + `
 					AND jsonb_typeof(excluded.metadata_json->'performers') = 'array'
@@ -506,6 +521,9 @@ func movieMetadataJSON(movie *domain.Movie) string {
 		}
 		if len(movie.Performers) > 0 && strings.TrimSpace(authorship["performers"]) == "" {
 			authorship["performers"] = authority
+		}
+		if len(movie.Tags) > 0 && strings.TrimSpace(authorship["tags"]) == "" {
+			authorship["tags"] = authority
 		}
 		if movie.Rating > 0 && strings.TrimSpace(authorship["rating"]) == "" {
 			authorship["rating"] = authority

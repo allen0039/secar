@@ -199,6 +199,7 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Post("/emby/sync", s.syncEmby)
 		apiRouter.Get("/movies/{id}/emby", s.movieEmbyItems)
 		apiRouter.Get("/movies/{id}/cover", s.serveMovieCover)
+		apiRouter.Head("/movies/{id}/cover", s.serveMovieCover)
 		apiRouter.Get("/movies/{id}/cover/candidates", s.movieCoverCandidates)
 		apiRouter.Post("/movies/{id}/cover/select", s.selectMovieCover)
 		apiRouter.Post("/movies/{id}/cover/auto", s.restoreMovieCover)

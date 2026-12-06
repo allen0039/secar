@@ -2134,7 +2134,7 @@ function coverLabelFromSource(source) {
     case "sehuatang": return "色花堂";
     case "agaghhh":
     case "x1080": return "x1080";
-    case "momo": return "MOMO 导入";
+    case "momo": return "导入";
     case "import": return "导入";
     case "collection": return "采集";
     case "screenshot": return "剧照";
