@@ -2,6 +2,7 @@ package cover
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -95,5 +96,51 @@ func TestValidateCoverDataDecodesSmallImagesEndToEnd(t *testing.T) {
 	}
 	if _, _, _, err := ValidateCoverData(data); err == nil {
 		t.Fatal("manual confirmation accepted a corrupt compressed stream")
+	}
+}
+
+// testWebP is a complete 4x6 lossless WebP produced by cwebp. It is embedded
+// because x/image provides a decoder only; the fixture is what proves the
+// manual-confirmation path accepts a real WebP rather than only its header.
+func testWebP(t *testing.T) []byte {
+	t.Helper()
+	const encoded = "UklGRioAAABXRUJQVlA4TB0AAAAvA0ABALkKRPQ/dhHR/4BAIAlnf8oRhmfwIikpFgA="
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestValidateCoverDataAcceptsAValidWebP(t *testing.T) {
+	data := testWebP(t)
+	format, width, height, err := decodeImageConfig(data)
+	if err != nil {
+		t.Fatalf("header validation rejected a valid WebP: %v", err)
+	}
+	if format != "webp" || width != 4 || height != 6 {
+		t.Fatalf("WebP header = %s %dx%d", format, width, height)
+	}
+	format, width, height, err = ValidateCoverData(data)
+	if err != nil {
+		t.Fatalf("manual confirmation rejected a valid WebP: %v", err)
+	}
+	if format != "webp" || width != 4 || height != 6 {
+		t.Fatalf("validated WebP = %s %dx%d", format, width, height)
+	}
+}
+
+func TestValidateCoverDataRejectsCorruptWebP(t *testing.T) {
+	data := testWebP(t)
+	for index := 25; index < len(data); index++ {
+		data[index] = 0xFF
+	}
+	// The RIFF container and VP8L header are intact, so only the bounded full
+	// decode can tell that the compressed stream is not usable.
+	if _, _, _, err := decodeImageConfig(data); err != nil {
+		t.Fatalf("header-only validation should accept the complete container: %v", err)
+	}
+	if _, _, _, err := ValidateCoverData(data); err == nil {
+		t.Fatal("manual confirmation accepted a corrupt WebP stream")
 	}
 }

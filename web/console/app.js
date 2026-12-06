@@ -2391,10 +2391,19 @@ async function loadDetailCover(movie, view, cover, sourceNode, coverButton) {
       coverButton.dataset.originalUrl = loaded.objectURL;
       coverButton.disabled = false;
       const source = coverLabelFromSource(loaded.response.headers.get("X-Cover-Source"));
+      // The header names the candidate that produced these exact bytes. Compare
+      // it with the saved selection: a fallback can land on another candidate
+      // from the same site, where comparing source labels alone would look
+      // identical even though the displayed and saved images differ.
+      const actualCandidate = String(loaded.response.headers.get("X-Cover-Candidate") || "");
+      const savedCandidate = String(view?.saved_candidate_id || "");
+      const differsFromSaved = Boolean(actualCandidate && savedCandidate && actualCandidate !== savedCandidate);
       const fallback = loaded.response.headers.get("X-Cover-Fallback") === "1";
       const saved = view?.saved_source_label || "";
       if (sourceNode) {
-        if (fallback && saved && saved !== source) {
+        if (differsFromSaved) {
+          sourceNode.textContent = `当前显示：${source}（与已保存候选不同） · 已保存：${saved || "来源未知"}`;
+        } else if (fallback && saved && saved !== source) {
           sourceNode.textContent = `当前显示：${source}（候选暂不可用） · 已保存：${saved}`;
         } else if (view) {
           sourceNode.textContent = `封面：${source} · ${view.manual ? "手动选择" : "自动选择"}`;

@@ -29,7 +29,6 @@ const GOOD_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
 );
-const BAD_IMAGE = Buffer.from("this response is not a decodable image");
 // A complete header followed by a cut-off body. This is the exact shape that
 // used to pass a dimension-header check and then paint nothing.
 const TRUNCATED_PNG = Buffer.concat([GOOD_PNG.subarray(0, 33), Buffer.from([0x00])]);
@@ -65,6 +64,8 @@ const movieShort = movie("browser-short", "SHORT-001", "短描述测试影片", 
 function coverView(target) {
   const good = `/api/movies/${target.id}/cover?candidate=good&v=1`;
   const bad = `/api/movies/${target.id}/cover?candidate=bad&v=1`;
+  const alt = `/api/movies/${target.id}/cover?candidate=alt&v=1`;
+  const short = target.id === movieShort.id;
   return {
     movie_id: target.id,
     version: 1,
@@ -85,7 +86,7 @@ function coverView(target) {
         status: "unknown",
         thumbnail_url: good,
         original_url: good,
-        current: true,
+        current: !short,
         selected: true,
       },
       {
@@ -98,6 +99,18 @@ function coverView(target) {
         current: false,
         selected: false,
       },
+      ...(short
+        ? [{
+            id: "alt",
+            source: "avfan",
+            source_label: "AVFan",
+            status: "unknown",
+            thumbnail_url: alt,
+            original_url: alt,
+            current: true,
+            selected: false,
+          }]
+        : []),
     ],
   };
 }
@@ -160,6 +173,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
 
 const browsers = [];
 const consoleErrors = [];
+const coverRequests = [];
 let selectPosts = 0;
 let selectedCandidate = "";
 let truncatedImageServed = false;
@@ -195,28 +209,81 @@ async function routeApi(page, route) {
     const ids = String(url.searchParams.get("ids") || "").split(",").filter(Boolean);
     const covers = {};
     for (const id of ids) {
+      // The short movie's card opts into the list fallback: its first choice is
+      // gone, so the list endpoint may serve another candidate. The long movie
+      // keeps an exact first choice.
+      const first = id === movieShort.id ? "broken" : "good";
       covers[id] = {
         movie_id: id,
-        candidate_id: "good",
+        candidate_id: first,
         source: "avfan",
         source_label: "AVFan",
         status: "unknown",
         version: 1,
-        url: `/api/movies/${id}/cover?candidate=good&v=1`,
-        fallbacks: [`/api/movies/${id}/cover?candidate=bad&v=1`],
+        url: `/api/movies/${id}/cover?candidate=${first}&fallback=1&v=1`,
+        fallbacks: [`/api/movies/${id}/cover?candidate=bad&fallback=1&v=1`],
       };
     }
     return json(route, { covers });
   }
   const coverMatch = pathname.match(/^\/api\/movies\/([^/]+)\/cover$/);
   if (coverMatch) {
+    const movieID = coverMatch[1];
     const candidate = url.searchParams.get("candidate") || "";
-    if (candidate === "bad") return image(route, BAD_IMAGE);
+    const allowFallback = url.searchParams.get("fallback") === "1";
+    coverRequests.push({ candidate, allowFallback });
+    if (candidate === "bad") {
+      if (allowFallback) {
+        return image(route, GOOD_PNG, {
+          "X-Cover-Source": "avfan",
+          "X-Cover-Candidate": "good",
+          "X-Cover-Fallback": "1",
+        });
+      }
+      // The real API rejects an exact failed candidate instead of substituting
+      // another image, so the panel's <img> must see an error here too.
+      return route.fulfill({
+        status: 502,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ error: "cover_fetch_failed" }),
+      });
+    }
     if (candidate === "good") {
       return image(route, GOOD_PNG, {
         "X-Cover-Source": "avfan",
         "X-Cover-Candidate": "good",
         "X-Cover-Fallback": "0",
+      });
+    }
+    if (candidate === "alt") {
+      return image(route, GOOD_PNG, {
+        "X-Cover-Source": "avfan",
+        "X-Cover-Candidate": "alt",
+        "X-Cover-Fallback": "1",
+      });
+    }
+    if (candidate === "broken" && allowFallback) {
+      return image(route, GOOD_PNG, {
+        "X-Cover-Source": "avfan",
+        "X-Cover-Candidate": "good",
+        "X-Cover-Fallback": "1",
+      });
+    }
+    if (candidate === "broken") {
+      return image(route, TRUNCATED_PNG, {
+        "X-Cover-Source": "avfan",
+        "X-Cover-Candidate": "broken",
+        "X-Cover-Fallback": "0",
+      });
+    }
+    if (movieID === movieShort.id) {
+      // The saved candidate is "good" while the automatic choice landed on the
+      // same-source candidate "alt": the console must say the displayed and
+      // saved choices differ even though both labels are AVFan.
+      return image(route, GOOD_PNG, {
+        "X-Cover-Source": "avfan",
+        "X-Cover-Candidate": "alt",
+        "X-Cover-Fallback": "1",
       });
     }
     // The server's automatic choice produces a truncated body. The console must
@@ -356,9 +423,15 @@ async function checkDesktop() {
   );
   assert.equal(await page.locator("#cover-confirm").isDisabled(), true, "failed preview still allowed saving");
   assert.equal(selectPosts, 0, "a failed preview triggered a save request");
+  const badRequest = coverRequests.find((item) => item.candidate === "bad");
+  assert.ok(badRequest, "the bad candidate preview was never requested");
+  assert.equal(badRequest.allowFallback, false, "the preview allowed the server to substitute another image");
 
   await page.locator('.cover-candidate[data-candidate-id="good"]').click();
   await waitFor(page, () => !document.querySelector("#cover-confirm").disabled, "the confirm button to enable");
+  const lastGoodRequest = [...coverRequests].reverse().find((item) => item.candidate === "good");
+  assert.ok(lastGoodRequest, "the good candidate preview was never requested");
+  assert.equal(lastGoodRequest.allowFallback, false, "the good preview requested a fallback");
   await page.locator("#cover-confirm").click();
   await waitFor(page, () => document.querySelector("#cover-dialog")?.open === false, "the cover dialog to close");
   assert.equal(selectPosts, 1, "successful confirmation did not save exactly once");
@@ -376,6 +449,11 @@ async function checkMobile() {
   await waitForCards(page);
   await openDetail(page, "SHORT-001");
   await assertOriginalConsistency(page);
+  const sourceText = await page.locator("#movie-detail .detail-cover-source").innerText();
+  assert.ok(
+    sourceText.includes("与已保存候选不同") && sourceText.includes("已保存：AVFan"),
+    `same-source fallback was not labelled from the response candidate: ${sourceText}`,
+  );
   const description = await page.locator("#movie-detail .detail-description").innerText();
   assert.equal(description.trim(), shortDescription, "short description changed during rendering");
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

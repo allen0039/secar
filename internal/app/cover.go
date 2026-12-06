@@ -41,7 +41,7 @@ func (a *App) repairMovieCoverWithBudget(ctx context.Context, movieID string, ja
 	}
 	return &CoverRepairResult{
 		MovieID: movie.ID, Code: movie.NormalizedCode,
-		URL: coverProxyPath(movie.ID, "", state.Version), Source: media.Source,
+		URL: coverProxyPath(movie.ID, "", state.Version, false), Source: media.Source,
 	}, nil
 }
 

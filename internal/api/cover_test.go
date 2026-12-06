@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"image"
 	"image/color"
@@ -63,7 +64,7 @@ func (s *coverStubFetcher) Get(_ context.Context, request fetch.Request) (*fetch
 	}
 	return &fetch.Response{
 		Status: http.StatusOK, Kind: fetch.OK, Body: append([]byte(nil), body...),
-		Header: http.Header{"Content-Type": []string{"image/png"}},
+		Header: http.Header{"Content-Type": []string{http.DetectContentType(body)}},
 	}, nil
 }
 
@@ -830,5 +831,165 @@ func TestCoverCardsResolveInOneBatch(t *testing.T) {
 	}
 	if after := coverCandidateCount(t, env, withCover.ID); after != before {
 		t.Fatalf("batch resolution wrote candidates: %d -> %d", before, after)
+	}
+}
+
+// testWebP is a complete 4x6 lossless WebP (cwebp output): the format the
+// proxy advertises, but which the standard library cannot fully decode.
+func testWebP(t *testing.T) []byte {
+	t.Helper()
+	const encoded = "UklGRioAAABXRUJQVlA4TB0AAAAvA0ABALkKRPQ/dhHR/4BAIAlnf8oRhmfwIikpFgA="
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func corruptWebP(t *testing.T) []byte {
+	t.Helper()
+	data := testWebP(t)
+	// Keep the RIFF size and VP8L header intact; corrupt only the compressed
+	// stream so a header check would still accept it.
+	for index := 25; index < len(data); index++ {
+		data[index] = 0xFF
+	}
+	return data
+}
+
+func TestCandidatePreviewIsExactAndListOptsIntoFallback(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	avfanURL := "https://avfan.example/exact-preview.jpg"
+	importURL := "https://sehuatang.invalid/exact-fallback.jpg"
+	movie := domain.Movie{
+		ID: "exact-preview", Title: "exact preview", SourceID: "avfan",
+		CoverURL: avfanURL,
+	}
+	seedCoverMovie(t, env, movie)
+	badID := cover.CandidateID("avfan", avfanURL)
+	goodID := registerCover(t, env, movie.ID, "import", importURL)
+	stub.failURL(avfanURL)
+	stub.serve(importURL, coverPNG(t, 24, 36))
+
+	// The panel's thumbnail and original URLs are exact candidate requests.
+	status, body, _ := env.request(t, http.MethodGet, "/api/movies/"+movie.ID+"/cover/candidates", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("candidates status = %d body = %#v", status, body)
+	}
+	candidates, _ := body["candidates"].([]any)
+	var badView, goodView map[string]any
+	for _, raw := range candidates {
+		item, _ := raw.(map[string]any)
+		switch item["id"] {
+		case badID:
+			badView = item
+		case goodID:
+			goodView = item
+		}
+	}
+	if badView == nil || goodView == nil {
+		t.Fatalf("candidates = %#v", candidates)
+	}
+	for _, key := range []string{"thumbnail_url", "original_url"} {
+		if strings.Contains(stringOf(badView[key]), "fallback=1") {
+			t.Fatalf("candidate %s is not exact: %q", key, badView[key])
+		}
+	}
+
+	// List cards explicitly opt into fallback after the first choice fails.
+	status, body, _ = env.request(t, http.MethodGet, "/api/movies/covers?ids="+movie.ID, nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("batch status = %d body = %#v", status, body)
+	}
+	covers, _ := body["covers"].(map[string]any)
+	card, _ := covers[movie.ID].(map[string]any)
+	if card["candidate_id"] != badID || !strings.Contains(stringOf(card["url"]), "fallback=1") {
+		t.Fatalf("cold card = %#v, want the explicit list fallback mode", card)
+	}
+	status, _, headers := env.request(t, http.MethodGet, stringOf(card["url"]), nil, "")
+	if status != http.StatusOK || headers.Get("X-Cover-Candidate") != goodID ||
+		headers.Get("X-Cover-Fallback") != "1" {
+		t.Fatalf("list fallback status=%d candidate=%q fallback=%q",
+			status, headers.Get("X-Cover-Candidate"), headers.Get("X-Cover-Fallback"))
+	}
+
+	// The same failed candidate requested exactly (as the dialog preview does)
+	// must be rejected instead of silently returning the other candidate.
+	status, body, headers = env.request(t, http.MethodGet,
+		"/api/movies/"+movie.ID+"/cover?candidate="+badID, nil, "")
+	if status == http.StatusOK {
+		t.Fatalf("exact bad preview returned %d with candidate %q", status, headers.Get("X-Cover-Candidate"))
+	}
+	if headers.Get("X-Cover-Candidate") != "" || headers.Get("X-Cover-Fallback") == "1" {
+		t.Fatalf("rejected preview leaked another candidate: candidate=%q fallback=%q",
+			headers.Get("X-Cover-Candidate"), headers.Get("X-Cover-Fallback"))
+	}
+	if len(body) != 0 && body["candidate_id"] != nil {
+		t.Fatalf("rejected preview body named a candidate: %#v", body)
+	}
+
+	status, _, headers = env.request(t, http.MethodGet,
+		"/api/movies/"+movie.ID+"/cover?candidate="+goodID, nil, "")
+	if status != http.StatusOK || headers.Get("X-Cover-Candidate") != goodID ||
+		headers.Get("X-Cover-Fallback") == "1" {
+		t.Fatalf("exact good preview status=%d candidate=%q fallback=%q",
+			status, headers.Get("X-Cover-Candidate"), headers.Get("X-Cover-Fallback"))
+	}
+}
+
+func TestValidWebPIsBrowsableAndSavable(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	movie := domain.Movie{ID: "webp-valid", Title: "webp", SourceID: "avfan"}
+	seedCoverMovie(t, env, movie)
+	rawURL := "https://img.test/valid.webp"
+	stub.serve(rawURL, testWebP(t))
+	candidateID := registerCover(t, env, movie.ID, "avfan", rawURL)
+
+	status, _, headers := env.request(t, http.MethodGet,
+		"/api/movies/"+movie.ID+"/cover?candidate="+candidateID, nil, "")
+	if status != http.StatusOK || headers.Get("Content-Type") != "image/webp" {
+		t.Fatalf("valid WebP preview status=%d type=%q", status, headers.Get("Content-Type"))
+	}
+	status, _, _ = env.request(t, http.MethodPost, "/api/movies/"+movie.ID+"/cover/select",
+		map[string]any{"candidate_id": candidateID, "version": 0}, env.csrf(t))
+	if status != http.StatusOK {
+		t.Fatalf("valid WebP selection status = %d", status)
+	}
+	state, err := env.app.Store.MovieCoverState(context.Background(), movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.ManualCandidateID != candidateID || state.Version != 1 {
+		t.Fatalf("valid WebP was not saved: %#v", state)
+	}
+}
+
+func TestCorruptWebPIsRejectedWithoutChangingSelection(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	movie := domain.Movie{ID: "webp-corrupt", Title: "webp corrupt", SourceID: "avfan"}
+	seedCoverMovie(t, env, movie)
+	validURL := "https://img.test/valid-selection.webp"
+	corruptURL := "https://img.test/corrupt.webp"
+	stub.serve(validURL, testWebP(t))
+	stub.serve(corruptURL, corruptWebP(t))
+	validID := registerCover(t, env, movie.ID, "avfan", validURL)
+	corruptID := registerCover(t, env, movie.ID, "avfan", corruptURL)
+	token := env.csrf(t)
+	status, _, _ := env.request(t, http.MethodPost, "/api/movies/"+movie.ID+"/cover/select",
+		map[string]any{"candidate_id": validID, "version": 0}, token)
+	if status != http.StatusOK {
+		t.Fatalf("initial selection status = %d", status)
+	}
+	status, _, _ = env.request(t, http.MethodPost, "/api/movies/"+movie.ID+"/cover/select",
+		map[string]any{"candidate_id": corruptID, "version": 1}, token)
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("corrupt WebP selection status = %d", status)
+	}
+	state, err := env.app.Store.MovieCoverState(context.Background(), movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.ManualCandidateID != validID || state.Version != 1 {
+		t.Fatalf("corrupt WebP changed the saved selection: %#v", state)
 	}
 }

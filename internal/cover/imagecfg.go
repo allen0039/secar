@@ -10,6 +10,11 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"strings"
+
+	// x/image provides the bounded WebP decoder used for the manual-confirmation
+	// check. Without it a valid small WebP passes the header check but cannot be
+	// fully decoded, so a real candidate would be rejected as truncated.
+	_ "golang.org/x/image/webp"
 )
 
 // decodeImageConfig validates an image header and returns its format and

@@ -304,7 +304,7 @@ func (a *App) coverSelectionView(snapshot *store.CoverSnapshot, candidates []dom
 		// The no-candidate form lets the server apply the same precedence and
 		// fallback the view describes; the response headers then report the
 		// candidate that actually produced the bytes.
-		view.DisplayURL = coverProxyPath(snapshot.MovieID, "", snapshot.State.Version)
+		view.DisplayURL = coverProxyPath(snapshot.MovieID, "", snapshot.State.Version, false)
 		view.SavedCandidateID = selected.ID
 		view.SavedSource = selected.Source
 		view.SavedSourceLabel = cover.SourceLabel(selected.Source)
@@ -322,8 +322,8 @@ func (a *App) coverSelectionView(snapshot *store.CoverSnapshot, candidates []dom
 			ID: candidate.ID, Source: candidate.Source,
 			SourceLabel: cover.SourceLabel(candidate.Source), Status: itemStatus,
 			Width: width, Height: height,
-			ThumbnailURL: coverProxyPath(snapshot.MovieID, candidate.ID, snapshot.State.Version),
-			OriginalURL:  coverProxyPath(snapshot.MovieID, candidate.ID, snapshot.State.Version),
+			ThumbnailURL: coverProxyPath(snapshot.MovieID, candidate.ID, snapshot.State.Version, false),
+			OriginalURL:  coverProxyPath(snapshot.MovieID, candidate.ID, snapshot.State.Version, false),
 			ManualOnly:   candidate.ManualOnly,
 			Current:      display != nil && candidate.ID == display.ID,
 			Selected:     selected != nil && candidate.ID == selected.ID,
@@ -350,7 +350,7 @@ func (a *App) MovieCoverCards(ctx context.Context, movieIDs []string) (map[strin
 			if strings.HasPrefix(strings.TrimSpace(snapshot.CoverURL), "/covers/") {
 				card.Status = "local"
 				card.Local = true
-				card.URL = coverProxyPath(movieID, "", snapshot.State.Version)
+				card.URL = coverProxyPath(movieID, "", snapshot.State.Version, false)
 			}
 			cards[movieID] = card
 			continue
@@ -368,7 +368,7 @@ func (a *App) MovieCoverCards(ctx context.Context, movieIDs []string) (map[strin
 		card.Source = chosen.Source
 		card.SourceLabel = cover.SourceLabel(chosen.Source)
 		card.Status = chosenStatus
-		card.URL = coverProxyPath(movieID, chosen.ID, snapshot.State.Version)
+		card.URL = coverProxyPath(movieID, chosen.ID, snapshot.State.Version, true)
 		// Give the browser a bounded list of other usable candidates. The cover
 		// endpoint already falls back server-side, but an image can still fail to
 		// decode in the browser (a truncated response, a decoder quirk); the card
@@ -381,7 +381,7 @@ func (a *App) MovieCoverCards(ctx context.Context, movieIDs []string) (map[strin
 				continue
 			}
 			card.Fallbacks = append(card.Fallbacks,
-				coverProxyPath(movieID, candidate.ID, snapshot.State.Version))
+				coverProxyPath(movieID, candidate.ID, snapshot.State.Version, true))
 		}
 		cards[movieID] = card
 	}
@@ -441,14 +441,14 @@ func (a *App) RestoreAutomaticCover(ctx context.Context, movieID string, expecte
 }
 
 // ServeMovieCover resolves one candidate and returns validated image bytes.
-// The client never supplies a URL, only a candidate id. An explicit candidate is
-// still an optimisation, not a promise: when its bytes cannot be produced (a
-// cold cache, an upstream failure or a truncated image), the server falls back
-// through the same bounded, precedence-ordered list the automatic path uses.
-// Candidates already recorded as failed are skipped until the failure TTL
-// expires, so a pile of dead historical URLs cannot consume the attempt budget
-// and hide a working image.
-func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) (*CoverMedia, error) {
+// The client never supplies a URL, only a candidate id. A named candidate is
+// exact unless allowFallback is set: the candidate panel uses the exact form for
+// previews and must never see another candidate's bytes, while list cards opt
+// into the bounded, precedence-ordered fallback so a cold or failing first
+// choice still paints the poster. Candidates already recorded as failed are
+// skipped until the failure TTL expires, so a pile of dead historical URLs
+// cannot consume the attempt budget and hide a working image.
+func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string, allowFallback bool) (*CoverMedia, error) {
 	ctx, cancel := context.WithTimeout(ctx, coverRequestBudget)
 	defer cancel()
 	candidateID = strings.TrimSpace(candidateID)
@@ -474,6 +474,10 @@ func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) 
 			attempts++
 			if media, fetchErr := a.fetchCoverCandidate(ctx, movieID, *candidate, false); fetchErr == nil {
 				return media, nil
+			} else if !allowFallback {
+				// An exact preview reports this failure; serving another image here
+				// would make the panel attribute it to the candidate that failed.
+				return nil, fetchErr
 			} else {
 				lastErr = fetchErr
 			}
@@ -502,6 +506,8 @@ func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) 
 				attempts++
 				if media, fetchErr := a.fetchCoverCandidate(ctx, movieID, transient[index], false); fetchErr == nil {
 					return media, nil
+				} else if !allowFallback {
+					return nil, fetchErr
 				} else {
 					lastErr = fetchErr
 				}
@@ -514,6 +520,14 @@ func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) 
 		default:
 			return nil, err
 		}
+	}
+	if candidateID != "" && !allowFallback {
+		// The exact candidate was resolved above and every failure returned; this
+		// keeps the no-fallback contract explicit if that changes.
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, ErrCoverUnavailable
 	}
 	if snapshot == nil {
 		var err error
@@ -606,7 +620,7 @@ func coverRefererForURL(rawURL string) string {
 	return parsed.Scheme + "://" + parsed.Host + "/"
 }
 
-func coverProxyPath(movieID, candidateID string, version int64) string {
+func coverProxyPath(movieID, candidateID string, version int64, allowFallback bool) string {
 	path := "/api/movies/" + url.PathEscape(movieID) + "/cover"
 	query := url.Values{}
 	if strings.TrimSpace(candidateID) != "" {
@@ -614,6 +628,9 @@ func coverProxyPath(movieID, candidateID string, version int64) string {
 	}
 	if version > 0 {
 		query.Set("v", strconvFormatInt(version))
+	}
+	if allowFallback {
+		query.Set("fallback", "1")
 	}
 	if len(query) > 0 {
 		path += "?" + query.Encode()

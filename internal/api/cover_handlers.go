@@ -146,7 +146,13 @@ func (s *Server) movieCoverCards(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveMovieCover(w http.ResponseWriter, r *http.Request) {
-	media, err := s.App.ServeMovieCover(r.Context(), chi.URLParam(r, "id"), strings.TrimSpace(r.URL.Query().Get("candidate")))
+	candidateID := strings.TrimSpace(r.URL.Query().Get("candidate"))
+	// A named candidate is an exact preview: the panel renders those bytes and
+	// later saves that same candidate, so serving a different candidate after a
+	// failure would show the wrong source and fail the save. Only the automatic
+	// path and the list-card opt-in may fall back.
+	allowFallback := candidateID == "" || r.URL.Query().Get("fallback") == "1"
+	media, err := s.App.ServeMovieCover(r.Context(), chi.URLParam(r, "id"), candidateID, allowFallback)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "cover_candidate_not_found", "cover candidate not found")
 		return
