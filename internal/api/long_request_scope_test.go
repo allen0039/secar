@@ -50,7 +50,7 @@ func TestAllowLongRequestScopeLimitedToUploadHandlers(t *testing.T) {
 		}
 	}
 	sort.Strings(got)
-	want := []string{"importExchange", "uploadExchange", "uploadImport"}
+	want := []string{"importExchange", "uploadExchange", "uploadImport", "uploadResourceImport"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("allowLongRequest callers = %v, want %v", got, want)
 	}

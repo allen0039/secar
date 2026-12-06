@@ -3243,25 +3243,27 @@ async function savePushRuleFromForm(button) {
   });
 }
 
-async function uploadMomo(button) {
-  const file = q("#momo-file").files?.[0];
-  if (!file) throw new Error("请选择 x1080 CSV 文件");
+async function uploadResource(button) {
+  const file = q("#resource-file").files?.[0];
+  if (!file) throw new Error("请选择 CSV、ZIP 或 JSON 文件");
+  const dryRun = q("#resource-dry-run").checked;
   const data = new FormData();
   data.append("file", file);
-  if (q("#momo-dry-run").checked) data.append("dry_run", "1");
+  if (dryRun) data.append("dry_run", "1");
   const progress = q("#momo-upload-progress");
   const progressLabel = q("#momo-upload-progress-label");
   const progressPercent = q("#momo-upload-progress-percent");
   const progressBar = q("#momo-upload-progress-bar");
+  const status = q("#resource-upload-status");
   progress.hidden = false;
   progress.setAttribute("aria-valuenow", "0");
   progressLabel.textContent = "正在上传…";
   progressPercent.textContent = "0%";
   progressBar.style.width = "0%";
-  q("#momo-upload-status").textContent = `正在上传 ${file.name}（${formatBytes(file.size)}）…`;
+  status.textContent = `正在上传 ${file.name}（${formatBytes(file.size)}）…`;
   let result;
   try {
-    result = await apiForm("/api/imports/upload", data, {
+    result = await apiForm("/api/resources/import/upload", data, {
       onProgress: ({ loaded, total, percent }) => {
         if (percent === null) {
           progressLabel.textContent = `已上传 ${formatBytes(loaded)}`;
@@ -3273,68 +3275,48 @@ async function uploadMomo(button) {
         progressPercent.textContent = `${shownPercent}%`;
         progressBar.style.width = `${shownPercent}%`;
         progressLabel.textContent = percent >= 100 || (total > 0 && loaded >= total)
-          ? "上传完成，正在创建导入任务…"
+          ? (dryRun ? "上传完成，正在预检…" : "上传完成，正在处理…")
           : `已上传 ${formatBytes(loaded)} / ${formatBytes(total)}`;
       },
     });
   } catch (error) {
-    q("#momo-upload-status").textContent = `上传失败：${error.message}`;
+    status.textContent = `上传失败：${error.message}`;
     throw error;
   }
   progress.setAttribute("aria-valuenow", "100");
   progressPercent.textContent = "100%";
   progressBar.style.width = "100%";
   progressLabel.textContent = "上传完成";
-  q("#momo-upload-status").replaceChildren("导入任务已启动。", result.operation?.id ? taskLogButton(result.operation) : "");
-  toast("x1080 导入已启动");
-  await refreshTasks();
-  await loadImports();
-  highlightTask(result.operation?.id);
-}
-
-function openImportDrawer(exchange = false) {
-  q("#import-drawer-title").textContent = exchange ? "导入 SECAR 资源包" : "导入 x1080 CSV";
-  q("#momo-upload-form").hidden = exchange;
-  q("#momo-upload-status").hidden = exchange;
-  if (exchange) q("#momo-upload-progress").hidden = true;
-  q("#exchange-upload-form").hidden = !exchange;
-  openDrawer("import");
-}
-
-async function uploadExchange() {
-  const file = q("#exchange-file").files?.[0];
-  if (!file) throw new Error("请选择 SECAR 导出的 ZIP 或 JSON 资源包");
-  const dryRun = q("#exchange-dry-run").checked;
-  const data = new FormData();
-  data.append("file", file);
-  if (dryRun) data.append("dry_run", "1");
-  const status = q("#exchange-upload-status");
-  status.textContent = `正在上传 ${file.name}…`;
-  try {
-    const result = await apiForm("/api/exchange/import/upload", data, {
-      onProgress: ({ percent }) => {
-        if (percent === 100) status.textContent = dryRun ? "上传完成，正在校验资源包…" : "上传完成，正在导入资源池…";
-        else if (percent !== null) status.textContent = `正在上传 ${file.name}（${percent}%）…`;
-      },
-    });
-    if (!result?.stats) throw new Error("服务器未返回导入结果");
-    const stats = result.stats;
-    status.textContent = dryRun
-      ? `预检通过，包内有 ${stats.posts_updated} 个帖子、${stats.resources_created} 个资源；数据库未写入。`
-      : `导入完成，新增帖子 ${stats.posts_created}，处理已有帖子 ${stats.posts_updated}，新增资源 ${stats.resources_created}，跳过资源 ${stats.resources_skipped}。`;
-    toast(dryRun ? "资源包预检通过" : "资源包导入完成");
-  } catch (error) {
-    status.textContent = `${dryRun ? "预检" : "导入"}失败：${error.message}`;
-    throw error;
-  } finally {
-    if (!dryRun) {
-      if (state.view === "pool") await loadPool(true);
-      else {
-        state.collection.summaryLoadedAt = 0;
-        await loadImports();
-      }
+  if (result?.kind === "csv") {
+    status.replaceChildren(
+      dryRun ? "预检任务已启动，不会写入数据库。" : "导入任务已启动，完成后可在导入记录中查看。",
+      result.operation?.id ? taskLogButton(result.operation) : "",
+    );
+    toast(dryRun ? "CSV 预检已启动" : "CSV 导入已启动");
+    await refreshTasks();
+    await loadImports();
+    highlightTask(result.operation?.id);
+    return;
+  }
+  if (!result?.stats) throw new Error("服务器未返回导入结果");
+  const stats = result.stats;
+  status.textContent = dryRun
+    ? `预检通过，包内有 ${stats.posts_updated} 个帖子、${stats.resources_created} 个资源；数据库未写入。`
+    : `导入完成，新增帖子 ${stats.posts_created}，处理已有帖子 ${stats.posts_updated}，新增资源 ${stats.resources_created}，跳过资源 ${stats.resources_skipped}。`;
+  toast(dryRun ? "资源包预检通过" : "资源包导入完成");
+  if (!dryRun) {
+    if (state.view === "pool") await loadPool(true);
+    else {
+      state.collection.summaryLoadedAt = 0;
+      await loadImports();
     }
   }
+}
+
+function openImportDrawer() {
+  q("#import-drawer-title").textContent = "导入资源";
+  q("#momo-upload-progress").hidden = true;
+  openDrawer("import");
 }
 
 function exportSource(source, label) {
@@ -4468,6 +4450,7 @@ const settingsAnchorMap = {
   downloaders: "settings-section-downloaders",
   network: "settings-section-network",
   emby: "settings-section-emby",
+  telegram: "settings-section-telegram",
   account: "settings-section-account",
   appearance: "settings-section-appearance",
 };
@@ -4663,6 +4646,7 @@ function fillSettings(settings) {
   syncCD2AuthFields();
   q("#flaresolverr-endpoint").value = settings.flaresolverr_endpoint || "";
   fillEmbySettings(settings);
+  fillTelegramSettings(settings);
   state.upgradeDefaults = {
     mode: settings.upgrade_cleanup_default_mode || "confirm",
     allowDelete: Boolean(settings.emby_allow_delete),
@@ -5296,6 +5280,107 @@ async function testFlareSolverrCard(button) {
     const message = `FlareSolverr 连接正常 · ${result.latency_ms ?? 0} ms`;
     showCardFeedback(feedback, message, "is-ok");
     toast(message);
+  });
+}
+
+function telegramList(value) {
+  return String(value || "")
+    .split(/[\s,;，；]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function fillTelegramSettings(settings) {
+  if (!settings) return;
+  q("#setting-telegram-notifications").checked = Boolean(settings.telegram_notifications_enabled);
+  q("#setting-telegram-commands").checked = Boolean(settings.telegram_commands_enabled);
+  q("#setting-telegram-import").checked = Boolean(settings.telegram_import_enabled);
+  q("#setting-telegram-auto-import").checked = Boolean(settings.telegram_auto_import);
+  q("#setting-telegram-chat").value = settings.telegram_chat_id || "";
+  const token = q("#setting-telegram-token");
+  token.value = "";
+  setSecretPlaceholder(token, settings.telegram_bot_token_present, "在 BotFather 创建 Bot 后粘贴 Token");
+  q("#setting-telegram-users").value = (settings.telegram_allowed_user_ids || []).join("\n");
+  q("#setting-telegram-chats").value = (settings.telegram_allowed_chat_ids || []).join("\n");
+  const clearToken = q("#clear-telegram-token");
+  if (clearToken) clearToken.hidden = !settings.telegram_bot_token_present;
+  const hint = q("#telegram-deploy-hint");
+  if (hint) {
+    const baseURL = settings.telegram_base_url || "https://api.telegram.org";
+    const limit = Number(settings.telegram_import_max_bytes || 0);
+    hint.textContent = `Bot API：${baseURL} · 单文件上限：${limit > 0 ? formatBytes(limit) : "由服务端决定"}`;
+  }
+  const detail = q("#telegram-status-detail");
+  if (!settings.telegram_bot_token_present) {
+    setCardStatus(q("#telegram-status"), "未配置", "is-unconfigured");
+    if (detail) detail.textContent = "填写 Bot Token 后可发送通知或启用机器人。";
+  } else if (settings.telegram_notifications_ready) {
+    setCardStatus(q("#telegram-status"), "通知已启用", "is-configured");
+    if (detail) detail.textContent = `通知发送到 Chat ID ${settings.telegram_chat_id || ""}。`;
+  } else if (settings.telegram_commands_ready) {
+    setCardStatus(q("#telegram-status"), "命令已启用", "is-configured");
+    if (detail) detail.textContent = "机器人正在接收命令；通知未启用或缺少 Chat ID。";
+  } else {
+    setCardStatus(q("#telegram-status"), "已配置 · 未启用", "is-unconfigured");
+    if (detail) detail.textContent = "Token 已保存；开启通知或机器人命令后生效。";
+  }
+}
+
+function telegramDraft() {
+  const patch = {
+    telegram_notifications_enabled: q("#setting-telegram-notifications").checked,
+    telegram_commands_enabled: q("#setting-telegram-commands").checked,
+    telegram_import_enabled: q("#setting-telegram-import").checked,
+    telegram_auto_import: q("#setting-telegram-auto-import").checked,
+    telegram_chat_id: q("#setting-telegram-chat").value.trim(),
+    telegram_allowed_user_ids: telegramList(q("#setting-telegram-users").value),
+    telegram_allowed_chat_ids: telegramList(q("#setting-telegram-chats").value),
+  };
+  const token = q("#setting-telegram-token").value.trim();
+  // An empty field means "keep the saved token"; clearing is a separate
+  // explicit action that sends an empty string.
+  if (token) patch.telegram_bot_token = token;
+  return patch;
+}
+
+function telegramCandidate() {
+  const body = {};
+  const token = q("#setting-telegram-token").value.trim();
+  const chatID = q("#setting-telegram-chat").value.trim();
+  if (token) body.bot_token = token;
+  if (chatID) body.chat_id = chatID;
+  return body;
+}
+
+async function saveTelegramCard(button) {
+  const feedback = q("#telegram-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    await saveIntegrationPatch(telegramDraft());
+    showCardFeedback(feedback, "Telegram 配置已保存并生效。", "is-ok");
+    toast("Telegram 配置已保存");
+  });
+}
+
+async function testTelegramCard(button) {
+  const feedback = q("#telegram-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    showCardFeedback(feedback, "正在发送测试通知…");
+    const result = await api("/api/settings/integrations/telegram/test", {
+      method: "POST",
+      body: telegramCandidate(),
+    });
+    const message = `测试通知已发送到 Chat ID ${result.chat_id || ""}（消息 ${result.message_id ?? "—"}，${result.latency_ms ?? 0} ms）`;
+    showCardFeedback(feedback, message, "is-ok");
+    toast("Telegram 测试通知已发送");
+  });
+}
+
+async function clearTelegramToken(button) {
+  const feedback = q("#telegram-feedback");
+  await withCardFeedback(button, feedback, async () => {
+    await saveIntegrationPatch({ telegram_bot_token: "" });
+    showCardFeedback(feedback, "Bot Token 已清除，通知与机器人已停止。", "is-ok");
+    toast("Telegram Token 已清除");
   });
 }
 
@@ -6363,7 +6448,6 @@ function bindEvents() {
   ).catch(reportError));
 
   q("#open-import-drawer").addEventListener("click", () => openImportDrawer());
-  q("#open-exchange-import-drawer").addEventListener("click", () => openImportDrawer(true));
   q("#clean-pool").addEventListener("click", () => {
     q("#pool-cleanup-scope").value = "";
     openDrawer("pool-cleanup");
@@ -6413,13 +6497,9 @@ function bindEvents() {
     const forum = selectedSehuatangForum();
     if (forum) localStorage.setItem(`sehuatang.type.${forum.id}`, event.target.value);
   });
-  q("#momo-upload-form").addEventListener("submit", (event) => {
+  q("#resource-upload-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    withBusy(q("#momo-upload"), () => uploadMomo()).catch(reportError);
-  });
-  q("#exchange-upload-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    withBusy(q("#exchange-upload"), uploadExchange).catch(reportError);
+    withBusy(q("#resource-upload"), () => uploadResource()).catch(reportError);
   });
   q("#export-sehuatang").addEventListener("click", () => exportSource("sehuatang", "sehuatang"));
   q("#export-x1080").addEventListener("click", () => exportSource("agaghhh", "x1080"));
@@ -6627,6 +6707,12 @@ function bindEvents() {
     saveEmbyCard(q("#save-emby")).catch(reportError);
   });
   q("#test-emby").addEventListener("click", () => testEmbyCard(q("#test-emby")).catch(reportError));
+  q('[data-settings-card="telegram"]').addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveTelegramCard(q("#save-telegram")).catch(reportError);
+  });
+  q("#test-telegram").addEventListener("click", () => testTelegramCard(q("#test-telegram")).catch(reportError));
+  q("#clear-telegram-token").addEventListener("click", () => clearTelegramToken(q("#clear-telegram-token")).catch(reportError));
   q("#load-emby-libraries").addEventListener("click", () => loadEmbyLibraries(q("#load-emby-libraries")).catch(reportError));
   q("#provision-emby-webhook").addEventListener("click", () => provisionEmbyWebhook(q("#provision-emby-webhook")).catch(reportError));
   q("#rotate-emby-webhook").addEventListener("click", () => provisionEmbyWebhook(q("#rotate-emby-webhook"), true).catch(reportError));

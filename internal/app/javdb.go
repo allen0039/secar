@@ -171,6 +171,13 @@ func (a *App) IntegrationsView() integrations.View {
 			}
 		}
 	}
+	// The Bot API base URL and the download size limit stay deployment
+	// configuration rather than database settings; the console shows them
+	// read-only so an operator knows which value is in force.
+	if a != nil {
+		view.TelegramBaseURL = firstNonEmpty(a.Config.Telegram.BaseURL, "https://api.telegram.org")
+		view.TelegramImportMaxBytes = a.Config.Telegram.ImportMaxBytes
+	}
 	return view
 }
 

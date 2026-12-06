@@ -84,6 +84,22 @@ type Settings struct {
 	// "confirm" (notify + one-click delete), "auto" (delete after verification)
 	// or "keep" (keep both versions).
 	UpgradeCleanupDefaultMode string `json:"upgrade_cleanup_default_mode,omitempty"`
+	// Telegram runtime configuration. TelegramConfigured records that an
+	// operator saved the Telegram card; until then every Telegram field is
+	// refreshed from the deployment bootstrap on load, so an env/YAML change
+	// still applies to a database that was saved by an unrelated card.
+	// The Telegram fields deliberately omit "omitempty": an explicit false,
+	// an empty chat id and a cleared token must survive a reload instead of
+	// falling back to the bootstrap value.
+	TelegramConfigured           bool     `json:"telegram_configured"`
+	TelegramNotificationsEnabled bool     `json:"telegram_notifications_enabled"`
+	TelegramCommandsEnabled      bool     `json:"telegram_commands_enabled"`
+	TelegramBotToken             string   `json:"telegram_bot_token"`
+	TelegramChatID               string   `json:"telegram_chat_id"`
+	TelegramAllowedUserIDs       []string `json:"telegram_allowed_user_ids"`
+	TelegramAllowedChatIDs       []string `json:"telegram_allowed_chat_ids"`
+	TelegramImportEnabled        bool     `json:"telegram_import_enabled"`
+	TelegramAutoImport           bool     `json:"telegram_auto_import"`
 }
 
 type View struct {
@@ -151,6 +167,23 @@ type View struct {
 	EmbyLastEventAt           *time.Time `json:"emby_last_event_at,omitempty"`
 	UpgradeCleanupDefaultMode string     `json:"upgrade_cleanup_default_mode"`
 	LoadWarning               string     `json:"load_warning,omitempty"`
+	// Telegram view. The bot token is never included: callers only learn
+	// whether one is present. The base URL and file-size limit are deployment
+	// configuration surfaced read-only for the advanced settings hint.
+	TelegramConfigured           bool     `json:"telegram_configured"`
+	TelegramNotificationsEnabled bool     `json:"telegram_notifications_enabled"`
+	TelegramCommandsEnabled      bool     `json:"telegram_commands_enabled"`
+	TelegramBotTokenPresent      bool     `json:"telegram_bot_token_present"`
+	TelegramChatID               string   `json:"telegram_chat_id"`
+	TelegramAllowedUserIDs       []string `json:"telegram_allowed_user_ids"`
+	TelegramAllowedChatIDs       []string `json:"telegram_allowed_chat_ids"`
+	TelegramImportEnabled        bool     `json:"telegram_import_enabled"`
+	TelegramAutoImport           bool     `json:"telegram_auto_import"`
+	TelegramReady                bool     `json:"telegram_ready"`
+	TelegramNotificationsReady   bool     `json:"telegram_notifications_ready"`
+	TelegramCommandsReady        bool     `json:"telegram_commands_ready"`
+	TelegramBaseURL              string   `json:"telegram_base_url"`
+	TelegramImportMaxBytes       int64    `json:"telegram_import_max_bytes"`
 }
 
 type Update struct {
@@ -200,6 +233,17 @@ type Update struct {
 	EmbyLibraryNames          map[string]string `json:"emby_library_names,omitempty"`
 	EmbyAllowDelete           *bool             `json:"emby_allow_delete,omitempty"`
 	UpgradeCleanupDefaultMode *string           `json:"upgrade_cleanup_default_mode,omitempty"`
+	// Telegram fields are pointers so a save from another card leaves the
+	// Telegram card untouched. A non-nil pointer is an explicit choice,
+	// including false, an empty list and an empty token/chat id (clear).
+	TelegramNotificationsEnabled *bool     `json:"telegram_notifications_enabled,omitempty"`
+	TelegramCommandsEnabled      *bool     `json:"telegram_commands_enabled,omitempty"`
+	TelegramBotToken             *string   `json:"telegram_bot_token,omitempty"`
+	TelegramChatID               *string   `json:"telegram_chat_id,omitempty"`
+	TelegramAllowedUserIDs       *[]string `json:"telegram_allowed_user_ids,omitempty"`
+	TelegramAllowedChatIDs       *[]string `json:"telegram_allowed_chat_ids,omitempty"`
+	TelegramImportEnabled        *bool     `json:"telegram_import_enabled,omitempty"`
+	TelegramAutoImport           *bool     `json:"telegram_auto_import,omitempty"`
 }
 
 type SettingStore interface {
@@ -214,6 +258,12 @@ type Manager struct {
 	current     Settings
 	bootstrap   Settings
 	loadWarning string
+	// change is closed and replaced after a settings write that changes the
+	// Telegram configuration. Consumers such as the Telegram supervisor read
+	// it before taking a snapshot; a save between those two steps still
+	// produces a signal that makes them rebuild the snapshot instead of
+	// keeping stale credentials.
+	change chan struct{}
 }
 
 func Bootstrap(cfg config.Config) Settings {
@@ -305,11 +355,24 @@ func Bootstrap(cfg config.Config) Settings {
 		EmbyLibraryIDs:            []string{},
 		EmbyAllowDelete:           false,
 		UpgradeCleanupDefaultMode: "confirm",
+		// Notifications are on when the deployment already has a token and a
+		// notification chat, matching the legacy Notify behaviour. The polling
+		// bot stays tied to MGB_TELEGRAM_ENABLED so an existing deployment
+		// keeps receiving commands exactly as before.
+		TelegramNotificationsEnabled: strings.TrimSpace(cfg.Telegram.BotToken) != "" &&
+			strings.TrimSpace(cfg.Telegram.ChatID) != "",
+		TelegramCommandsEnabled: cfg.Telegram.Enabled,
+		TelegramBotToken:        strings.TrimSpace(cfg.Telegram.BotToken),
+		TelegramChatID:          strings.TrimSpace(cfg.Telegram.ChatID),
+		TelegramAllowedUserIDs:  normalizeIDs(cfg.Telegram.AllowedUserIDs),
+		TelegramAllowedChatIDs:  normalizeIDs(cfg.Telegram.AllowedChatIDs),
+		TelegramImportEnabled:   cfg.Telegram.ImportEnabled,
+		TelegramAutoImport:      cfg.Telegram.AutoImport,
 	}
 }
 
 func NewManager(ctx context.Context, settingStore SettingStore, cfg config.Config) *Manager {
-	manager := &Manager{store: settingStore, current: Bootstrap(cfg)}
+	manager := &Manager{store: settingStore, current: Bootstrap(cfg), change: make(chan struct{})}
 	manager.bootstrap = manager.current
 	data, _, err := settingStore.LoadSetting(ctx, DBKey)
 	if err != nil {
@@ -343,6 +406,14 @@ func NewManager(ctx context.Context, settingStore SettingStore, cfg config.Confi
 		settings.EmbySyncIntervalMin = manager.bootstrap.EmbySyncIntervalMin
 		settings.EmbyLibraryIDs = append([]string(nil), manager.bootstrap.EmbyLibraryIDs...)
 		settings.EmbyAllowDelete = manager.bootstrap.EmbyAllowDelete
+	}
+	// Telegram predates the database-backed card. A document written by any
+	// other card before the operator saved Telegram still carries the
+	// bootstrap snapshot, so refresh it until the Telegram card is explicitly
+	// saved. Once TelegramConfigured is true the stored values win, including
+	// explicit false switches, empty allow-lists and a cleared token.
+	if !settings.TelegramConfigured {
+		applyTelegramDefaults(&settings, manager.bootstrap)
 	}
 	if err := Validate(settings); err != nil {
 		manager.loadWarning = "stored integration settings failed validation; environment defaults are active"
@@ -388,6 +459,37 @@ func jsonHasEmby(data []byte) bool {
 	_, enabled := probe["emby_enabled"]
 	_, url := probe["emby_url"]
 	return enabled || url
+}
+
+// telegramConfigChanged reports whether a save changed anything the notifier
+// or the polling supervisor reads. Unrelated card saves must not restart the
+// bot or invalidate pending CSV confirmations.
+func telegramConfigChanged(previous, next Settings) bool {
+	return previous.TelegramConfigured != next.TelegramConfigured ||
+		previous.TelegramNotificationsEnabled != next.TelegramNotificationsEnabled ||
+		previous.TelegramCommandsEnabled != next.TelegramCommandsEnabled ||
+		previous.TelegramBotToken != next.TelegramBotToken ||
+		previous.TelegramChatID != next.TelegramChatID ||
+		previous.TelegramImportEnabled != next.TelegramImportEnabled ||
+		previous.TelegramAutoImport != next.TelegramAutoImport ||
+		!sameLibraryIDs(previous.TelegramAllowedUserIDs, next.TelegramAllowedUserIDs) ||
+		!sameLibraryIDs(previous.TelegramAllowedChatIDs, next.TelegramAllowedChatIDs)
+}
+
+// applyTelegramDefaults refreshes the Telegram runtime fields from the
+// deployment bootstrap. It only runs while the operator has never saved the
+// Telegram card, so environment and YAML configuration remain the startup
+// fallback for existing deployments.
+func applyTelegramDefaults(settings *Settings, bootstrap Settings) {
+	settings.TelegramConfigured = false
+	settings.TelegramNotificationsEnabled = bootstrap.TelegramNotificationsEnabled
+	settings.TelegramCommandsEnabled = bootstrap.TelegramCommandsEnabled
+	settings.TelegramBotToken = bootstrap.TelegramBotToken
+	settings.TelegramChatID = bootstrap.TelegramChatID
+	settings.TelegramAllowedUserIDs = append([]string(nil), bootstrap.TelegramAllowedUserIDs...)
+	settings.TelegramAllowedChatIDs = append([]string(nil), bootstrap.TelegramAllowedChatIDs...)
+	settings.TelegramImportEnabled = bootstrap.TelegramImportEnabled
+	settings.TelegramAutoImport = bootstrap.TelegramAutoImport
 }
 
 func applyJavDBDefaults(settings *Settings, bootstrap Settings) {
@@ -436,6 +538,25 @@ func (m *Manager) Settings() Settings {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.current
+}
+
+// Changes returns a channel that is closed after the next settings write that
+// changes the Telegram configuration. Callers read the channel before taking a
+// Settings snapshot so a save racing with the snapshot is still observed.
+func (m *Manager) Changes() <-chan struct{} {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.change
+}
+
+// notifyChangedLocked wakes every observer. It must run with m.mu held after
+// m.current has been replaced.
+func (m *Manager) notifyChangedLocked() {
+	if m.change == nil {
+		return
+	}
+	close(m.change)
+	m.change = make(chan struct{})
 }
 
 // EmbyWebhookFingerprint identifies the configuration a webhook verification
@@ -595,6 +716,20 @@ func makeView(settings Settings, loadWarning string) View {
 		UpgradeCleanupDefaultMode: UpgradeCleanupDefaultMode(settings),
 		EmbyReady: strings.TrimSpace(settings.EmbyURL) != "" &&
 			strings.TrimSpace(settings.EmbyAPIKey) != "",
+		TelegramConfigured:           settings.TelegramConfigured,
+		TelegramNotificationsEnabled: settings.TelegramNotificationsEnabled,
+		TelegramCommandsEnabled:      settings.TelegramCommandsEnabled,
+		TelegramBotTokenPresent:      strings.TrimSpace(settings.TelegramBotToken) != "",
+		TelegramChatID:               strings.TrimSpace(settings.TelegramChatID),
+		TelegramAllowedUserIDs:       append([]string(nil), settings.TelegramAllowedUserIDs...),
+		TelegramAllowedChatIDs:       append([]string(nil), settings.TelegramAllowedChatIDs...),
+		TelegramImportEnabled:        settings.TelegramImportEnabled,
+		TelegramAutoImport:           settings.TelegramAutoImport,
+		TelegramReady:                strings.TrimSpace(settings.TelegramBotToken) != "",
+		TelegramNotificationsReady: strings.TrimSpace(settings.TelegramBotToken) != "" &&
+			strings.TrimSpace(settings.TelegramChatID) != "" && settings.TelegramNotificationsEnabled,
+		TelegramCommandsReady: strings.TrimSpace(settings.TelegramBotToken) != "" &&
+			settings.TelegramCommandsEnabled,
 		LoadWarning: loadWarning,
 	}
 }
@@ -710,6 +845,53 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	if update.UpgradeCleanupDefaultMode != nil {
 		next.UpgradeCleanupDefaultMode = strings.ToLower(strings.TrimSpace(*update.UpgradeCleanupDefaultMode))
 	}
+	telegramTouched := false
+	if update.TelegramNotificationsEnabled != nil {
+		next.TelegramNotificationsEnabled = *update.TelegramNotificationsEnabled
+		telegramTouched = true
+	}
+	if update.TelegramCommandsEnabled != nil {
+		next.TelegramCommandsEnabled = *update.TelegramCommandsEnabled
+		telegramTouched = true
+	}
+	if update.TelegramBotToken != nil {
+		next.TelegramBotToken = strings.TrimSpace(*update.TelegramBotToken)
+		telegramTouched = true
+	}
+	if update.TelegramChatID != nil {
+		next.TelegramChatID = strings.TrimSpace(*update.TelegramChatID)
+		telegramTouched = true
+	}
+	if update.TelegramAllowedUserIDs != nil {
+		next.TelegramAllowedUserIDs = normalizeIDs(*update.TelegramAllowedUserIDs)
+		telegramTouched = true
+	}
+	if update.TelegramAllowedChatIDs != nil {
+		next.TelegramAllowedChatIDs = normalizeIDs(*update.TelegramAllowedChatIDs)
+		telegramTouched = true
+	}
+	if update.TelegramImportEnabled != nil {
+		next.TelegramImportEnabled = *update.TelegramImportEnabled
+		telegramTouched = true
+	}
+	if update.TelegramAutoImport != nil {
+		next.TelegramAutoImport = *update.TelegramAutoImport
+		telegramTouched = true
+	}
+	if telegramTouched {
+		// Saving the card makes the database values authoritative, including
+		// explicit false switches and empty lists. Before this point a load
+		// keeps refreshing them from the deployment bootstrap.
+		next.TelegramConfigured = true
+		// Turning on command polling or file import for the first time must be
+		// a deliberate, bounded decision. Legacy documents that already had
+		// these enabled keep working; only a new enable requires the list.
+		enablingReceive := next.TelegramCommandsEnabled && !m.current.TelegramCommandsEnabled
+		enablingImport := next.TelegramImportEnabled && !m.current.TelegramImportEnabled
+		if (enablingReceive || enablingImport) && len(next.TelegramAllowedUserIDs) == 0 {
+			return View{}, errors.New("enable Telegram commands or CSV import only with at least one allowed user ID")
+		}
+	}
 	// An Emby card without a URL cannot monitor anything, so keep the effective
 	// switch off instead of silently saving a half-configured integration.
 	if strings.TrimSpace(next.EmbyURL) == "" {
@@ -744,6 +926,9 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	if err := Validate(next); err != nil {
 		return View{}, err
 	}
+	// Only a Telegram-relevant save restarts the poller and drops pending CSV
+	// confirmations; saving another card must not interrupt a running bot.
+	telegramChanged := telegramConfigChanged(m.current, next)
 	encoded, err := json.Marshal(next)
 	if err != nil {
 		return View{}, errors.New("encode integration settings")
@@ -753,6 +938,9 @@ func (m *Manager) Update(ctx context.Context, update Update) (View, error) {
 	}
 	m.current = next
 	m.loadWarning = ""
+	if telegramChanged {
+		m.notifyChangedLocked()
+	}
 	return makeView(next, ""), nil
 }
 
@@ -854,6 +1042,7 @@ func (m *Manager) Reset(ctx context.Context) (View, error) {
 	}
 	m.current = next
 	m.loadWarning = ""
+	m.notifyChangedLocked()
 	return makeView(m.current, ""), nil
 }
 
@@ -964,6 +1153,24 @@ func Validate(settings Settings) error {
 	case "", "confirm", "auto", "keep":
 	default:
 		return errors.New("upgrade cleanup default mode must be confirm, auto, or keep")
+	}
+	// The token value itself never appears in an error or log line. Only its
+	// shape is checked; an empty token is valid and simply disables the bot.
+	if len(settings.TelegramBotToken) > 1024 || strings.ContainsAny(settings.TelegramBotToken, "\r\n") {
+		return errors.New("Telegram Bot Token is invalid")
+	}
+	if len(settings.TelegramChatID) > 128 || strings.ContainsAny(settings.TelegramChatID, "\r\n") {
+		return errors.New("Telegram notification Chat ID is invalid")
+	}
+	for _, id := range settings.TelegramAllowedUserIDs {
+		if len(id) > 64 || strings.ContainsAny(id, "\r\n") {
+			return errors.New("Telegram allowed user ID is invalid")
+		}
+	}
+	for _, id := range settings.TelegramAllowedChatIDs {
+		if len(id) > 64 || strings.ContainsAny(id, "\r\n") {
+			return errors.New("Telegram allowed chat ID is invalid")
+		}
 	}
 	return nil
 }

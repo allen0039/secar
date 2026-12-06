@@ -591,6 +591,32 @@ type integrationTestRequest struct {
 	Endpoint string `json:"endpoint,omitempty"`
 }
 
+// telegramTestRequest carries the form's candidate credentials. Either field
+// may be empty to fall back to the saved value. The token is used once for the
+// outbound request and is never persisted by this endpoint.
+type telegramTestRequest struct {
+	BotToken string `json:"bot_token,omitempty"`
+	ChatID   string `json:"chat_id,omitempty"`
+}
+
+func (s *Server) testTelegram(w http.ResponseWriter, r *http.Request) {
+	var request telegramTestRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeRequestError(w, err, "invalid_json", "invalid Telegram test request")
+		return
+	}
+	start := time.Now()
+	messageID, chatID, err := s.App.SendTelegramTest(r.Context(), request.BotToken, request.ChatID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "telegram_test_failed", proxy.RedactText(err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "message_id": messageID, "chat_id": chatID,
+		"latency_ms": time.Since(start).Milliseconds(),
+	})
+}
+
 func (s *Server) testIntegration(w http.ResponseWriter, r *http.Request) {
 	var request integrationTestRequest
 	if err := decodeJSON(w, r, &request); err != nil {

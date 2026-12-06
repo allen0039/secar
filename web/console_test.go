@@ -133,24 +133,23 @@ func TestConsoleSeparatesCollectionWorkspace(t *testing.T) {
 	}
 }
 
-func TestConsoleUsesX1080LanguageAndSourceExports(t *testing.T) {
+func TestConsoleUsesUnifiedResourceImportAndSourceExports(t *testing.T) {
 	page, err := Files.ReadFile("console/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	source := string(page)
 	for _, want := range []string{
-		`导入 x1080`,
-		`id="open-exchange-import-drawer"`,
-		`导入色花堂 / x1080 资源包`,
-		`id="exchange-file" type="file" accept=".zip,.json"`,
-		`id="exchange-dry-run" class="switch-input" type="checkbox" checked`,
+		`id="open-import-drawer" class="menu-item" type="button">导入资源`,
+		`id="open-collect-import-drawer" class="button subtle" type="button">导入资源`,
+		`id="resource-file" type="file" accept=".csv,.zip,.json"`,
+		`id="resource-dry-run" class="switch-input" type="checkbox"`,
 		`id="export-sehuatang"`,
 		`id="export-x1080"`,
 		`导出 x1080`,
 	} {
 		if !strings.Contains(source, want) {
-			t.Fatalf("console x1080 language/export control is missing %q", want)
+			t.Fatalf("console unified import/source export control is missing %q", want)
 		}
 	}
 	if strings.Contains(source, `MOMO`) {
@@ -164,12 +163,13 @@ func TestConsoleUsesX1080LanguageAndSourceExports(t *testing.T) {
 		`function exportSource(source, label)`,
 		`exportSource("sehuatang", "sehuatang")`,
 		`exportSource("agaghhh", "x1080")`,
-		`q("#open-exchange-import-drawer").addEventListener("click", () => openImportDrawer(true));`,
-		`withBusy(q("#exchange-upload"), uploadExchange)`,
-		`apiForm("/api/exchange/import/upload", data, {`,
+		`q("#open-import-drawer").addEventListener("click", () => openImportDrawer());`,
+		`q("#open-collect-import-drawer").addEventListener("click", () => openImportDrawer());`,
+		`withBusy(q("#resource-upload"), () => uploadResource())`,
+		`apiForm("/api/resources/import/upload", data, {`,
 	} {
 		if !strings.Contains(string(script), want) {
-			t.Fatalf("console source export is missing %q", want)
+			t.Fatalf("console unified import is missing %q", want)
 		}
 	}
 }
@@ -1609,6 +1609,60 @@ func TestConsoleSubscriptionPayloadKeepsUneditedFields(t *testing.T) {
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("console/app.js no longer preserves unedited subscription fields: missing %q", want)
+		}
+	}
+}
+
+func TestConsoleTelegramSettingsCard(t *testing.T) {
+	page, err := Files.ReadFile("console/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(page)
+	for _, want := range []string{
+		`id="settings-section-telegram"`,
+		`data-settings-card="telegram"`,
+		`data-settings-jump="telegram"`,
+		`id="setting-telegram-notifications"`,
+		`id="setting-telegram-token"`,
+		`id="setting-telegram-chat"`,
+		`id="telegram-advanced" class="settings-advanced"`,
+		`id="setting-telegram-commands"`,
+		`id="setting-telegram-import"`,
+		`id="setting-telegram-users"`,
+		`id="setting-telegram-chats"`,
+		`id="setting-telegram-auto-import"`,
+		`id="test-telegram"`,
+		`id="clear-telegram-token"`,
+		`id="save-telegram"`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("Telegram settings card is missing %q", want)
+		}
+	}
+	if strings.Contains(source, `id="telegram-advanced" class="settings-advanced" open`) {
+		t.Fatal("Telegram advanced options must stay collapsed by default")
+	}
+
+	script, err := Files.ReadFile("console/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(script)
+	for _, want := range []string{
+		`telegram: "settings-section-telegram"`,
+		`fillTelegramSettings(settings);`,
+		`function fillTelegramSettings(settings)`,
+		`function telegramDraft()`,
+		`async function saveTelegramCard(button)`,
+		`async function testTelegramCard(button)`,
+		`async function clearTelegramToken(button)`,
+		`api("/api/settings/integrations/telegram/test", {`,
+		`telegram_bot_token: ""`,
+		`q('[data-settings-card="telegram"]').addEventListener("submit",`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("Telegram settings script is missing %q", want)
 		}
 	}
 }

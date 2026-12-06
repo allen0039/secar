@@ -40,6 +40,9 @@ func (s *memorySettingStore) DeleteSetting(_ context.Context, key string) error 
 
 func boolPtr(v bool) *bool { return &v }
 func intPtr(v int) *int    { return &v }
+func stringPtr(v string) *string {
+	return &v
+}
 
 func TestEmbySettingsPersistAndValidate(t *testing.T) {
 	ctx := context.Background()
@@ -518,5 +521,183 @@ func TestEmbyWebhookVerificationIsScopedAndMonotonic(t *testing.T) {
 	}
 	if got, at := mgr.EmbyWebhookVerification(); got != "" || !at.IsZero() {
 		t.Fatalf("old-token callback verified the rotated token: %q/%s", got, at)
+	}
+}
+
+func telegramBootstrapConfig() config.Config {
+	cfg := config.Defaults()
+	cfg.Telegram.Enabled = true
+	cfg.Telegram.BotToken = "bootstrap-token-123"
+	cfg.Telegram.ChatID = "-100100"
+	cfg.Telegram.AllowedUserIDs = []string{" 111 ", "222", "111"}
+	cfg.Telegram.AllowedChatIDs = []string{"-100100"}
+	cfg.Telegram.ImportEnabled = true
+	cfg.Telegram.AutoImport = false
+	return cfg
+}
+
+func TestTelegramSettingsBootstrapFallbackAndMasking(t *testing.T) {
+	ctx := context.Background()
+	cfg := telegramBootstrapConfig()
+	st := &memorySettingStore{}
+	mgr := NewManager(ctx, st, cfg)
+
+	view := mgr.View()
+	if view.TelegramConfigured {
+		t.Fatal("bootstrap fallback must not claim the card was saved")
+	}
+	if !view.TelegramBotTokenPresent || !view.TelegramReady || !view.TelegramNotificationsReady || !view.TelegramCommandsReady {
+		t.Fatalf("bootstrap Telegram view is not ready: %#v", view)
+	}
+	if len(view.TelegramAllowedUserIDs) != 2 {
+		t.Fatalf("allowed user ids were not normalized: %#v", view.TelegramAllowedUserIDs)
+	}
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), cfg.Telegram.BotToken) {
+		t.Fatal("masked view leaked the Telegram bot token")
+	}
+
+	// Saving the card makes explicit false, cleared and empty values stick.
+	disabled := false
+	emptyChat := ""
+	emptyUsers := []string{}
+	view, err = mgr.Update(ctx, Update{
+		TelegramNotificationsEnabled: &disabled,
+		TelegramChatID:               &emptyChat,
+		TelegramAllowedUserIDs:       &emptyUsers,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.TelegramConfigured || view.TelegramNotificationsEnabled || view.TelegramNotificationsReady ||
+		view.TelegramChatID != "" || len(view.TelegramAllowedUserIDs) != 0 {
+		t.Fatalf("explicit Telegram values were not saved: %#v", view)
+	}
+	if !view.TelegramBotTokenPresent {
+		t.Fatal("an empty token field cleared the saved token")
+	}
+
+	emptyToken := ""
+	view, err = mgr.Update(ctx, Update{TelegramBotToken: &emptyToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.TelegramBotTokenPresent || view.TelegramReady {
+		t.Fatalf("explicit token clear was ignored: %#v", view)
+	}
+
+	stored := string(st.data[DBKey])
+	for _, want := range []string{
+		`"telegram_configured":true`,
+		`"telegram_notifications_enabled":false`,
+		`"telegram_bot_token":""`,
+		`"telegram_allowed_user_ids":[]`,
+	} {
+		if !strings.Contains(stored, want) {
+			t.Fatalf("stored settings do not keep %q: %s", want, stored)
+		}
+	}
+
+	// A restart with a different deployment bootstrap keeps the explicit save.
+	changed := cfg
+	changed.Telegram.BotToken = "rotated-bootstrap-token"
+	changed.Telegram.ChatID = "rotated-chat"
+	reloaded := NewManager(ctx, st, changed)
+	settings := reloaded.Settings()
+	if !settings.TelegramConfigured || settings.TelegramBotToken != "" ||
+		settings.TelegramChatID != "" || settings.TelegramNotificationsEnabled ||
+		len(settings.TelegramAllowedUserIDs) != 0 {
+		t.Fatalf("explicit Telegram settings did not survive reload: %#v", settings)
+	}
+}
+
+func TestTelegramLegacyDocumentFollowsBootstrapUntilSaved(t *testing.T) {
+	ctx := context.Background()
+	cfg := telegramBootstrapConfig()
+	st := &memorySettingStore{}
+	mgr := NewManager(ctx, st, cfg)
+
+	// Any other card creates a stored document, but Telegram was never saved.
+	if _, err := mgr.Update(ctx, Update{QBittorrentURL: "http://qb.local:8080"}); err != nil {
+		t.Fatal(err)
+	}
+	changed := cfg
+	changed.Telegram.BotToken = "rotated-bootstrap-token"
+	changed.Telegram.ChatID = "rotated-chat"
+	reloaded := NewManager(ctx, st, changed)
+	settings := reloaded.Settings()
+	if settings.TelegramConfigured {
+		t.Fatal("unrelated card save marked Telegram as configured")
+	}
+	if settings.TelegramBotToken != "rotated-bootstrap-token" || settings.TelegramChatID != "rotated-chat" {
+		t.Fatalf("legacy document ignored the deployment bootstrap: %#v", settings)
+	}
+	if settings.QBittorrentURL != "http://qb.local:8080" {
+		t.Fatalf("legacy fallback lost another card's value: %#v", settings)
+	}
+}
+
+func TestTelegramEnablingCommandsOrImportRequiresAllowedUsers(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Defaults()
+	cfg.Telegram.ImportEnabled = false
+	mgr := NewManager(ctx, &memorySettingStore{}, cfg)
+
+	token := "123456:token"
+	enabled := true
+	if _, err := mgr.Update(ctx, Update{
+		TelegramBotToken: &token, TelegramCommandsEnabled: &enabled,
+	}); err == nil {
+		t.Fatal("enabling commands without an allowed user succeeded")
+	}
+	if _, err := mgr.Update(ctx, Update{
+		TelegramBotToken: &token, TelegramImportEnabled: &enabled,
+	}); err == nil {
+		t.Fatal("enabling CSV import without an allowed user succeeded")
+	}
+
+	users := []string{"42"}
+	view, err := mgr.Update(ctx, Update{
+		TelegramBotToken:        &token,
+		TelegramCommandsEnabled: &enabled,
+		TelegramAllowedUserIDs:  &users,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.TelegramCommandsReady {
+		t.Fatalf("commands were not enabled: %#v", view)
+	}
+	if _, err := mgr.Update(ctx, Update{TelegramAllowedUserIDs: &[]string{}}); err != nil {
+		t.Fatalf("clearing the allow-list after enabling must stay possible: %v", err)
+	}
+}
+
+func TestTelegramChangesSignalOnlyForTelegramSaves(t *testing.T) {
+	ctx := context.Background()
+	cfg := telegramBootstrapConfig()
+	mgr := NewManager(ctx, &memorySettingStore{}, cfg)
+	changes := mgr.Changes()
+
+	if _, err := mgr.Update(ctx, Update{QBittorrentURL: "http://qb.local:8080"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changes:
+		t.Fatal("an unrelated card save restarted the Telegram supervisor")
+	default:
+	}
+
+	chat := "new-chat"
+	if _, err := mgr.Update(ctx, Update{TelegramChatID: &chat}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changes:
+	case <-time.After(time.Second):
+		t.Fatal("a Telegram save did not signal the supervisor")
 	}
 }

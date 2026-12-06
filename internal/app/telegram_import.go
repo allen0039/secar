@@ -68,28 +68,28 @@ func (e *telegramFileTooLargeError) Error() string {
 // handleTelegramDocument decides what to do with a forwarded attachment.
 // Non-CSV documents are ignored unless the caption carries an explicit bot
 // command, which keeps group chats quiet.
-func (a *App) handleTelegramDocument(ctx context.Context, message telegram.Message) (string, error) {
+func (a *App) handleTelegramDocument(ctx context.Context, message telegram.Message, snapshot telegramRuntime) (string, error) {
 	document := message.Document
 	if document == nil {
 		return "", nil
 	}
-	if !a.Config.Telegram.ImportEnabled {
+	if !snapshot.ImportEnabled {
 		return "CSV 导入功能未启用。", nil
 	}
-	if reason := a.telegramImportAccessError(message.Chat, message.From); reason != "" {
+	if reason := a.telegramImportAccessError(message.Chat, message.From, snapshot); reason != "" {
 		return reason, nil
 	}
 	if strings.TrimSpace(document.FileID) == "" {
 		return "无法读取该文件：Telegram 未返回 file_id。", nil
 	}
-	limit := a.telegramImportLimit()
+	limit := telegramImportLimit(snapshot)
 	if document.FileSize > limit {
 		return telegramFileTooLargeMessage(&telegramFileTooLargeError{Size: document.FileSize, Limit: limit}), nil
 	}
 
 	switch telegramSlashCommand(message.Caption) {
 	case "import":
-		return a.startTelegramImport(ctx, message.Chat, message.From, *document)
+		return a.startTelegramImport(ctx, message.Chat, message.From, *document, snapshot)
 	case "cancel":
 		return a.cancelTelegramPending(message.Chat.ID, message.From.ID), nil
 	}
@@ -101,15 +101,15 @@ func (a *App) handleTelegramDocument(ctx context.Context, message telegram.Messa
 		return "该文件已导入过。", nil
 	}
 
-	if a.Config.Telegram.AutoImport {
-		return a.startTelegramImport(ctx, message.Chat, message.From, *document)
+	if snapshot.AutoImport {
+		return a.startTelegramImport(ctx, message.Chat, message.From, *document, snapshot)
 	}
 
 	confirmation := fmt.Sprintf(
 		"检测到 CSV 文件：%s\n大小：%s\n回复 /import 确认导入，或发送 /cancel 取消。",
 		telegramDocumentDisplayName(document.FileName), formatTelegramFileSize(document.FileSize),
 	)
-	messageID, err := a.sendTelegramTextWithID(ctx, message.Chat.ID, confirmation)
+	messageID, err := a.sendTelegramTextWithID(ctx, message.Chat.ID, confirmation, snapshot)
 	if err != nil {
 		return "", err
 	}
@@ -127,11 +127,11 @@ func (a *App) handleTelegramDocument(ctx context.Context, message telegram.Messa
 
 // handleTelegramImportCommand imports the newest pending CSV for this
 // chat/user, or a CSV document that the command replies to.
-func (a *App) handleTelegramImportCommand(ctx context.Context, message telegram.Message) (string, error) {
-	if !a.Config.Telegram.ImportEnabled {
+func (a *App) handleTelegramImportCommand(ctx context.Context, message telegram.Message, snapshot telegramRuntime) (string, error) {
+	if !snapshot.ImportEnabled {
 		return "CSV 导入功能未启用。", nil
 	}
-	if reason := a.telegramImportAccessError(message.Chat, message.From); reason != "" {
+	if reason := a.telegramImportAccessError(message.Chat, message.From, snapshot); reason != "" {
 		return reason, nil
 	}
 	var replyTo int64
@@ -146,21 +146,22 @@ func (a *App) handleTelegramImportCommand(ctx context.Context, message telegram.
 		if message.ReplyToMessage != nil && message.ReplyToMessage.Document != nil &&
 			isTelegramCSVFileName(message.ReplyToMessage.Document.FileName) {
 			document := *message.ReplyToMessage.Document
-			if document.FileSize > a.telegramImportLimit() {
+			limit := telegramImportLimit(snapshot)
+			if document.FileSize > limit {
 				return telegramFileTooLargeMessage(&telegramFileTooLargeError{
-					Size: document.FileSize, Limit: a.telegramImportLimit(),
+					Size: document.FileSize, Limit: limit,
 				}), nil
 			}
-			return a.startTelegramImport(ctx, message.Chat, message.From, document)
+			return a.startTelegramImport(ctx, message.Chat, message.From, document, snapshot)
 		}
 		return "没有待确认的 CSV 文件。请先发送 .csv 文件。", nil
 	}
-	if pending.Document.FileSize > a.telegramImportLimit() {
+	if pending.Document.FileSize > telegramImportLimit(snapshot) {
 		return telegramFileTooLargeMessage(&telegramFileTooLargeError{
-			Size: pending.Document.FileSize, Limit: a.telegramImportLimit(),
+			Size: pending.Document.FileSize, Limit: telegramImportLimit(snapshot),
 		}), nil
 	}
-	return a.startTelegramImport(ctx, message.Chat, message.From, pending.Document)
+	return a.startTelegramImport(ctx, message.Chat, message.From, pending.Document, snapshot)
 }
 
 func (a *App) handleTelegramCancelCommand(message telegram.Message) (string, error) {
@@ -187,41 +188,40 @@ func (a *App) cancelTelegramPending(chatID, userID int64) string {
 
 // telegramImportAccessError enforces the import allow-lists. The regular bot
 // commands stay usable with an empty allow-list, but file imports never do.
-func (a *App) telegramImportAccessError(chat telegram.Chat, user telegram.User) string {
-	cfg := a.Config.Telegram
-	if len(cfg.AllowedUserIDs) == 0 {
+func (a *App) telegramImportAccessError(chat telegram.Chat, user telegram.User, snapshot telegramRuntime) string {
+	if len(snapshot.AllowedUserIDs) == 0 {
 		return "CSV 导入需要先配置 MGB_TELEGRAM_ALLOWED_USER_IDS 用户白名单。"
 	}
-	if !containsTelegramID(cfg.AllowedUserIDs, user.ID) {
+	if !containsTelegramID(snapshot.AllowedUserIDs, user.ID) {
 		return "未授权的 Telegram 用户。"
 	}
 	chatType := strings.ToLower(strings.TrimSpace(chat.Type))
 	if chatType == "group" || chatType == "supergroup" {
-		if len(cfg.AllowedChatIDs) == 0 {
+		if len(snapshot.AllowedChatIDs) == 0 {
 			return "群组导入需要配置 MGB_TELEGRAM_ALLOWED_CHAT_IDS 聊天白名单。"
 		}
-		if !containsTelegramID(cfg.AllowedChatIDs, chat.ID) {
+		if !containsTelegramID(snapshot.AllowedChatIDs, chat.ID) {
 			return "当前群组不在 MGB_TELEGRAM_ALLOWED_CHAT_IDS 白名单中。"
 		}
 		return ""
 	}
 	// In private chats the user allow-list is authoritative; an optional chat
 	// allow-list still narrows access when the operator configured one.
-	if len(cfg.AllowedChatIDs) > 0 && !containsTelegramID(cfg.AllowedChatIDs, chat.ID) {
+	if len(snapshot.AllowedChatIDs) > 0 && !containsTelegramID(snapshot.AllowedChatIDs, chat.ID) {
 		return "当前聊天不在 MGB_TELEGRAM_ALLOWED_CHAT_IDS 白名单中。"
 	}
 	return ""
 }
 
-func (a *App) telegramImportLimit() int64 {
-	limit := a.Config.Telegram.ImportMaxBytes
+func telegramImportLimit(snapshot telegramRuntime) int64 {
+	limit := snapshot.ImportMaxBytes
 	if limit <= 0 {
 		return telegramDefaultMax
 	}
 	return limit
 }
 
-func (a *App) startTelegramImport(ctx context.Context, chat telegram.Chat, user telegram.User, document telegram.Document) (string, error) {
+func (a *App) startTelegramImport(ctx context.Context, chat telegram.Chat, user telegram.User, document telegram.Document, snapshot telegramRuntime) (string, error) {
 	uniqueID := strings.TrimSpace(document.FileUniqueID)
 	if !a.beginTelegramFile(uniqueID) {
 		switch a.telegramFileState(uniqueID) {
@@ -231,7 +231,7 @@ func (a *App) startTelegramImport(ctx context.Context, chat telegram.Chat, user 
 			return "该文件正在导入。", nil
 		}
 	}
-	path, cleanup, err := a.downloadTelegramCSV(ctx, &document)
+	path, cleanup, err := a.downloadTelegramCSV(ctx, &document, snapshot)
 	if err != nil {
 		a.markTelegramFile(uniqueID, telegramFileFailed)
 		return telegramImportErrorMessage(err), nil
@@ -259,9 +259,9 @@ func (a *App) startMomoImportForTelegram(path string, cleanup func(string)) (*ta
 	return a.StartMomoImportWithCleanup(path, false, 1000, cleanup)
 }
 
-func (a *App) downloadTelegramCSV(ctx context.Context, document *telegram.Document) (string, func(string), error) {
-	limit := a.telegramImportLimit()
-	client := a.TelegramClient()
+func (a *App) downloadTelegramCSV(ctx context.Context, document *telegram.Document, snapshot telegramRuntime) (string, func(string), error) {
+	limit := telegramImportLimit(snapshot)
+	client := a.telegramClientFor(snapshot)
 	file, err := client.GetFile(ctx, document.FileID)
 	if err != nil {
 		return "", nil, fmt.Errorf("获取 Telegram 文件信息失败：%w", err)
@@ -385,19 +385,18 @@ func isTelegramBodyLimitError(err error) bool {
 }
 
 func (a *App) sendTelegramText(ctx context.Context, chatID int64, text string) error {
-	client := a.TelegramClient()
-	if !client.Configured() {
+	snapshot := a.TelegramRuntime()
+	if snapshot.BotToken == "" {
 		return errors.New("Telegram bot token is not configured")
 	}
-	return client.SendTo(ctx, strconv.FormatInt(chatID, 10), text)
+	return a.telegramClientFor(snapshot).SendTo(ctx, strconv.FormatInt(chatID, 10), text)
 }
 
-func (a *App) sendTelegramTextWithID(ctx context.Context, chatID int64, text string) (int64, error) {
-	client := a.TelegramClient()
-	if !client.Configured() {
+func (a *App) sendTelegramTextWithID(ctx context.Context, chatID int64, text string, snapshot telegramRuntime) (int64, error) {
+	if snapshot.BotToken == "" {
 		return 0, errors.New("Telegram bot token is not configured")
 	}
-	return client.SendMessage(ctx, strconv.FormatInt(chatID, 10), text, 0)
+	return a.telegramClientFor(snapshot).SendMessage(ctx, strconv.FormatInt(chatID, 10), text, 0)
 }
 
 func (a *App) storeTelegramPending(pending pendingTelegramImport) {

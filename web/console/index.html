@@ -279,7 +279,7 @@
         </div>
         <div class="heading-actions">
           <div class="action-cluster">
-            <button id="open-collect-import-drawer" class="button subtle" type="button">导入 x1080</button>
+            <button id="open-collect-import-drawer" class="button subtle" type="button">导入资源</button>
             <button class="button subtle" type="button" data-view="settings">配置来源</button>
           </div>
           <button class="button primary" type="button" data-view="pool">
@@ -371,8 +371,7 @@
             </summary>
             <div class="popover-menu-panel">
               <div class="popover-section-label">导入与导出</div>
-              <button id="open-import-drawer" class="menu-item" type="button">导入 x1080 CSV</button>
-              <button id="open-exchange-import-drawer" class="menu-item" type="button">导入色花堂 / x1080 资源包</button>
+              <button id="open-import-drawer" class="menu-item" type="button">导入资源</button>
               <button id="export-sehuatang" class="menu-item" type="button">导出色花堂</button>
               <button id="export-x1080" class="menu-item" type="button">导出 x1080</button>
               <hr class="menu-divider">
@@ -637,6 +636,7 @@
         <button class="settings-jump" type="button" data-settings-jump="downloaders">下载器</button>
         <button class="settings-jump" type="button" data-settings-jump="network">网络代理</button>
         <button class="settings-jump" type="button" data-settings-jump="emby">媒体库</button>
+        <button class="settings-jump" type="button" data-settings-jump="telegram">Telegram</button>
         <button class="settings-jump" type="button" data-settings-jump="appearance">外观</button>
         <button class="settings-jump" type="button" data-settings-jump="account">登录账号</button>
       </nav>
@@ -1125,6 +1125,76 @@
           </div>
         </form>
 
+        <form id="settings-section-telegram" class="settings-card-clean" data-settings-card="telegram" aria-labelledby="settings-telegram-title">
+          <div class="setting-head">
+            <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-bolt"/></svg></span>
+            <div class="setting-head-text">
+              <h2 id="settings-telegram-title">Telegram 通知</h2>
+              <p>配置 Bot 通知与机器人命令；保存后立即生效，无需重启</p>
+              <small id="telegram-status-detail" class="field-hint"></small>
+            </div>
+            <span id="telegram-status" class="setting-status-pill is-unconfigured">未配置</span>
+          </div>
+          <div class="setting-fields">
+            <label class="switch-row">
+              <span class="switch-text"><b>启用通知</b><small>订阅、推送与导入结果发送到通知 Chat ID</small></span>
+              <input id="setting-telegram-notifications" class="switch-input" type="checkbox">
+            </label>
+            <label class="setting-field" for="setting-telegram-token">Bot Token
+              <input id="setting-telegram-token" type="password" autocomplete="off" spellcheck="false" placeholder="已配置，留空表示不修改">
+              <small class="field-hint">在 BotFather 创建 Bot 后获取；加密存储，页面、接口与日志均不回显。</small>
+            </label>
+            <label class="setting-field" for="setting-telegram-chat">通知 Chat ID
+              <input id="setting-telegram-chat" type="text" autocomplete="off" spellcheck="false" placeholder="例如 123456789 或 -1001234567890">
+              <small class="field-hint">测试通知会发送到该 Chat ID；群组请使用负数 ID。</small>
+            </label>
+            <details id="telegram-advanced" class="settings-advanced">
+              <summary class="settings-advanced-summary">
+                <span class="settings-advanced-text"><b>高级设置</b><small>机器人命令、CSV 导入与白名单</small></span>
+                <svg class="icon settings-advanced-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+              </summary>
+              <div class="settings-advanced-body">
+                <label class="switch-row">
+                  <span class="switch-text"><b>启用机器人命令 / 接收</b><small>开启后轮询 Telegram 命令；只开通知时不会启动轮询</small></span>
+                  <input id="setting-telegram-commands" class="switch-input" type="checkbox">
+                </label>
+                <label class="switch-row">
+                  <span class="switch-text"><b>允许 CSV 文件导入</b><small>通过机器人发送或转发 CSV；需要至少一个用户 ID</small></span>
+                  <input id="setting-telegram-import" class="switch-input" type="checkbox">
+                </label>
+                <label class="setting-field" for="setting-telegram-users">允许的用户 ID
+                  <textarea id="setting-telegram-users" rows="2" spellcheck="false" placeholder="每行或逗号分隔，例如 123456789"></textarea>
+                  <small class="field-hint">启用机器人命令或文件导入时必须至少配置一个用户 ID；导入始终要求非空白名单。</small>
+                </label>
+                <label class="setting-field" for="setting-telegram-chats">允许的聊天 ID（群组）
+                  <textarea id="setting-telegram-chats" rows="2" spellcheck="false" placeholder="可选，每行或逗号分隔，例如 -1001234567890"></textarea>
+                  <small class="field-hint">群组/超级群组导入还必须配置聊天白名单；留空只允许私聊。</small>
+                </label>
+                <label class="switch-row">
+                  <span class="switch-text"><b>自动导入</b><small>默认关闭；开启后收到 CSV 立即导入，不再等待 /import 确认</small></span>
+                  <input id="setting-telegram-auto-import" class="switch-input" type="checkbox">
+                </label>
+                <p id="telegram-deploy-hint" class="fine-print"></p>
+              </div>
+            </details>
+          </div>
+          <div class="setting-actions">
+            <button id="test-telegram" class="button" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>发送测试通知
+            </button>
+            <button id="clear-telegram-token" class="button subtle danger-text" type="button" hidden>清除 Token</button>
+            <button id="save-telegram" class="button primary" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>保存配置
+            </button>
+          </div>
+          <p id="telegram-feedback" class="card-feedback" role="status" aria-live="polite" hidden></p>
+          <div class="settings-callout is-note">
+            <p>• Token 与白名单加密保存在数据库；留空 Token 表示保留已保存值，清除 Token 后 Bot 与通知都会停止。</p>
+            <p>• 发送测试不会保存表单；测试使用当前表单中的 Token / Chat ID，留空时回退到已保存凭据。</p>
+            <p>• 自定义 Bot API 地址与单文件大小上限继续沿用部署环境变量或 YAML 配置。</p>
+          </div>
+        </form>
+
         <section id="settings-section-appearance" class="settings-card-clean" aria-labelledby="settings-appearance-title">
           <div class="setting-head">
             <span class="setting-icon"><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg></span>
@@ -1338,46 +1408,34 @@
 
   <aside id="import-drawer" class="side-drawer" aria-labelledby="import-drawer-title" hidden>
     <div class="drawer-head">
-      <div><p class="eyebrow">IMPORT</p><h2 id="import-drawer-title">导入 x1080 CSV</h2></div>
+      <div><p class="eyebrow">IMPORT</p><h2 id="import-drawer-title">导入资源</h2></div>
       <button class="icon-button drawer-close" type="button" data-close-drawer="import" aria-label="关闭">
         <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
       </button>
     </div>
     <div class="drawer-body">
-      <form id="momo-upload-form" class="stack-form">
-        <label>CSV 文件
-          <input id="momo-file" type="file" accept=".csv" required>
+      <form id="resource-upload-form" class="stack-form">
+        <label>资源文件
+          <input id="resource-file" type="file" accept=".csv,.zip,.json" required>
+          <small class="field-hint">支持 x1080 导出的 CSV，以及 SECAR 导出的色花堂 / x1080 ZIP 或 JSON 资源包；服务端会按文件内容自动识别。</small>
         </label>
         <div class="switch-list">
           <label class="switch-row">
-            <span class="switch-text"><b>仅分析，不写数据库</b><small>预演解析结果与去重统计</small></span>
-            <input id="momo-dry-run" class="switch-input" type="checkbox">
+            <span class="switch-text"><b>仅预检</b><small>校验格式并统计去重结果，不写入数据库</small></span>
+            <input id="resource-dry-run" class="switch-input" type="checkbox">
           </label>
         </div>
-        <button id="momo-upload" class="button primary full" type="submit">上传并导入</button>
+        <button id="resource-upload" class="button primary full" type="submit">导入资源</button>
       </form>
       <div id="momo-upload-progress" class="upload-progress" role="progressbar"
-        aria-label="x1080 CSV 上传进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
+        aria-label="资源文件上传进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
         <div class="upload-progress-head">
           <span id="momo-upload-progress-label">正在上传…</span>
           <strong id="momo-upload-progress-percent">0%</strong>
         </div>
         <span class="progress-bar large"><i id="momo-upload-progress-bar"></i></span>
       </div>
-      <p id="momo-upload-status" class="fine-print">支持 x1080x 导出的 CSV，磁力与 ED2K 会自动去重并汇入资源池。</p>
-      <form id="exchange-upload-form" class="stack-form" hidden>
-        <label>SECAR 资源包
-          <input id="exchange-file" type="file" accept=".zip,.json" required>
-        </label>
-        <div class="switch-list">
-          <label class="switch-row">
-            <span class="switch-text"><b>仅预检</b><small>检查文件格式并统计包内帖子和资源</small></span>
-            <input id="exchange-dry-run" class="switch-input" type="checkbox" checked>
-          </label>
-        </div>
-        <button id="exchange-upload" class="button primary full" type="submit">上传资源包</button>
-        <p id="exchange-upload-status" class="fine-print" role="status">支持 SECAR 导出的色花堂和 x1080 ZIP 或 JSON 资源包。</p>
-      </form>
+      <p id="resource-upload-status" class="fine-print" role="status">CSV 会在后台导入，资源包会立即校验并返回统计；磁力与 ED2K 自动去重后汇入资源池。</p>
       <h3 class="drawer-subtitle">近期导入记录</h3>
       <div id="import-list" class="compact-list loading-block">正在读取导入记录…</div>
     </div>
