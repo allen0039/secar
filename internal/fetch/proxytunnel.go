@@ -26,7 +26,7 @@ import (
 // address in CONNECT. TLS keeps using the request URL's hostname for SNI and
 // certificate verification because the dialer returns a plain tunnel connection
 // and the standard transport performs the handshake.
-func newVerifiedProxyTransport(base *http.Transport, proxyFor func(*http.Request) (*url.URL, error), guard func(context.Context, string, string) (string, error)) *http.Transport {
+func newVerifiedProxyTransport(base *http.Transport, proxyFor func(*http.Request) (*url.URL, error), guard func(context.Context, string, string) (string, error), requestCtx context.Context) *http.Transport {
 	tunneled := base.Clone()
 	tunneled.Proxy = nil
 	// A custom TLS dialer would bypass the guard/tunnel split for HTTPS. Clear it
@@ -38,6 +38,12 @@ func newVerifiedProxyTransport(base *http.Transport, proxyFor func(*http.Request
 		baseDial = dialer.DialContext
 	}
 	tunneled.DialContext = func(dialCtx context.Context, network, address string) (net.Conn, error) {
+		// net/http detaches the dial context from the request's cancellation and
+		// deadline so a dial can finish for a future request. A proxy handshake is
+		// different: it belongs to this request, so bind the dial to the request's
+		// absolute deadline and cancellation for DNS, TCP, TLS and CONNECT.
+		dialCtx, releaseDial := bindDialLifetime(dialCtx, requestCtx)
+		defer releaseDial()
 		proxyURL, err := proxyFor(&http.Request{URL: &url.URL{Scheme: "https", Host: address}})
 		if err != nil {
 			return nil, errors.New("proxy selection failed")
@@ -69,6 +75,33 @@ func newVerifiedProxyTransport(base *http.Transport, proxyFor func(*http.Request
 	return tunneled
 }
 
+// bindDialLifetime combines the dial context's values with the request's
+// cancellation and absolute deadline. net/http intentionally removes both from
+// the dial context, which would let a silent proxy handshake outlive the cover
+// request and the proxy concurrency slot.
+func bindDialLifetime(dialCtx, requestCtx context.Context) (context.Context, context.CancelFunc) {
+	if requestCtx == nil {
+		requestCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(dialCtx)
+	if deadline, ok := requestCtx.Deadline(); ok {
+		if current, has := ctx.Deadline(); !has || deadline.Before(current) {
+			deadlineCtx, deadlineCancel := context.WithDeadline(ctx, deadline)
+			previousCancel := cancel
+			ctx = deadlineCtx
+			cancel = func() {
+				deadlineCancel()
+				previousCancel()
+			}
+		}
+	}
+	stopRequest := context.AfterFunc(requestCtx, cancel)
+	return ctx, func() {
+		stopRequest()
+		cancel()
+	}
+}
+
 // dialVerifiedTunnel opens a CONNECT tunnel to target through proxyURL. target
 // must already be the concrete, policy-approved ip:port. The proxy only ever
 // sees that authority; it cannot resolve the hostname to a different peer.
@@ -89,18 +122,44 @@ func dialVerifiedTunnel(ctx context.Context, network string, proxyURL *url.URL, 
 	if err != nil {
 		return nil, errors.New("verified proxy connection failed")
 	}
+	rawConn := conn
+	// Closing the raw connection on request cancellation wakes a blocked TLS
+	// handshake, CONNECT write, or CONNECT response read. The watcher is stopped
+	// once the tunnel is established so the transport owns the data connection.
+	stopWatch, watchClosed := closeConnOnCancel(ctx, rawConn)
+	watchStopped := false
+	established := false
+	defer func() {
+		if established {
+			return
+		}
+		// Once stopWatch has reported true the cancellation callback is
+		// guaranteed never to run, so watchClosed will never close; close the
+		// socket directly instead of waiting on it.
+		if watchStopped || stopWatch() {
+			_ = rawConn.Close()
+			return
+		}
+		<-watchClosed
+	}()
 	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+		_ = rawConn.SetDeadline(deadline)
 	}
 	if scheme == "https" {
 		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 		if originTLS != nil {
 			tlsConfig = originTLS.Clone()
 		}
+		if tlsConfig.MinVersion == 0 {
+			tlsConfig.MinVersion = tls.VersionTLS12
+		}
 		tlsConfig.ServerName = proxyURL.Hostname()
-		tlsConn := tls.Client(conn, tlsConfig)
+		// The tunnel speaks HTTP/1.1 CONNECT. An origin TLS config may advertise
+		// h2 (or another ALPN), and inheriting it here would negotiate a protocol
+		// whose framing cannot carry this CONNECT request.
+		tlsConfig.NextProtos = []string{"http/1.1"}
+		tlsConn := tls.Client(rawConn, tlsConfig)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			_ = conn.Close()
 			return nil, errors.New("verified proxy TLS handshake failed")
 		}
 		conn = tlsConn
@@ -150,11 +209,34 @@ func dialVerifiedTunnel(ctx context.Context, network string, proxyURL *url.URL, 
 			break
 		}
 	}
-	_ = conn.SetDeadline(time.Time{})
+	if !stopWatch() {
+		// The request deadline or cancellation won the race with tunnel setup.
+		// Wait for the watcher to finish closing the connection before returning.
+		<-watchClosed
+		return nil, errors.New("verified proxy tunnel canceled")
+	}
+	watchStopped = true
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = rawConn.Close()
+		return nil, errors.New("verified proxy tunnel canceled")
+	}
+	established = true
 	// The proxy may have started delivering tunnel bytes in the same packet as
 	// the CONNECT response. Keep the buffered reader attached so those bytes are
 	// not lost.
 	return &tunnelConn{Conn: conn, reader: reader}, nil
+}
+
+// closeConnOnCancel closes conn when ctx is canceled and reports a stop function
+// plus a channel closed by the watcher. Callers use stop's false return to know
+// that the connection was (or is being) closed and must not be reused.
+func closeConnOnCancel(ctx context.Context, conn net.Conn) (func() bool, <-chan struct{}) {
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+		close(closed)
+	})
+	return stop, closed
 }
 
 // readProxyLine reads one bounded line. A proxy response is not allowed to make

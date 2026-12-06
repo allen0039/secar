@@ -501,7 +501,7 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 		// approved, not for the hostname. The transport therefore keeps doing TLS
 		// with the original URL host as the server name, while the proxy has no
 		// opportunity to re-resolve the target to another peer.
-		transport = newVerifiedProxyTransport(transport, proxySelect, req.DialGuard)
+		transport = newVerifiedProxyTransport(transport, proxySelect, req.DialGuard, requestCtx)
 		defer transport.CloseIdleConnections()
 	case req.DialGuard != nil && transport != nil && !proxied:
 		// A connect-time guard needs a transport whose dialer it owns. Clone the

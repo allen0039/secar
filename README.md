@@ -348,12 +348,14 @@ path.
 
 A container whose system DNS returns fake-IP answers for image hosts can set
 `MGB_COVER_PROXY_DNS=cloudflare` (or `google`). That option applies only to
-cover target resolution and uses a fixed, certificate-verified HTTPS DoH
-endpoint with fixed bootstrap addresses; it is empty by default, so the system
-resolver and every other source keep their existing behaviour. Only cover image
-hostnames are sent to that provider — never URL paths, queries, referers, or
-cookies. If the provider is unreachable, cover fetches fail closed with a
-generic error; direct fetching and other sources are unaffected.
+cover target resolution, whether a cover is fetched directly or through a
+proxy, and uses a fixed, certificate-verified HTTPS DoH endpoint with fixed
+bootstrap addresses; it is empty by default, so the system resolver and every
+other source keep their existing behaviour. Only cover image hostnames are sent
+to that provider — never URL paths, queries, referers, or cookies. If the
+provider is unreachable, cover fetches fail closed with a generic error; every
+non-cover source, and the global system resolver outside cover fetching, is
+unaffected.
 
 Supported application variables:
 

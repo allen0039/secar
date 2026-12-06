@@ -3,6 +3,8 @@ package testproxy
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -30,6 +32,7 @@ type Server struct {
 	server   *httptest.Server
 	mu       sync.Mutex
 	lastAuth string
+	tlsProto string
 
 	connectMu         sync.Mutex
 	lastConnectTarget string
@@ -43,8 +46,17 @@ func New() *Server {
 }
 
 func NewTLS() *Server {
+	return NewTLSWithNextProtos()
+}
+
+// NewTLSWithNextProtos starts an HTTPS proxy that advertises the given ALPN
+// protocols. Tests use it to prove the CONNECT request is sent over HTTP/1.1
+// even when an inherited origin TLS config advertises h2.
+func NewTLSWithNextProtos(nextProtos ...string) *Server {
 	proxy := &Server{}
-	proxy.server = httptest.NewTLSServer(http.HandlerFunc(proxy.handle))
+	proxy.server = httptest.NewUnstartedServer(http.HandlerFunc(proxy.handle))
+	proxy.server.TLS = &tls.Config{NextProtos: nextProtos}
+	proxy.server.StartTLS()
 	proxy.URL = proxy.server.URL
 	return proxy
 }
@@ -55,10 +67,27 @@ func (s *Server) Close() {
 	}
 }
 
+// Certificate returns the TLS certificate of an HTTPS proxy, for tests that
+// need to trust it.
+func (s *Server) Certificate() *x509.Certificate {
+	if s == nil || s.server == nil {
+		return nil
+	}
+	return s.server.Certificate()
+}
+
 func (s *Server) LastAuthorization() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastAuth
+}
+
+// LastTLSProtocol reports the ALPN protocol negotiated with the most recent
+// HTTPS proxy connection.
+func (s *Server) LastTLSProtocol() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tlsProto
 }
 
 // LastConnectTarget reports the authority of the most recent CONNECT request.
@@ -71,6 +100,11 @@ func (s *Server) LastConnectTarget() string {
 }
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
+	if r.TLS != nil {
+		s.mu.Lock()
+		s.tlsProto = r.TLS.NegotiatedProtocol
+		s.mu.Unlock()
+	}
 	if s.Username != "" {
 		auth := r.Header.Get("Proxy-Authorization")
 		s.mu.Lock()

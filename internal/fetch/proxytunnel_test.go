@@ -23,11 +23,16 @@ import (
 
 func newTunnelTestFetcher(t *testing.T, transport *http.Transport) *Fetcher {
 	t.Helper()
+	return newTunnelTestFetcherWithTimeout(t, transport, 3*time.Second)
+}
+
+func newTunnelTestFetcherWithTimeout(t *testing.T, transport *http.Transport, timeout time.Duration) *Fetcher {
+	t.Helper()
 	cfg := config.Defaults()
 	source := cfg.Sources["cover"]
 	source.MinInterval = 0
 	source.MaxRetries = 0
-	source.Timeout = config.Duration(3 * time.Second)
+	source.Timeout = config.Duration(timeout)
 	cfg.Sources["cover"] = source
 	fetcher := New(staticProvider{transport: transport, mode: "inherit"}, cfg, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 	t.Cleanup(fetcher.Close)
@@ -420,5 +425,201 @@ func TestVerifiedProxyTunnelPlaintextStripsCredentials(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("origin was not reached")
+	}
+}
+
+// silentProxy accepts TCP connections and never answers CONNECT. It records
+// both acceptance and the moment the client closes the accepted socket.
+type silentProxy struct {
+	listener net.Listener
+	url      string
+	accepted chan struct{}
+	closed   chan struct{}
+}
+
+func newSilentProxy(t *testing.T) *silentProxy {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := &silentProxy{
+		listener: listener,
+		url:      "http://" + listener.Addr().String(),
+		accepted: make(chan struct{}, 1),
+		closed:   make(chan struct{}, 1),
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case proxy.accepted <- struct{}{}:
+			default:
+			}
+			go proxy.serve(conn)
+		}
+	}()
+	return proxy
+}
+
+func (p *silentProxy) serve(conn net.Conn) {
+	defer conn.Close()
+	defer func() {
+		select {
+		case p.closed <- struct{}{}:
+		default:
+		}
+	}()
+	buf := make([]byte, 512)
+	for {
+		if _, err := conn.Read(buf); err != nil {
+			return
+		}
+	}
+}
+
+func (p *silentProxy) waitAccepted(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.accepted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("silent proxy did not accept the tunnel connection")
+	}
+}
+
+func (p *silentProxy) waitClosed(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("client socket was not closed after the request ended")
+	}
+}
+
+func TestVerifiedProxyTunnelSilentProxyHonoursRequestDeadline(t *testing.T) {
+	proxyServer := newSilentProxy(t)
+	proxyURL, err := url.Parse(proxyServer.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	fetcher := newTunnelTestFetcherWithTimeout(t, transport, 400*time.Millisecond)
+	started := time.Now()
+	_, fetchErr := fetcher.Get(context.Background(), Request{
+		SourceID: "cover",
+		URL:      "https://example.com/cover.jpg",
+		Purpose:  "movie_cover",
+		DialGuard: func(context.Context, string, string) (string, error) {
+			return "93.184.216.34:443", nil
+		},
+		VerifiedProxyTunnel: true,
+	})
+	elapsed := time.Since(started)
+	var classified *Error
+	if !errors.As(fetchErr, &classified) || classified.Kind != NetworkError {
+		t.Fatalf("silent proxy error = %#v", fetchErr)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("silent proxy held the request for %v", elapsed)
+	}
+	proxyServer.waitAccepted(t)
+	proxyServer.waitClosed(t)
+}
+
+func TestVerifiedProxyTunnelSilentProxyHonoursCallerCancellation(t *testing.T) {
+	proxyServer := newSilentProxy(t)
+	proxyURL, err := url.Parse(proxyServer.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	fetcher := newTunnelTestFetcher(t, transport)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := fetcher.Get(ctx, Request{
+			SourceID: "cover",
+			URL:      "https://example.com/cover.jpg",
+			Purpose:  "movie_cover",
+			DialGuard: func(context.Context, string, string) (string, error) {
+				return "93.184.216.34:443", nil
+			},
+			VerifiedProxyTunnel: true,
+		})
+		result <- err
+	}()
+	proxyServer.waitAccepted(t)
+	cancel()
+	select {
+	case fetchErr := <-result:
+		if fetchErr == nil {
+			t.Fatal("canceled silent proxy request succeeded")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled silent proxy request did not return promptly")
+	}
+	proxyServer.waitClosed(t)
+}
+
+func TestVerifiedProxyTunnelHTTPSProxyForcesHTTP1ALPN(t *testing.T) {
+	seen := make(chan *http.Request, 1)
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Clone(context.Background())
+		_, _ = w.Write([]byte("https-proxy-cover"))
+	}))
+	defer origin.Close()
+
+	proxyServer := testproxy.NewTLSWithNextProtos("h2", "http/1.1")
+	defer proxyServer.Close()
+	proxyURL, err := url.Parse(proxyServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(proxyServer.Certificate())
+	roots.AddCert(origin.Certificate())
+	transport := &http.Transport{
+		Proxy: http.ProxyURL(proxyURL),
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    roots,
+			// Simulate an origin transport configured for h2. The CONNECT clone
+			// must override this for the proxy connection only.
+			NextProtos: []string{"h2", "http/1.1"},
+		},
+	}
+	port := serverPort(t, origin)
+	fetcher := newTunnelTestFetcher(t, transport)
+	response, fetchErr := fetcher.Get(context.Background(), Request{
+		SourceID: "cover",
+		URL:      "https://example.com:" + port + "/cover.jpg",
+		Purpose:  "movie_cover",
+		URLGuard: func(context.Context, *url.URL) error { return nil },
+		DialGuard: func(_ context.Context, _, _ string) (string, error) {
+			return net.JoinHostPort("127.0.0.1", port), nil
+		},
+		VerifiedProxyTunnel: true,
+	})
+	if fetchErr != nil {
+		t.Fatal(fetchErr)
+	}
+	if string(response.Body) != "https-proxy-cover" {
+		t.Fatalf("body = %q", response.Body)
+	}
+	if got := proxyServer.LastTLSProtocol(); got != "http/1.1" {
+		t.Fatalf("proxy ALPN = %q, want http/1.1 for CONNECT", got)
+	}
+	select {
+	case request := <-seen:
+		if request.TLS == nil || request.TLS.ServerName != "example.com" {
+			t.Fatalf("origin TLS server name = %#v", request.TLS)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("origin was not reached through the HTTPS proxy")
 	}
 }
