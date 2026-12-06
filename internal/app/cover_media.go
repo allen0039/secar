@@ -642,11 +642,13 @@ func strconvFormatInt(value int64) string {
 	return strconv.FormatInt(value, 10)
 }
 
-// orderCoverCandidates returns manual selection first, then automatic
-// precedence. Manual-only screenshot candidates are never selected
-// automatically, JavDB candidates are ignored while the integration is
-// disabled, and a candidate known to have failed is tried after an untried one
-// of the same tier so a stale historical URL cannot push a working image out.
+// orderCoverCandidates returns manual selection first, then already cached
+// candidates before uncached ones, and finally automatic source precedence.
+// This lets a crawler/import image that is already on disk paint immediately
+// instead of waiting for a live AVFan request. Manual-only screenshot
+// candidates are never selected automatically, JavDB candidates are ignored
+// while the integration is disabled, and a candidate known to have failed is
+// tried last so a stale historical URL cannot push a working image out.
 func (a *App) orderCoverCandidates(snapshot *store.CoverSnapshot, candidates []domain.CoverCandidate) []domain.CoverCandidate {
 	if snapshot == nil {
 		return nil
@@ -707,12 +709,12 @@ func (a *App) orderCoverCandidates(snapshot *store.CoverSnapshot, candidates []d
 		if right.candidate.ID == snapshot.State.ManualCandidateID {
 			return false
 		}
+		if leftRank, rightRank := statusRank(left.status), statusRank(right.status); leftRank != rightRank {
+			return leftRank < rightRank
+		}
 		leftTier, rightTier := tierOf(left.candidate), tierOf(right.candidate)
 		if leftTier != rightTier {
 			return leftTier > rightTier
-		}
-		if leftRank, rightRank := statusRank(left.status), statusRank(right.status); leftRank != rightRank {
-			return leftRank < rightRank
 		}
 		leftCurrent := left.candidate.URL == snapshot.CoverURL
 		rightCurrent := right.candidate.URL == snapshot.CoverURL

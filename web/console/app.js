@@ -725,7 +725,7 @@ async function hydrateMovieCovers(entries) {
   for (const [movie, card] of entries) {
     const info = covers[movie?.id];
     const cover = card?.querySelector?.(".cover");
-    const eager = index < 10;
+    const eager = index < 5;
     index += 1;
     if (!cover || !info?.url) continue;
     // The batch already ordered the candidates. Its fallbacks let a card whose

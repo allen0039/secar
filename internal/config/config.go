@@ -248,7 +248,7 @@ func Defaults() Config {
 			"javdb":     {BaseURL: "https://javdb.com", Proxy: "inherit", MinInterval: Duration(5 * time.Second), Timeout: Duration(30 * time.Second), MaxRetries: 0, MaxBodyBytes: 8 << 20},
 			"javdbapi":  {BaseURL: "https://jdforrepam.com/api", Proxy: "inherit", MinInterval: Duration(5 * time.Second), Timeout: Duration(20 * time.Second), MaxRetries: 0, MaxBodyBytes: 8 << 20},
 			"emby":      {Proxy: "direct", MinInterval: Duration(500 * time.Millisecond), Timeout: Duration(30 * time.Second), MaxRetries: 2, MaxBodyBytes: 32 << 20},
-			"cover":     {Proxy: "inherit", MinInterval: 0, Timeout: Duration(30 * time.Second), MaxRetries: 2, Concurrency: 10, MaxBodyBytes: 16 << 20},
+			"cover":     {Proxy: "inherit", MinInterval: Duration(200 * time.Millisecond), Timeout: Duration(30 * time.Second), MaxRetries: 2, Concurrency: 3, MaxBodyBytes: 16 << 20},
 			"telegram":  {Proxy: "inherit", MinInterval: Duration(200 * time.Millisecond), Timeout: Duration(35 * time.Second), MaxRetries: 1, MaxBodyBytes: 4 << 20},
 		},
 		Delivery: map[string]Source{

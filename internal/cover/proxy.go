@@ -25,7 +25,9 @@ const (
 	// CoverConcurrency limits simultaneous upstream cover downloads. The fetch
 	// layer also has a per-source limiter; the cover source is configured with
 	// the same budget so this is the effective limit rather than a second queue.
-	CoverConcurrency = 10
+	// Keep this deliberately low: cover images come from a third-party CDN and
+	// a burst of browser requests must not turn into a burst against that host.
+	CoverConcurrency = 3
 )
 
 // HeaderFunc builds the request headers for one candidate. It receives the

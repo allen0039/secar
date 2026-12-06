@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"mgb-light/internal/config"
+	"mgb-light/internal/domain"
+	"mgb-light/internal/store"
 )
 
 func TestCoverRequestHeadersUseTheSourceOwnReferer(t *testing.T) {
@@ -39,5 +41,40 @@ func TestCoverRequestHeadersWithoutConfiguredX1080FallsBackToAgaghhh(t *testing.
 	}
 	if headers["Cookie"] != "" {
 		t.Fatalf("x1080 fallback received credentials: %q", headers["Cookie"])
+	}
+}
+
+func TestOrderCoverCandidatesPrefersCachedCrawlerImage(t *testing.T) {
+	application, _, _ := newJavDBTestApp(t)
+	snapshot := &store.CoverSnapshot{
+		MovieID:  "movie-cached",
+		CoverURL: "https://avfan.invalid/new.jpg",
+		State:    domain.CoverState{MovieID: "movie-cached"},
+	}
+	avfan := domain.CoverCandidate{
+		ID: "avfan-new", MovieID: snapshot.MovieID, Source: "avfan",
+		URL: "https://avfan.invalid/new.jpg",
+	}
+	imported := domain.CoverCandidate{
+		ID: "import-cached", MovieID: snapshot.MovieID, Source: "import",
+		URL: "https://import.invalid/cached.jpg",
+	}
+	if _, err := application.CoverProxy.Cache.Put(
+		snapshot.MovieID, imported.ID, "image/jpeg", 16, 16, testJPEGBytes(t),
+	); err != nil {
+		t.Fatal(err)
+	}
+	ordered := application.orderCoverCandidates(snapshot, []domain.CoverCandidate{avfan, imported})
+	if len(ordered) != 2 || ordered[0].ID != imported.ID {
+		t.Fatalf("cached import should be first, got %#v", ordered)
+	}
+	if _, err := application.CoverProxy.Cache.Put(
+		snapshot.MovieID, avfan.ID, "image/jpeg", 16, 16, testJPEGBytes(t),
+	); err != nil {
+		t.Fatal(err)
+	}
+	ordered = application.orderCoverCandidates(snapshot, []domain.CoverCandidate{imported, avfan})
+	if len(ordered) != 2 || ordered[0].ID != avfan.ID {
+		t.Fatalf("source precedence should break cached ties, got %#v", ordered)
 	}
 }
