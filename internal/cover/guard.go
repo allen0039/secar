@@ -96,3 +96,43 @@ func URLGuard(allowPrivate bool) func(context.Context, *url.URL) error {
 		return GuardTarget(ctx, target, allowPrivate)
 	}
 }
+
+// GuardDial re-validates the address the transport is about to connect to.
+// URLGuard runs before the request and on every redirect, but DNS can answer
+// differently by the time the connection is opened. Checking the dial target
+// closes that gap for direct and SOCKS connections; a route through an HTTP
+// proxy is handled by the caller's explicit credential policy instead.
+func GuardDial(allowPrivate bool) func(context.Context, string, string) error {
+	return func(ctx context.Context, _, address string) error {
+		if allowPrivate {
+			return nil
+		}
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return errors.New("cover dial address is invalid")
+		}
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		if host == "" {
+			return errors.New("cover dial host is missing")
+		}
+		if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+			if !publicAddr(addr) {
+				return errors.New("cover dial address is not public")
+			}
+			return nil
+		}
+		addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return fmt.Errorf("cover dial host cannot be resolved: %w", err)
+		}
+		if len(addresses) == 0 {
+			return errors.New("cover dial host has no address")
+		}
+		for _, addr := range addresses {
+			if !publicAddr(addr) {
+				return errors.New("cover dial host resolves to a non-public address")
+			}
+		}
+		return nil
+	}
+}

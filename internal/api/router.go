@@ -169,6 +169,7 @@ func (s *Server) Router() http.Handler {
 		apiRouter.Get("/sources", s.listSources)
 		apiRouter.Post("/sources/{id}/sync", s.syncSource)
 		apiRouter.Get("/rankings", s.listRankings)
+		apiRouter.Get("/movies/covers", s.movieCoverCards)
 		apiRouter.Get("/movies/{id}", s.getMovie)
 		apiRouter.Post("/movies/{id}/enrich/javdb", s.enrichJavDB)
 		apiRouter.Get("/movies/{id}/javdb/magnets", s.movieJavDBMagnets)

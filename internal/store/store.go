@@ -461,11 +461,77 @@ var upsertMovieSQL = `
 				ELSE COALESCE(CASE WHEN jsonb_typeof(excluded.metadata_json->'directors') = 'array'
 						THEN excluded.metadata_json->'directors' ELSE '[]'::jsonb END, '[]'::jsonb)
 			END,
-			'field_authorship', COALESCE(movies.metadata_json->'field_authorship', '{}'::jsonb)
-				|| COALESCE(excluded.metadata_json->'field_authorship', '{}'::jsonb)
+			'field_authorship', ` + movieAuthorshipSQL + `
 		),
 		updated_at=excluded.updated_at
 	RETURNING (xmax = 0)`
+
+// movieAuthorshipSQL rebuilds field_authorship from the values the upsert
+// actually adopted. The previous blanket merge overwrote the attribution even
+// when a secondary provider was only allowed to fill an empty field (or when
+// its value was empty), so the next detail merge or legacy candidate rebuild
+// read a source that no longer matched the stored value.
+var movieAuthorshipSQL = buildMovieAuthorshipSQL()
+
+func buildMovieAuthorshipSQL() string {
+	type field struct{ key, incoming, existing string }
+	text := func(alias, column string) string {
+		return "NULLIF(btrim(" + alias + "." + column + "),'') IS NOT NULL"
+	}
+	number := func(alias, column string) string {
+		return "COALESCE(" + alias + "." + column + ",0) <> 0"
+	}
+	values := func(alias, key string) string {
+		value := alias + ".metadata_json->'" + key + "'"
+		return "COALESCE(jsonb_typeof(" + value + "),'') = 'array' AND jsonb_array_length(" + value + ") > 0"
+	}
+	fields := []field{
+		{"normalized_code", text("excluded", "normalized_code"), text("movies", "normalized_code")},
+		{"title", text("excluded", "title"), text("movies", "title")},
+		{"description", text("excluded", "description"), text("movies", "description")},
+		{"release_date", text("excluded", "release_date"), text("movies", "release_date")},
+		{"duration_minutes", number("excluded", "duration_minutes"), number("movies", "duration_minutes")},
+		{"rating", number("excluded", "rating"), number("movies", "rating")},
+		{"rating_count", number("excluded", "rating_count"), number("movies", "rating_count")},
+		{"cover_url", text("excluded", "cover_url"), text("movies", "cover_url")},
+		{"maker", text("excluded", "maker"), text("movies", "maker")},
+		{"publisher", text("excluded", "publisher"), text("movies", "publisher")},
+		{"series", text("excluded", "series"), text("movies", "series")},
+		{"tags", values("excluded", "tags"), values("movies", "tags")},
+		{"performers", values("excluded", "performers"), values("movies", "performers")},
+		{"directors", values("excluded", "directors"), values("movies", "directors")},
+	}
+	entries := make([]string, 0, len(fields))
+	keys := make([]string, 0, len(fields))
+	for _, item := range fields {
+		authority := "COALESCE(excluded.metadata_json->'field_authorship'->>'" + item.key + "','')"
+		adopted := "(" + item.incoming + " AND (NOT (" + authority + " IN " +
+			secondaryAuthoritySQL + ") OR NOT (" + item.existing + ")))"
+		entries = append(entries, "'"+item.key+"', CASE WHEN "+adopted+
+			" THEN CASE WHEN "+authority+" = '' THEN NULL ELSE to_jsonb("+authority+
+			") END ELSE movies.metadata_json->'field_authorship'->'"+item.key+"' END")
+		keys = append(keys, "'"+item.key+"'")
+	}
+	// Keys outside the known catalogue fields are carried through untouched;
+	// known keys are rebuilt so a fill-only or empty incoming value keeps the
+	// attribution of the value that was actually stored. jsonb_strip_nulls
+	// removes an adopted value whose provider is untraceable instead of leaving
+	// a stale label behind.
+	return `(
+		(
+			SELECT COALESCE(jsonb_object_agg(existing.key, existing.value), '{}'::jsonb)
+			FROM jsonb_each(
+				CASE WHEN jsonb_typeof(movies.metadata_json->'field_authorship') = 'object'
+					THEN movies.metadata_json->'field_authorship'
+					ELSE '{}'::jsonb END
+			) AS existing(key, value)
+			WHERE existing.key NOT IN (` + strings.Join(keys, ", ") + `)
+		)
+		|| jsonb_strip_nulls(jsonb_build_object(
+			` + strings.Join(entries, ",\n\t\t\t") + `
+		))
+	)`
+}
 
 func movieUpsertArgs(movie *domain.Movie, t time.Time) []any {
 	return []any{
@@ -502,9 +568,34 @@ func movieMetadataJSON(movie *domain.Movie) string {
 	}
 	// Record who supplied each non-empty catalogue field. This lets the upsert
 	// treat a later import as fill-only without losing the original primary
-	// attribution, even for callers that only set SourceID.
+	// attribution, even for callers that only set SourceID. Values are
+	// canonicalised first so an alias such as sehuatang.cc is recognised by the
+	// SQL authority check, and an untraceable provider is written as empty so
+	// the database does not keep a stale label on a replaced value.
 	authority := normalizeCoverSource(movie.SourceID)
-	authorship := stringAuthorship(movie.Metadata["field_authorship"])
+	rawAuthorship := stringAuthorship(movie.Metadata["field_authorship"])
+	authorship := make(map[string]string, len(rawAuthorship))
+	for field, provider := range rawAuthorship {
+		if normalized := normalizeCoverSource(provider); normalized != "unknown" {
+			authorship[field] = normalized
+		} else {
+			authorship[field] = ""
+		}
+	}
+	// The cover field is special: the importer that delivered a row (momo) is
+	// not the site that hosted the image. Store the resolved image source so a
+	// later read does not label a sehuatang cover as MOMO and skip its headers.
+	if strings.TrimSpace(movie.CoverURL) != "" {
+		authorship["cover_url"] = covermeta.ResolveImageSource(
+			authorship["cover_url"],
+			movie.SourceID,
+			metadataString(movie.Metadata, "import", "source_site"),
+			metadataString(movie.Metadata, "import_source_site"),
+		)
+		if authorship["cover_url"] == "unknown" {
+			authorship["cover_url"] = ""
+		}
+	}
 	if authority != "unknown" {
 		for field, value := range map[string]string{
 			"normalized_code": movie.NormalizedCode, "title": movie.Title,
@@ -827,21 +918,17 @@ func movieCoverCandidate(movie domain.Movie) (domain.CoverCandidate, bool) {
 }
 
 func movieCoverSource(movie domain.Movie) string {
-	for _, value := range []string{
-		// The per-field attribution is the most precise answer for the current
-		// cover value: a merged record keeps the primary SourceID while a
-		// secondary provider may have filled an empty cover field.
+	// The per-field attribution is the most precise answer for the current
+	// cover value: a merged record keeps the primary SourceID while a secondary
+	// provider may have filled an empty cover field. Import pipelines such as
+	// momo are skipped in favour of the row's actual source_site, and the title
+	// attribution is never used: a title source says nothing about the image.
+	return covermeta.ResolveImageSource(
 		metadataString(movie.Metadata, "field_authorship", "cover_url"),
 		movie.SourceID,
 		metadataString(movie.Metadata, "import", "source_site"),
 		metadataString(movie.Metadata, "import_source_site"),
-		metadataString(movie.Metadata, "field_authorship", "title"),
-	} {
-		if source := normalizeCoverSource(value); source != "unknown" {
-			return source
-		}
-	}
-	return "unknown"
+	)
 }
 
 func metadataString(metadata map[string]any, path ...string) string {

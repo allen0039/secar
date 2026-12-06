@@ -31,6 +31,18 @@ func (s *Store) SetMovieCover(ctx context.Context, movieID, coverURL string, met
 	if affected == 0 {
 		return ErrNotFound
 	}
+	// Keep the compatibility path usable by the same candidate resolver: a
+	// value written here must not be visible as cover_url while being absent
+	// from the provenance table.
+	source := covermeta.ResolveImageSource(
+		metadataString(metadata, "field_authorship", "cover_url"),
+		metadataString(metadata, "import", "source_site"),
+	)
+	if _, err := registerMovieCoverCandidateExec(ctx, s.db, movieID, domain.CoverCandidate{
+		Source: source, URL: coverURL, Origin: "auto",
+	}); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -63,7 +75,15 @@ func (s *Store) MoviesNeedingCover(ctx context.Context, limit int) ([]domain.Mov
 
 type coverExecer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
+
+// maxMovieCoverCandidates bounds the automatic history one movie may keep.
+// Daily collection and JavDB refreshes can see a new URL for an already known
+// movie; without a ceiling the candidate table and every later ordering pass
+// would grow with each generation. Explicit screenshot choices and the saved
+// manual candidate are never pruned.
+const maxMovieCoverCandidates = 16
 
 // RegisterMovieCoverCandidate records one original cover URL. Registering the
 // same source+URL twice is idempotent; a different URL for the same source is a
@@ -110,6 +130,21 @@ func registerMovieCoverCandidateExec(ctx context.Context, execer coverExecer, mo
 		candidate.Width, candidate.Height, origin, candidate.ManualOnly, now()).Scan(&created)
 	if err != nil {
 		return false, mapError(err)
+	}
+	if _, err := execer.ExecContext(ctx, `
+		DELETE FROM movie_cover_candidates
+		WHERE movie_id = $1
+			AND manual_only = false
+			AND candidate_id <> COALESCE(
+				(SELECT manual_candidate_id FROM movie_cover_state WHERE movie_id = $1), ''
+			)
+			AND candidate_id NOT IN (
+				SELECT candidate_id FROM movie_cover_candidates
+				WHERE movie_id = $1 AND manual_only = false
+				ORDER BY created_at DESC, candidate_id DESC
+				LIMIT $2
+			)`, movieID, maxMovieCoverCandidates); err != nil {
+		return created, mapError(err)
 	}
 	return created, nil
 }
@@ -220,6 +255,82 @@ func (s *Store) ClearMovieCoverManual(ctx context.Context, movieID string) (int6
 			updated_at=excluded.updated_at
 		RETURNING version`, movieID, now()).Scan(&version)
 	if err != nil {
+		return 0, mapError(err)
+	}
+	return version, nil
+}
+
+// SetMovieCoverManualIfVersion pins one candidate only when the console saw
+// the same version it is replacing. A stale dialog therefore cannot overwrite
+// a newer manual choice made in another tab, and the caller can reload the
+// current view instead of reporting a false success. A nil expected keeps the
+// unconditional behaviour for older API clients.
+func (s *Store) SetMovieCoverManualIfVersion(ctx context.Context, movieID, candidateID string, expected *int64) (int64, error) {
+	if expected == nil {
+		return s.SetMovieCoverManual(ctx, movieID, candidateID)
+	}
+	if _, err := s.MovieCoverCandidate(ctx, movieID, candidateID); err != nil {
+		return 0, err
+	}
+	return s.updateCoverState(ctx, movieID, &candidateID, expected)
+}
+
+// ClearMovieCoverManualIfVersion restores automatic precedence under the same
+// optimistic version check as an explicit selection.
+func (s *Store) ClearMovieCoverManualIfVersion(ctx context.Context, movieID string, expected *int64) (int64, error) {
+	if expected == nil {
+		return s.ClearMovieCoverManual(ctx, movieID)
+	}
+	return s.updateCoverState(ctx, movieID, nil, expected)
+}
+
+// updateCoverState serialises one state change so a read-then-write race
+// cannot apply an outdated selection. The advisory lock is keyed by the movie
+// and released with the transaction.
+func (s *Store) updateCoverState(ctx context.Context, movieID string, candidateID *string, expected *int64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "movie-cover:"+movieID); err != nil {
+		return 0, mapError(err)
+	}
+	var current int64
+	err = tx.QueryRowContext(ctx, `SELECT version FROM movie_cover_state WHERE movie_id = $1`, movieID).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		current = 0
+	} else if err != nil {
+		return 0, mapError(err)
+	}
+	if expected != nil && *expected != current {
+		return 0, ErrConflict
+	}
+	var version int64
+	if candidateID != nil {
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO movie_cover_state(movie_id, manual_candidate_id, version, updated_at, manual_updated_at)
+			VALUES($1, $2, 1, $3, $3)
+			ON CONFLICT(movie_id) DO UPDATE SET
+				manual_candidate_id=excluded.manual_candidate_id,
+				version=movie_cover_state.version + 1,
+				updated_at=excluded.updated_at,
+				manual_updated_at=excluded.manual_updated_at
+			RETURNING version`, movieID, *candidateID, now()).Scan(&version)
+	} else {
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO movie_cover_state(movie_id, manual_candidate_id, version, updated_at)
+			VALUES($1, NULL, 1, $2)
+			ON CONFLICT(movie_id) DO UPDATE SET
+				manual_candidate_id=NULL,
+				version=movie_cover_state.version + 1,
+				updated_at=excluded.updated_at
+			RETURNING version`, movieID, now()).Scan(&version)
+	}
+	if err != nil {
+		return 0, mapError(err)
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, mapError(err)
 	}
 	return version, nil

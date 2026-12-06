@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"mgb-light/internal/covermeta"
@@ -304,5 +305,157 @@ func TestLegacyCoverIsRegisteredWithUnknownSource(t *testing.T) {
 	}
 	if covermeta.SourceLabel(candidates[0].Source) != "来源未知" {
 		t.Fatalf("label = %q", covermeta.SourceLabel(candidates[0].Source))
+	}
+}
+
+func TestSecondaryUpsertKeepsAttributionOfRetainedValues(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	primary := domain.Movie{
+		ID: "attrib-movie", NormalizedCode: "ATTRIB-001", Title: "AVFan title",
+		CoverURL: "https://img.test/avfan.jpg", SourceID: "avfan",
+		Tags: []string{"avfan-tag"},
+	}
+	if err := st.UpsertMovie(ctx, &primary); err != nil {
+		t.Fatal(err)
+	}
+	secondary := domain.Movie{
+		ID: "attrib-movie", NormalizedCode: "ATTRIB-001", Title: "import title",
+		CoverURL: "https://img.test/import.jpg", Maker: "import maker",
+		Tags: []string{"import-tag"}, SourceID: "import",
+	}
+	if err := st.UpsertMovie(ctx, &secondary); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := st.MovieByID(ctx, "attrib-movie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorship, _ := stored.Metadata["field_authorship"].(map[string]any)
+	if authorship["title"] != "avfan" {
+		t.Fatalf("retained title was attributed to %#v", authorship["title"])
+	}
+	if authorship["cover_url"] != "avfan" {
+		t.Fatalf("retained cover was attributed to %#v", authorship["cover_url"])
+	}
+	if authorship["tags"] != "avfan" {
+		t.Fatalf("merged tags were attributed to %#v", authorship["tags"])
+	}
+	if authorship["maker"] != "import" {
+		t.Fatalf("filled maker was attributed to %#v", authorship["maker"])
+	}
+}
+
+func TestCoverSourceAliasesResolveToImageSite(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	movie := domain.Movie{
+		ID: "alias-movie", Title: "alias", SourceID: "momo",
+		CoverURL: "https://img.test/sehua.jpg", URL: "https://sehuatang.cc/thread-1",
+		Metadata: map[string]any{
+			"import": map[string]any{"source_site": "sehuatang.cc"},
+			// Older MOMO imports wrote the pipeline name into cover_url even
+			// when the image came from the row's own site.
+			"field_authorship": map[string]string{"cover_url": "momo", "title": "momo"},
+		},
+	}
+	if err := st.UpsertMovie(ctx, &movie); err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := st.MovieCoverCandidates(ctx, movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].Source != "sehuatang" {
+		t.Fatalf("candidates = %#v", candidates)
+	}
+	if candidates[0].Referer != "https://sehuatang.cc/" {
+		t.Fatalf("referer = %q", candidates[0].Referer)
+	}
+	stored, err := st.MovieByID(ctx, movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorship, _ := stored.Metadata["field_authorship"].(map[string]any)
+	if authorship["cover_url"] != "sehuatang" {
+		t.Fatalf("alias was not canonicalised: %#v", authorship)
+	}
+}
+
+func TestSnapshotRelabelsLegacyMomoCandidateToRowSite(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	movie := domain.Movie{
+		ID: "legacy-momo-candidate", Title: "legacy momo",
+		Metadata: map[string]any{
+			"import": map[string]any{"source_site": "sehuatang.cc"},
+		},
+	}
+	if err := st.UpsertMovie(ctx, &movie); err != nil {
+		t.Fatal(err)
+	}
+	// A candidate written by the previous version labelled the image with the
+	// import pipeline instead of the site that hosted it.
+	rawURL := "https://img.test/legacy-momo.jpg"
+	if _, err := st.RegisterMovieCoverCandidate(ctx, movie.ID, domain.CoverCandidate{
+		Source: "momo", URL: rawURL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := st.MovieCoverSnapshot(ctx, movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Candidates) != 1 {
+		t.Fatalf("candidates = %#v", snapshot.Candidates)
+	}
+	candidate := snapshot.Candidates[0]
+	if candidate.Source != "sehuatang" {
+		t.Fatalf("legacy candidate source = %q", candidate.Source)
+	}
+	if candidate.ID != covermeta.CandidateID("momo", rawURL) {
+		t.Fatalf("relabeling changed the candidate identity: %q", candidate.ID)
+	}
+}
+
+func TestCoverCandidateHistoryIsBounded(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	movie := domain.Movie{ID: "bounded-movie", Title: "bounded", SourceID: "import"}
+	if err := st.UpsertMovie(ctx, &movie); err != nil {
+		t.Fatal(err)
+	}
+	first := domain.CoverCandidate{Source: "import", URL: "https://img.test/kept.jpg"}
+	if _, err := st.RegisterMovieCoverCandidate(ctx, movie.ID, first); err != nil {
+		t.Fatal(err)
+	}
+	firstID := covermeta.CandidateID(first.Source, first.URL)
+	if _, err := st.SetMovieCoverManual(ctx, movie.ID, firstID); err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < maxMovieCoverCandidates+10; index++ {
+		candidate := domain.CoverCandidate{
+			Source: "import",
+			URL:    "https://img.test/history-" + strconv.Itoa(index) + ".jpg",
+		}
+		if _, err := st.RegisterMovieCoverCandidate(ctx, movie.ID, candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	candidates, err := st.MovieCoverCandidates(ctx, movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) > maxMovieCoverCandidates+1 {
+		t.Fatalf("candidate history grew without a bound: %d", len(candidates))
+	}
+	foundManual := false
+	for _, candidate := range candidates {
+		if candidate.ID == firstID {
+			foundManual = true
+		}
+	}
+	if !foundManual {
+		t.Fatal("pruning removed the saved manual candidate")
 	}
 }

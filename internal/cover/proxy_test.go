@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"net/http"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -202,5 +203,113 @@ func TestProxyReportsUpstreamFailure(t *testing.T) {
 	proxy.Cache = NewMediaCache(t.TempDir())
 	if _, err := proxy.Fetch(context.Background(), "movie", "candidate", "avfan", "https://img.test/a.png", ""); err == nil {
 		t.Fatal("upstream failure was reported as success")
+	}
+}
+
+func TestProxyCoalescesConcurrentCandidateRequests(t *testing.T) {
+	fetcher := &stubFetcher{body: pngBytes(t, 30, 45)}
+	proxy := newTestProxy(fetcher)
+	proxy.Cache = NewMediaCache(t.TempDir())
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	results := make([]FetchResult, 8)
+	errs := make([]error, 8)
+	for index := 0; index < len(results); index++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			<-start
+			results[index], errs[index] = proxy.Fetch(context.Background(), "movie", "same", "avfan", "https://img.test/same.png", "")
+		}(index)
+	}
+	close(start)
+	wg.Wait()
+	for index := range results {
+		if errs[index] != nil {
+			t.Fatalf("fetch %d failed: %v", index, errs[index])
+		}
+		if results[index].Width != 30 || results[index].Height != 45 {
+			t.Fatalf("fetch %d result = %#v", index, results[index])
+		}
+	}
+	if calls := fetcher.callCount(); calls != 1 {
+		t.Fatalf("same candidate was fetched %d times", calls)
+	}
+}
+
+func TestProxyStatusReadsOnlyCacheMetadata(t *testing.T) {
+	fetcher := &stubFetcher{body: pngBytes(t, 10, 15)}
+	proxy := newTestProxy(fetcher)
+	proxy.Cache = NewMediaCache(t.TempDir())
+	if _, err := proxy.Fetch(context.Background(), "movie", "candidate", "avfan", "https://img.test/meta.png", ""); err != nil {
+		t.Fatal(err)
+	}
+	imagePath, _ := proxy.Cache.path("movie", "candidate")
+	if err := os.Remove(imagePath); err != nil {
+		t.Fatal(err)
+	}
+	// The status is a metadata read; a missing image body does not turn it into
+	// a failure. Fetch then revalidates and downloads the image again.
+	if status, meta := proxy.Status("movie", "candidate"); status != "ready" || meta.Width != 10 {
+		t.Fatalf("status = %q meta = %#v", status, meta)
+	}
+	result, err := proxy.Fetch(context.Background(), "movie", "candidate", "avfan", "https://img.test/meta.png", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.FromCache || fetcher.callCount() != 2 {
+		t.Fatalf("missing body was not refetched: %#v calls=%d", result, fetcher.callCount())
+	}
+}
+
+func TestProxyAcceptsWebPHeaders(t *testing.T) {
+	body := testWebPHeader(800, 600)
+	fetcher := &stubFetcher{
+		body:   body,
+		header: http.Header{"Content-Type": []string{"image/webp"}},
+	}
+	proxy := newTestProxy(fetcher)
+	proxy.Cache = NewMediaCache(t.TempDir())
+	result, err := proxy.Fetch(context.Background(), "movie", "webp", "sehuatang", "https://img.test/legacy.webp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ContentType != "image/webp" || result.Width != 800 || result.Height != 600 {
+		t.Fatalf("webp result = %#v", result)
+	}
+	if data, meta, ok := proxy.Cache.Get("movie", "webp"); !ok || meta.ContentType != "image/webp" || len(data) != len(body) {
+		t.Fatalf("webp was not cached: %#v", meta)
+	}
+}
+
+func testWebPHeader(width, height int) []byte {
+	body := make([]byte, 30)
+	copy(body[0:4], "RIFF")
+	copy(body[8:12], "WEBP")
+	copy(body[12:16], "VP8X")
+	// Chunk size is 10 bytes: 4 flags/reserved plus 3-byte width and height.
+	body[19] = 10
+	widthMinusOne := uint32(width - 1)
+	heightMinusOne := uint32(height - 1)
+	body[24] = byte(widthMinusOne)
+	body[25] = byte(widthMinusOne >> 8)
+	body[26] = byte(widthMinusOne >> 16)
+	body[27] = byte(heightMinusOne)
+	body[28] = byte(heightMinusOne >> 8)
+	body[29] = byte(heightMinusOne >> 16)
+	return body
+}
+
+func TestProxyFailureCacheHasHardCap(t *testing.T) {
+	proxy := newTestProxy(&stubFetcher{})
+	proxy.Cache = NewMediaCache(t.TempDir())
+	for index := 0; index < maxFailureEntries+512; index++ {
+		proxy.recordFailure("movie", fmt.Sprintf("candidate-%d", index), "boom")
+	}
+	proxy.failMu.Lock()
+	size := len(proxy.failures)
+	proxy.failMu.Unlock()
+	if size > maxFailureEntries {
+		t.Fatalf("failure cache grew past its cap: %d", size)
 	}
 }

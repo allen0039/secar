@@ -42,9 +42,17 @@ func ValidateCoverURL(rawURL string) error {
 }
 
 // NormalizeSource maps aliases and untraceable values to the canonical source
-// ids used by precedence, labels and the database.
+// ids used by precedence, labels and the database. Imports often carry a site
+// with a domain suffix (sehuatang.cc, sehuatang.invalid); those identify the
+// same image host as the bare source id, so they are folded together here.
 func NormalizeSource(source string) string {
 	source = strings.ToLower(strings.TrimSpace(source))
+	if index := strings.IndexByte(source, '.'); index > 0 {
+		switch source[:index] {
+		case "sehuatang", "agaghhh", "x1080", "momo":
+			source = source[:index]
+		}
+	}
 	switch source {
 	case "", "unknown", "legacy":
 		return "unknown"
@@ -55,6 +63,40 @@ func NormalizeSource(source string) string {
 	default:
 		return source
 	}
+}
+
+// ImporterSource reports whether an id names an import pipeline rather than the
+// site that hosted an image. MOMO CSV rows are labelled momo by the importer,
+// but their image belongs to the row's source_site; treating the importer name
+// as an image source would send the wrong request headers and show the wrong
+// origin.
+func ImporterSource(source string) bool {
+	switch NormalizeSource(source) {
+	case "momo", "import", "collection":
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveImageSource picks the most specific traceable image host from a list
+// ordered by authority. Importer ids are skipped while a concrete site is
+// available, and an untraceable list stays "unknown" instead of guessing from
+// an unrelated field.
+func ResolveImageSource(values ...string) string {
+	for _, value := range values {
+		source := NormalizeSource(value)
+		if source == "unknown" || ImporterSource(source) {
+			continue
+		}
+		return source
+	}
+	for _, value := range values {
+		if source := NormalizeSource(value); source != "unknown" {
+			return source
+		}
+	}
+	return "unknown"
 }
 
 // SourceTier is the automatic-selection precedence: AVFan first, then an

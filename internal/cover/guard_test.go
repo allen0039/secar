@@ -66,3 +66,22 @@ func TestValidateCoverURL(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGuardDialRejectsPrivateAddresses(t *testing.T) {
+	ctx := context.Background()
+	guard := GuardDial(false)
+	for _, address := range []string{"127.0.0.1:80", "[::1]:443", "10.0.0.5:8080", "169.254.1.1:80"} {
+		if err := guard(ctx, "tcp", address); err == nil {
+			t.Fatalf("dial guard accepted %s", address)
+		}
+	}
+	if err := guard(ctx, "tcp", "8.8.8.8:443"); err != nil {
+		t.Fatalf("dial guard rejected a public address: %v", err)
+	}
+	if err := guard(ctx, "tcp", "not-an-address"); err == nil {
+		t.Fatal("dial guard accepted a malformed address")
+	}
+	if err := GuardDial(true)(ctx, "tcp", "127.0.0.1:80"); err != nil {
+		t.Fatalf("explicit private allowance was ignored: %v", err)
+	}
+}

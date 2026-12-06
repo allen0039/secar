@@ -1,14 +1,10 @@
 package cover
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -52,7 +48,24 @@ type Proxy struct {
 	slots    chan struct{}
 	failMu   sync.Mutex
 	failures map[string]failureEntry
+
+	inflightMu sync.Mutex
+	inflight   map[string]*inflightCall
 }
+
+// inflightCall coalesces concurrent requests for the same candidate. Covers
+// are commonly requested by a list card, a poster and a preview at once; they
+// must share one upstream download instead of racing each other.
+type inflightCall struct {
+	done   chan struct{}
+	result FetchResult
+	err    error
+}
+
+// maxFailureEntries is a hard cap. The old opportunistic cleanup only removed
+// entries older than five minutes, so a burst of failures inside that window
+// could still grow the map without limit.
+const maxFailureEntries = 2048
 
 type failureEntry struct {
 	at  time.Time
@@ -87,12 +100,13 @@ func (p *Proxy) init() {
 		}
 		p.slots = make(chan struct{}, p.Concurrency)
 		p.failures = map[string]failureEntry{}
+		p.inflight = map[string]*inflightCall{}
 	})
 }
 
 // Fetch returns a validated image for one registered candidate. Cached bytes
-// are returned without any network access; otherwise the bounded upstream
-// request runs through the shared controlled fetcher.
+// are returned without any network access; otherwise one bounded upstream
+// request is shared by every concurrent caller for the same candidate.
 func (p *Proxy) Fetch(ctx context.Context, movieID, candidateID, source, rawURL, referer string) (FetchResult, error) {
 	p.init()
 	if strings.TrimSpace(movieID) == "" || strings.TrimSpace(candidateID) == "" {
@@ -110,19 +124,48 @@ func (p *Proxy) Fetch(ctx context.Context, movieID, candidateID, source, rawURL,
 	if p.Fetcher == nil {
 		return FetchResult{}, errors.New("cover fetcher is unavailable")
 	}
+	// The timeout covers waiting for a download slot as well as the upstream
+	// request, so a queued candidate cannot outlive the caller's budget.
+	requestCtx, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
+	key := coverKey(movieID, candidateID)
+	p.inflightMu.Lock()
+	if call := p.inflight[key]; call != nil {
+		p.inflightMu.Unlock()
+		select {
+		case <-call.done:
+			return call.result, call.err
+		case <-requestCtx.Done():
+			return FetchResult{}, requestCtx.Err()
+		}
+	}
+	call := &inflightCall{done: make(chan struct{})}
+	p.inflight[key] = call
+	p.inflightMu.Unlock()
+	result, err := p.fetchUpstream(requestCtx, movieID, candidateID, source, rawURL, referer)
+	call.result, call.err = result, err
+	// Publish the result before removing the entry: a caller that arrives in this
+	// window joins the finished call and gets the validated image instead of
+	// starting a second upstream download.
+	close(call.done)
+	p.inflightMu.Lock()
+	delete(p.inflight, key)
+	p.inflightMu.Unlock()
+	return result, err
+}
+
+func (p *Proxy) fetchUpstream(ctx context.Context, movieID, candidateID, source, rawURL, referer string) (FetchResult, error) {
 	select {
 	case p.slots <- struct{}{}:
 		defer func() { <-p.slots }()
 	case <-ctx.Done():
 		return FetchResult{}, ctx.Err()
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, p.Timeout)
-	defer cancel()
 	headers := map[string]string{
-		// Only advertise formats that DecodeConfig can validate here. Offering
-		// webp/avif first would let an upstream answer with a format this build
-		// cannot decode, turning a usable cover into a failure.
-		"Accept":     "image/jpeg,image/png,image/gif",
+		// WebP is accepted and its header parsed locally; the console renders
+		// the original bytes, so a legacy WebP cover is not turned into a
+		// missing image by the proxy switch.
+		"Accept":     "image/jpeg,image/png,image/gif,image/webp",
 		"User-Agent": coverUserAgent,
 	}
 	if p.Headers != nil {
@@ -132,7 +175,7 @@ func (p *Proxy) Fetch(ctx context.Context, movieID, candidateID, source, rawURL,
 			}
 		}
 	}
-	response, err := p.Fetcher.Get(requestCtx, fetch.Request{
+	response, err := p.Fetcher.Get(ctx, fetch.Request{
 		SourceID:        "cover",
 		URL:             rawURL,
 		Headers:         headers,
@@ -141,6 +184,12 @@ func (p *Proxy) Fetch(ctx context.Context, movieID, candidateID, source, rawURL,
 		NoSolver:        true,
 		ProtectRedirect: true,
 		URLGuard:        URLGuard(p.AllowPrivate),
+		DialGuard:       GuardDial(p.AllowPrivate),
+		// Cookies are only sent to an explicitly allowed HTTPS origin; an HTTP
+		// proxy would resolve the target itself, so this is the explicit policy
+		// for a route whose connect address cannot be verified.
+		StripCredentialsOnProxy: true,
+		MaxBodyBytes:            p.MaxBytes,
 	})
 	if err != nil {
 		p.recordFailure(movieID, candidateID, err.Error())
@@ -162,12 +211,12 @@ func (p *Proxy) Fetch(ctx context.Context, movieID, candidateID, source, rawURL,
 		p.recordFailure(movieID, candidateID, "source returned a non-image response")
 		return FetchResult{}, errors.New("source returned a non-image response")
 	}
-	config, format, decodeErr := image.DecodeConfig(bytes.NewReader(response.Body))
-	if decodeErr != nil || config.Width <= 0 || config.Height <= 0 {
+	format, width, height, decodeErr := decodeImageConfig(response.Body)
+	if decodeErr != nil || width <= 0 || height <= 0 {
 		p.recordFailure(movieID, candidateID, "cover image cannot be decoded")
 		return FetchResult{}, errors.New("cover image cannot be decoded")
 	}
-	if int64(config.Width)*int64(config.Height) > int64(p.MaxPixels) {
+	if int64(width)*int64(height) > int64(p.MaxPixels) {
 		p.recordFailure(movieID, candidateID, "cover image is too large")
 		return FetchResult{}, errors.New("cover image is too large")
 	}
@@ -176,14 +225,18 @@ func (p *Proxy) Fetch(ctx context.Context, movieID, candidateID, source, rawURL,
 		p.recordFailure(movieID, candidateID, "unsupported cover image format")
 		return FetchResult{}, errors.New("unsupported cover image format")
 	}
-	meta, putErr := p.Cache.Put(movieID, candidateID, normalized, config.Width, config.Height, response.Body)
-	if putErr != nil {
-		return FetchResult{}, putErr
-	}
 	p.clearFailure(movieID, candidateID)
+	// A cache write failure (full disk, permissions) must not hide an image
+	// that was already downloaded and validated: the caller can still serve it.
+	if _, putErr := p.Cache.Put(movieID, candidateID, normalized, width, height, response.Body); putErr != nil {
+		return FetchResult{
+			Data: response.Body, ContentType: normalized,
+			Width: width, Height: height,
+		}, nil
+	}
 	return FetchResult{
-		Data: response.Body, ContentType: meta.ContentType,
-		Width: meta.Width, Height: meta.Height,
+		Data: response.Body, ContentType: normalized,
+		Width: width, Height: height,
 	}, nil
 }
 
@@ -192,7 +245,9 @@ func (p *Proxy) Fetch(ctx context.Context, movieID, candidateID, source, rawURL,
 // recently; everything else is unknown until it is requested.
 func (p *Proxy) Status(movieID, candidateID string) (string, CacheMeta) {
 	p.init()
-	if _, meta, ok := p.Cache.Get(movieID, candidateID); ok {
+	// Metadata only: Status is called for every visible card, so it must not
+	// read the image bytes back from disk.
+	if meta, ok := p.Cache.Info(movieID, candidateID); ok {
 		return "ready", meta
 	}
 	p.failMu.Lock()
@@ -206,16 +261,38 @@ func (p *Proxy) Status(movieID, candidateID string) (string, CacheMeta) {
 func (p *Proxy) recordFailure(movieID, candidateID, message string) {
 	p.init()
 	p.failMu.Lock()
+	defer p.failMu.Unlock()
 	p.failures[coverKey(movieID, candidateID)] = failureEntry{at: time.Now(), err: message}
-	if len(p.failures) > 2048 {
-		cutoff := time.Now().Add(-5 * time.Minute)
-		for key, item := range p.failures {
-			if item.at.Before(cutoff) {
-				delete(p.failures, key)
-			}
+	if len(p.failures) <= maxFailureEntries {
+		return
+	}
+	cutoff := time.Now().Add(-5 * time.Minute)
+	for key, item := range p.failures {
+		if item.at.Before(cutoff) {
+			delete(p.failures, key)
 		}
 	}
-	p.failMu.Unlock()
+	if len(p.failures) <= maxFailureEntries {
+		return
+	}
+	// Still over the hard cap: evict the oldest entries down to three quarters
+	// so the next burst does not immediately trigger this sort again.
+	type entry struct {
+		key string
+		at  time.Time
+	}
+	entries := make([]entry, 0, len(p.failures))
+	for key, item := range p.failures {
+		entries = append(entries, entry{key: key, at: item.at})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].at.Before(entries[j].at) })
+	target := maxFailureEntries * 3 / 4
+	for _, item := range entries {
+		if len(p.failures) <= target {
+			break
+		}
+		delete(p.failures, item.key)
+	}
 }
 
 func (p *Proxy) clearFailure(movieID, candidateID string) {
@@ -239,6 +316,8 @@ func imageContentType(format string) string {
 		return "image/png"
 	case "gif":
 		return "image/gif"
+	case "webp":
+		return "image/webp"
 	default:
 		return ""
 	}

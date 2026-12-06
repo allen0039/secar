@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strings"
 	"testing"
 
 	"mgb-light/internal/store/storetest"
@@ -132,5 +133,45 @@ func TestImportIdempotent(t *testing.T) {
 		counts.TableCounts["movies"] != 4 ||
 		counts.TableCounts["resources"] != 5 {
 		t.Fatalf("table counts=%v", counts.TableCounts)
+	}
+}
+
+func TestImportAttributesCoverToRowSourceSite(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	header := strings.SplitN(fixtureCSV, "\n", 2)[0]
+	row := `9,SEHUA-100,,https://sehuatang.cc/thread-9,"[]",` +
+		`"[""magnet:?xt=urn:btih:abcdefabcdefabcdefabcdefabcdefabcdefabcd&dn=sehue-100""]",` +
+		`SEHUA-100,1 GB,t,alice,103,有码HD,slug,2024-01-02 03:04:05,2024-01-02 03:04:05,` +
+		`sehuatang.cc,f,https://img.test/sehua.jpg,[],[],[],[],f,,f,,id9`
+	csv := header + "\n" + row + "\n"
+	open := func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(csv)), nil }
+	if _, err := Import(ctx, st, open, Options{FileName: "sehuatang.csv", BatchSize: 10}); err != nil {
+		t.Fatal(err)
+	}
+	movie, err := st.MovieByCode(ctx, "SEHUA-100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	importMeta, _ := movie.Metadata["import"].(map[string]any)
+	if importMeta["source_site"] != "sehuatang.cc" {
+		t.Fatalf("import metadata = %#v", movie.Metadata["import"])
+	}
+	authorship, _ := movie.Metadata["field_authorship"].(map[string]any)
+	if authorship["title"] != "momo" {
+		t.Fatalf("title attribution = %#v", authorship["title"])
+	}
+	if authorship["cover_url"] != "sehuatang" {
+		t.Fatalf("cover attribution = %#v", authorship["cover_url"])
+	}
+	candidates, err := st.MovieCoverCandidates(ctx, movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].Source != "sehuatang" {
+		t.Fatalf("candidates = %#v", candidates)
+	}
+	if candidates[0].Referer != "https://sehuatang.cc/" {
+		t.Fatalf("referer = %q", candidates[0].Referer)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"mgb-light/internal/cover"
 	"mgb-light/internal/domain"
@@ -395,5 +396,256 @@ func TestScreenshotCandidatesAreManualOnly(t *testing.T) {
 	_, _, headers = env.request(t, http.MethodGet, "/api/movies/"+movie.ID+"/cover", nil, "")
 	if headers.Get("X-Cover-Source") != "avfan" {
 		t.Fatalf("screenshot leaked into automatic selection: %q", headers.Get("X-Cover-Source"))
+	}
+}
+
+func coverCandidateCount(t *testing.T, env *testEnvironment, movieID string) int {
+	t.Helper()
+	var count int
+	if err := env.app.Store.DB().QueryRowContext(context.Background(),
+		`SELECT count(*) FROM movie_cover_candidates WHERE movie_id = $1`, movieID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func TestLegacyCoverStaysSelectableWithoutWrites(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	movie := domain.Movie{
+		ID: "legacy-avfan", Title: "legacy", SourceID: "avfan",
+		CoverURL: "https://img.test/legacy-avfan.jpg", URL: "https://avfan.test/detail/9",
+		Metadata: map[string]any{"field_authorship": map[string]any{"cover_url": "avfan"}},
+	}
+	seedCoverMovie(t, env, movie)
+	// Simulate a row that predates the candidate table: the cover is still in
+	// movies.cover_url but no candidate row was ever written.
+	if _, err := env.app.Store.DB().ExecContext(context.Background(),
+		`DELETE FROM movie_cover_candidates WHERE movie_id = $1`, movie.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A low-priority import is the first write after the upgrade. Its cover is
+	// fill-only, so movies.cover_url keeps the AVFan address while the import
+	// URL becomes a candidate.
+	imported := domain.Movie{
+		ID: movie.ID, SourceID: "import",
+		CoverURL: "https://img.test/import-later.jpg",
+	}
+	if err := env.app.Store.UpsertMovie(context.Background(), &imported); err != nil {
+		t.Fatal(err)
+	}
+	stub.serve("https://img.test/legacy-avfan.jpg", coverPNG(t, 20, 30))
+	stub.serve("https://img.test/import-later.jpg", coverPNG(t, 21, 31))
+	before := coverCandidateCount(t, env, movie.ID)
+	var beforeUpdated time.Time
+	if err := env.app.Store.DB().QueryRowContext(context.Background(),
+		`SELECT updated_at FROM movies WHERE id = $1`, movie.ID).Scan(&beforeUpdated); err != nil {
+		t.Fatal(err)
+	}
+
+	status, body, _ := env.request(t, http.MethodGet, "/api/movies/"+movie.ID+"/cover/candidates", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("candidate status = %d body = %#v", status, body)
+	}
+	if body["display_source"] != "avfan" {
+		t.Fatalf("legacy AVFan candidate was not selected: %#v", body)
+	}
+	legacyID := cover.CandidateID("avfan", "https://img.test/legacy-avfan.jpg")
+	foundLegacy := false
+	for _, raw := range body["candidates"].([]any) {
+		candidate, _ := raw.(map[string]any)
+		if candidate["id"] == legacyID {
+			foundLegacy = true
+		}
+	}
+	if !foundLegacy {
+		t.Fatalf("candidate panel hid the legacy cover: %#v", body["candidates"])
+	}
+
+	status, _, headers := env.request(t, http.MethodGet, "/api/movies/"+movie.ID+"/cover", nil, "")
+	if status != http.StatusOK || headers.Get("X-Cover-Source") != "avfan" {
+		t.Fatalf("legacy cover status = %d source = %q", status, headers.Get("X-Cover-Source"))
+	}
+	status, _, headers = env.request(t, http.MethodHead, "/api/movies/"+movie.ID+"/cover", nil, "")
+	if status != http.StatusOK || headers.Get("X-Cover-Candidate") != legacyID {
+		t.Fatalf("HEAD status = %d candidate = %q", status, headers.Get("X-Cover-Candidate"))
+	}
+	if after := coverCandidateCount(t, env, movie.ID); after != before {
+		t.Fatalf("read-only cover views wrote candidates: %d -> %d", before, after)
+	}
+	var afterUpdated time.Time
+	if err := env.app.Store.DB().QueryRowContext(context.Background(),
+		`SELECT updated_at FROM movies WHERE id = $1`, movie.ID).Scan(&afterUpdated); err != nil {
+		t.Fatal(err)
+	}
+	if !afterUpdated.Equal(beforeUpdated) {
+		t.Fatal("read-only cover views changed the movie row")
+	}
+	var stateRows int
+	if err := env.app.Store.DB().QueryRowContext(context.Background(),
+		`SELECT count(*) FROM movie_cover_state WHERE movie_id = $1`, movie.ID).Scan(&stateRows); err != nil {
+		t.Fatal(err)
+	}
+	if stateRows != 0 {
+		t.Fatalf("read-only cover views wrote state rows: %d", stateRows)
+	}
+}
+
+func TestUntrackedLegacyCoverSurvivesFirstImportWrite(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	legacyURL := "https://img.test/untracked-legacy.jpg"
+	// A row written before provenance existed: a cover value but no source id
+	// and no authorship metadata.
+	movie := domain.Movie{ID: "untracked-legacy", Title: "legacy", CoverURL: legacyURL}
+	seedCoverMovie(t, env, movie)
+	if _, err := env.app.Store.DB().ExecContext(context.Background(),
+		`DELETE FROM movie_cover_candidates WHERE movie_id = $1`, movie.ID); err != nil {
+		t.Fatal(err)
+	}
+	// First post-upgrade write comes from a low-priority import. It is fill-only,
+	// so the stored cover must stay, and the original URL must remain a usable
+	// candidate instead of being replaced by the import's image.
+	imported := domain.Movie{
+		ID: movie.ID, SourceID: "import", CoverURL: "https://img.test/new-import.jpg",
+	}
+	if err := env.app.Store.UpsertMovie(context.Background(), &imported); err != nil {
+		t.Fatal(err)
+	}
+	stub.serve(legacyURL, coverPNG(t, 20, 30))
+	stub.serve("https://img.test/new-import.jpg", coverPNG(t, 21, 31))
+	status, body, _ := env.request(t, http.MethodGet, "/api/movies/"+movie.ID+"/cover/candidates", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d body = %#v", status, body)
+	}
+	legacyID := cover.CandidateID("unknown", legacyURL)
+	if body["saved_candidate_id"] != legacyID {
+		t.Fatalf("legacy cover lost its automatic precedence: %#v", body)
+	}
+	found := false
+	for _, raw := range body["candidates"].([]any) {
+		candidate, _ := raw.(map[string]any)
+		if candidate["id"] == legacyID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("candidate panel hid the legacy cover: %#v", body["candidates"])
+	}
+	status, _, headers := env.request(t, http.MethodGet, "/api/movies/"+movie.ID+"/cover", nil, "")
+	if status != http.StatusOK || headers.Get("X-Cover-Candidate") != legacyID {
+		t.Fatalf("legacy cover status = %d candidate = %q", status, headers.Get("X-Cover-Candidate"))
+	}
+	stored, err := env.app.Store.MovieByID(context.Background(), movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.CoverURL != legacyURL {
+		t.Fatalf("import overwrote the legacy cover: %q", stored.CoverURL)
+	}
+}
+
+func TestScreenshotPreviewDoesNotPersistCandidates(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	movie := domain.Movie{
+		ID: "preview-shots", Title: "preview", SourceID: "import",
+		Metadata: map[string]any{"screenshots": []string{"https://img.test/preview-shot.jpg"}},
+	}
+	seedCoverMovie(t, env, movie)
+	stub.serve("https://img.test/preview-shot.jpg", coverPNG(t, 64, 36))
+	status, body, _ := env.request(t, http.MethodGet, "/api/movies/"+movie.ID+"/cover/candidates", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d body = %#v", status, body)
+	}
+	candidates, _ := body["candidates"].([]any)
+	if len(candidates) != 1 {
+		t.Fatalf("candidates = %#v", candidates)
+	}
+	shot, _ := candidates[0].(map[string]any)
+	shotID, _ := shot["id"].(string)
+	status, _, _ = env.request(t, http.MethodGet, "/api/movies/"+movie.ID+"/cover?candidate="+shotID, nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("preview status = %d", status)
+	}
+	if count := coverCandidateCount(t, env, movie.ID); count != 0 {
+		t.Fatalf("preview persisted %d candidates", count)
+	}
+	// Confirming the preview is the point where the candidate becomes durable.
+	status, _, _ = env.request(t, http.MethodPost, "/api/movies/"+movie.ID+"/cover/select",
+		map[string]any{"candidate_id": shotID}, env.csrf(t))
+	if status != http.StatusOK {
+		t.Fatalf("select status = %d", status)
+	}
+	if count := coverCandidateCount(t, env, movie.ID); count != 1 {
+		t.Fatalf("confirmation did not persist the candidate: %d", count)
+	}
+}
+
+func TestCoverSelectionRejectsUnusableCandidateAndKeepsVersion(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	movie := domain.Movie{
+		ID: "select-unusable", Title: "unusable", SourceID: "avfan",
+		CoverURL: "https://img.test/good.jpg",
+	}
+	seedCoverMovie(t, env, movie)
+	stub.serve("https://img.test/good.jpg", coverPNG(t, 20, 30))
+	badID := registerCover(t, env, movie.ID, "import", "https://img.test/broken.jpg")
+	stub.failURL("https://img.test/broken.jpg")
+	goodID := cover.CandidateID("avfan", "https://img.test/good.jpg")
+	token := env.csrf(t)
+	status, body, _ := env.request(t, http.MethodPost, "/api/movies/"+movie.ID+"/cover/select",
+		map[string]any{"candidate_id": goodID, "version": 0}, token)
+	if status != http.StatusOK {
+		t.Fatalf("initial select status = %d body = %#v", status, body)
+	}
+	version, _ := body["version"].(float64)
+	status, _, _ = env.request(t, http.MethodPost, "/api/movies/"+movie.ID+"/cover/select",
+		map[string]any{"candidate_id": badID, "version": version}, token)
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("unusable candidate status = %d", status)
+	}
+	state, err := env.app.Store.MovieCoverState(context.Background(), movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.ManualCandidateID != goodID || int64(version) != state.Version {
+		t.Fatalf("failed selection changed state: %#v", state)
+	}
+	// A stale version is refused as a conflict, not silently applied. The
+	// candidate itself is usable so the version check is what rejects it.
+	status, _, _ = env.request(t, http.MethodPost, "/api/movies/"+movie.ID+"/cover/select",
+		map[string]any{"candidate_id": goodID, "version": 0}, token)
+	if status != http.StatusConflict {
+		t.Fatalf("stale selection status = %d", status)
+	}
+}
+
+func TestCoverCardsResolveInOneBatch(t *testing.T) {
+	env, _ := newCoverEnvironment(t)
+	withCover := domain.Movie{
+		ID: "batch-with", Title: "with", SourceID: "avfan",
+		CoverURL: "https://img.test/batch.jpg",
+	}
+	withoutCover := domain.Movie{ID: "batch-without", Title: "without", SourceID: "import"}
+	seedCoverMovie(t, env, withCover)
+	seedCoverMovie(t, env, withoutCover)
+	before := coverCandidateCount(t, env, withCover.ID)
+	status, body, _ := env.request(t, http.MethodGet,
+		"/api/movies/covers?ids="+withCover.ID+","+withoutCover.ID, nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("batch status = %d body = %#v", status, body)
+	}
+	covers, _ := body["covers"].(map[string]any)
+	withCard, _ := covers[withCover.ID].(map[string]any)
+	if withCard["candidate_id"] != cover.CandidateID("avfan", "https://img.test/batch.jpg") {
+		t.Fatalf("with-cover card = %#v", withCard)
+	}
+	if !strings.HasPrefix(stringOf(withCard["url"]), "/api/movies/"+withCover.ID+"/cover?") {
+		t.Fatalf("with-cover url = %#v", withCard["url"])
+	}
+	withoutCard, _ := covers[withoutCover.ID].(map[string]any)
+	if stringOf(withoutCard["url"]) != "" || withoutCard["status"] != "empty" {
+		t.Fatalf("without-cover card = %#v", withoutCard)
+	}
+	if after := coverCandidateCount(t, env, withCover.ID); after != before {
+		t.Fatalf("batch resolution wrote candidates: %d -> %d", before, after)
 	}
 }

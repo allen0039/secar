@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -63,6 +64,17 @@ type Request struct {
 	// proxying refuse private, loopback and link-local targets even when an
 	// upstream redirects to one.
 	URLGuard func(context.Context, *url.URL) error
+	// DialGuard re-checks the address the transport is about to connect to.
+	// URLGuard runs before the request, but DNS can answer differently (or a
+	// redirect can point at a name that changes between the check and the
+	// dial). When set, the request uses a clone of the source transport whose
+	// dialer calls this function with the real host:port.
+	DialGuard func(context.Context, string, string) error
+	// StripCredentialsOnProxy drops Cookie and Authorization when the route
+	// goes through a configured proxy. An HTTP proxy resolves the origin
+	// itself, so a connect-time address check cannot guarantee the peer; this
+	// explicit policy keeps session credentials off that path.
+	StripCredentialsOnProxy bool
 	// MaxBodyBytes, when positive, overrides the source body limit for
 	// this request only. It lets a large one-off download (for example a
 	// Telegram CSV) use a bigger bound without widening every Telegram call.
@@ -429,6 +441,40 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 		if cached.LastModified != "" {
 			httpReq.Header.Set("If-Modified-Since", cached.LastModified)
 		}
+	}
+	proxied := false
+	if transport.Proxy != nil {
+		if proxyURL, proxyErr := transport.Proxy(httpReq); proxyErr == nil && proxyURL != nil {
+			proxied = true
+		}
+	}
+	if req.StripCredentialsOnProxy && proxied {
+		// An HTTP proxy resolves the destination itself, so a connect-time
+		// address check can only see the proxy. Keep session credentials off
+		// that path instead of pretending the target was verified.
+		httpReq.Header.Del("Cookie")
+		httpReq.Header.Del("Authorization")
+		httpReq.Header.Del("Proxy-Authorization")
+	}
+	if req.DialGuard != nil && transport != nil && !proxied {
+		// A connect-time guard needs a transport whose dialer it owns. Clone the
+		// shared source transport for this request and release its idle pool when
+		// the request finishes; the configured transport itself is never mutated,
+		// so concurrent requests keep their existing behaviour.
+		guarded := transport.Clone()
+		baseDial := guarded.DialContext
+		if baseDial == nil {
+			dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+			baseDial = dialer.DialContext
+		}
+		guarded.DialContext = func(dialCtx context.Context, network, address string) (net.Conn, error) {
+			if err := req.DialGuard(dialCtx, network, address); err != nil {
+				return nil, err
+			}
+			return baseDial(dialCtx, network, address)
+		}
+		transport = guarded
+		defer transport.CloseIdleConnections()
 	}
 	client := &http.Client{
 		Transport: transport,

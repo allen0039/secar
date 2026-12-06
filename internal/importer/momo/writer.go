@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"mgb-light/internal/covermeta"
 	"mgb-light/internal/domain"
 )
 
@@ -454,8 +455,13 @@ func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem
 				"field_authorship": map[string]string{
 					"title":        "momo",
 					"release_date": "momo",
-					"cover_url":    "momo",
-					"tags":         "momo",
+					// The cover field comes from the row's own site, not from
+					// the CSV pipeline. A sehuatang/x1080 image must keep that
+					// origin so the cover proxy sends the right referer and
+					// credentials, and so an import can never masquerade as an
+					// AVFan primary cover.
+					"cover_url": covermeta.ResolveImageSource(sourceID, row.SourceSite, "momo"),
+					"tags":      "momo",
 				},
 			},
 		}

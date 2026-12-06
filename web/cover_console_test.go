@@ -27,6 +27,9 @@ func TestConsoleCoverDialogHooks(t *testing.T) {
 		"/cover/auto",
 		`text: "更换封面"`,
 		"预览中，尚未保存。",
+		"coverDialogReady",
+		"function refreshCoverDialogAfterConflict(movieId, dialog)",
+		"candidate_id: candidateId, version",
 	} {
 		if !strings.Contains(source, want) {
 			t.Fatalf("console cover interaction is missing %q", want)
@@ -43,7 +46,14 @@ func TestConsoleDetailLayoutHooks(t *testing.T) {
 		"function renderDetailDescription(movie)",
 		"function renderDetailPerformers(movie, performers)",
 		"function renderDetailTags(movie)",
-		"function refreshCoverSourceBadge(",
+		"async function loadDetailCover(movie, view, cover, sourceNode, coverButton)",
+		"coverButton.dataset.originalUrl",
+		"X-Cover-Source",
+		"X-Cover-Fallback",
+		`movieCoverURL(movie, "", view?.version || 0)`,
+		"function hydrateMovieCovers(entries)",
+		"/api/movies/covers?ids=",
+		"封面加载中…",
 		"封面：",
 		"手动选择",
 		"自动选择",
@@ -53,6 +63,11 @@ func TestConsoleDetailLayoutHooks(t *testing.T) {
 			t.Fatalf("detail rendering is missing %q", want)
 		}
 	}
+	// A separate HEAD probe guessed the source after the image had already
+	// loaded, which could disagree with the fallback the browser received.
+	if strings.Contains(source, `method: "HEAD"`) {
+		t.Fatal("detail still guesses the cover source with a second HEAD request")
+	}
 	style := mustAsset(t, "console/app.css")
 	for _, want := range []string{
 		".movie-poster { aspect-ratio: 2 / 3; }",
@@ -60,6 +75,7 @@ func TestConsoleDetailLayoutHooks(t *testing.T) {
 		".detail-hero { display: grid; grid-template-columns: 180px minmax(0, 1fr);",
 		".detail-cover { width: 100%; aspect-ratio: 2 / 3;",
 		".detail-cover img { object-fit: contain;",
+		".cover-loading",
 		".detail-description.is-clamped",
 		".cover-dialog-body",
 		".detail-hero { grid-template-columns: 112px minmax(0, 1fr);",

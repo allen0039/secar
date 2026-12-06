@@ -85,7 +85,11 @@ func (c *MediaCache) Get(movieID, candidateID string) ([]byte, CacheMeta, bool) 
 	_ = os.Chtimes(imagePath, now, now)
 	c.mu.Lock()
 	c.ensureLoadedLocked()
-	c.used[imagePath] = now
+	// A concurrent eviction may have removed the entry between the read and
+	// this update; only refresh a path the index still knows about.
+	if _, indexed := c.sizes[imagePath]; indexed {
+		c.used[imagePath] = now
+	}
 	c.mu.Unlock()
 	return data, meta, true
 }
@@ -129,6 +133,12 @@ func (c *MediaCache) Put(movieID, candidateID, contentType string, width, height
 	if err := os.MkdirAll(filepath.Dir(imagePath), 0o700); err != nil {
 		return CacheMeta{}, err
 	}
+	// Index the directory before writing. Loading afterwards would count the
+	// file we just wrote once in ensureLoadedLocked and again in the delta
+	// below.
+	c.mu.Lock()
+	c.ensureLoadedLocked()
+	c.mu.Unlock()
 	if err := writeAtomic(imagePath, data); err != nil {
 		return CacheMeta{}, err
 	}
@@ -138,9 +148,11 @@ func (c *MediaCache) Put(movieID, candidateID, contentType string, width, height
 	}
 	c.mu.Lock()
 	c.ensureLoadedLocked()
+	previous := c.sizes[imagePath]
 	c.used[imagePath] = time.Now()
 	c.sizes[imagePath] = meta.Size
-	c.total += meta.Size
+	// Overwriting the same key adjusts the total instead of double counting.
+	c.total += meta.Size - previous
 	c.pruneLocked()
 	c.mu.Unlock()
 	return meta, nil
@@ -168,6 +180,12 @@ func (c *MediaCache) ensureLoadedLocked() {
 		return
 	}
 	c.loaded = true
+	if c.used == nil {
+		c.used = map[string]time.Time{}
+	}
+	if c.sizes == nil {
+		c.sizes = map[string]int64{}
+	}
 	entries, err := os.ReadDir(c.Dir)
 	if err != nil {
 		return

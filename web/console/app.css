@@ -2174,8 +2174,19 @@ td small { display: block; color: var(--muted); font-size: .67rem; max-width: 34
   cursor: zoom-in;
 }
 .detail-poster-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.detail-poster-open:disabled { cursor: default; }
 .detail-cover { width: 100%; aspect-ratio: 2 / 3; border-radius: 14px; }
 .detail-cover img { object-fit: contain; background: var(--surface-soft); }
+.cover-loading {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: .5rem;
+  color: var(--muted);
+  font-size: .72rem;
+  text-align: center;
+}
 .detail-cover-source { margin: 0; color: var(--muted); font-size: .68rem; line-height: 1.45; overflow-wrap: anywhere; }
 .detail-more .popover-menu-panel { right: auto; left: 0; }
 .detail-description-section { margin-top: 1.15rem; }

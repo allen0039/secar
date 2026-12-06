@@ -639,14 +639,31 @@ function movieCoverURL(movie, candidateId = "", version = 0) {
 
 function createCover(url, label, className = "cover", fallbackURL = "") {
   const cover = el("div", { className });
-  const fallbackURLs = Array.isArray(fallbackURL) ? fallbackURL : [fallbackURL];
-  const candidates = [safeImageURL(url), ...fallbackURLs.map((value) => safeImageURL(value))]
+  cover.dataset.coverLabel = label || "SECAR";
+  const candidates = [safeImageURL(url), ...(Array.isArray(fallbackURL) ? fallbackURL : [fallbackURL])
+    .map((value) => safeImageURL(value))]
     .filter((value, index, values) => value && values.indexOf(value) === index);
   if (!candidates.length) {
     cover.append(el("span", { className: "cover-placeholder", text: label || "SECAR" }));
     cover.classList.add("is-empty");
     return cover;
   }
+  setCoverSource(cover, candidates[0], label, candidates.slice(1));
+  return cover;
+}
+
+// setCoverSource fills a cover frame after its URL is known. List cards start
+// empty and receive one batch-resolved URL, so a page of cards does not ask the
+// proxy about movies that have no usable cover.
+function setCoverSource(cover, url, label = "", fallbackURLs = []) {
+  const candidates = [safeImageURL(url), ...fallbackURLs.map((value) => safeImageURL(value))]
+    .filter((value, index, values) => value && values.indexOf(value) === index);
+  if (!cover || !candidates.length) return false;
+  // Cards may carry an overlay (a rank badge) appended next to the placeholder;
+  // replacing the image must not drop it.
+  const overlays = Array.from(cover.children).filter((child) => !child.classList?.contains("cover-placeholder"));
+  clear(cover);
+  cover.classList.remove("is-empty", "is-loaded", "is-pending");
   const image = el("img", { src: candidates[0], alt: "", loading: "lazy" });
   image.referrerPolicy = "no-referrer";
   let candidateIndex = 0;
@@ -661,12 +678,48 @@ function createCover(url, label, className = "cover", fallbackURL = "") {
       return;
     }
     image.remove();
-    cover.append(el("span", { className: "cover-placeholder", text: label || "SECAR" }));
+    cover.append(el("span", { className: "cover-placeholder", text: cover.dataset.coverLabel || label || "SECAR" }));
     cover.classList.add("is-empty");
     cover.classList.remove("is-loaded");
   });
   cover.append(image);
-  return cover;
+  for (const overlay of overlays) cover.append(overlay);
+  return true;
+}
+
+// hydrateMovieCovers resolves every visible card in one API call and only then
+// points the image at the proxy. The explicit candidate id keeps each image GET
+// on the indexed candidate lookup instead of a movie/candidate/state scan.
+async function hydrateMovieCovers(entries) {
+  const unique = [];
+  const seen = new Set();
+  for (const [movie] of entries) {
+    if (!movie?.id || seen.has(movie.id)) continue;
+    seen.add(movie.id);
+    unique.push(movie.id);
+    if (unique.length >= 100) break;
+  }
+  if (!unique.length) return;
+  let covers = {};
+  try {
+    const data = await api(`/api/movies/covers?ids=${encodeURIComponent(unique.join(","))}`);
+    covers = data?.covers || {};
+  } catch {
+    // The batch endpoint is an optimisation; if it is unavailable, let the
+    // per-card image route resolve the saved cover rather than showing a blank
+    // grid.
+    for (const [movie, card] of entries) {
+      const cover = card?.querySelector?.(".cover");
+      if (cover) setCoverSource(cover, movieCoverURL(movie), movie.normalized_code || "SECAR");
+    }
+    return;
+  }
+  for (const [movie, card] of entries) {
+    const info = covers[movie?.id];
+    const cover = card?.querySelector?.(".cover");
+    if (!cover || !info?.url) continue;
+    setCoverSource(cover, info.url, movie.normalized_code || "SECAR");
+  }
 }
 
 function createMovieCard(movie, rank = 0, reason = "") {
@@ -679,7 +732,7 @@ function createMovieCard(movie, rank = 0, reason = "") {
       role: "button",
       attrs: { "aria-label": `查看 ${movie.normalized_code || movie.title || "影片"} 详情` },
     },
-    createCover(movieCoverURL(movie), movie.normalized_code || "SECAR", "cover movie-poster"),
+    createCover("", movie.normalized_code || "SECAR", "cover movie-poster is-empty"),
   );
   if (rank) card.querySelector(".cover").append(el("span", { className: "movie-rank", text: rank }));
   const footer = el(
@@ -730,9 +783,13 @@ function renderMovies(container, movies, emptyMessage) {
     container.append(emptyState(emptyMessage));
     return;
   }
+  const entries = [];
   for (const movie of movies) {
-    container.append(createMovieCard(movie, movie?.rank || 0, movie?.reason || ""));
+    const card = createMovieCard(movie, movie?.rank || 0, movie?.reason || "");
+    entries.push([movie, card]);
+    container.append(card);
   }
+  hydrateMovieCovers(entries).catch(() => {});
 }
 
 // recommendationCards keeps the server's per-card reason. The movie payload
@@ -1898,6 +1955,7 @@ async function openMovie(id) {
 
 function closeMovie() {
   detailMovieId = "";
+  cancelDetailCover();
   if (q("#cover-dialog")?.open) q("#cover-dialog").close();
   q("#image-preview-dialog").close();
   q("#movie-dialog").hidden = true;
@@ -1907,6 +1965,12 @@ function closeMovie() {
 let coverDialogMovie = null;
 let coverDialogView = null;
 let coverDialogChoice = "";
+let coverDialogPreviewToken = 0;
+let coverDialogReady = false;
+// coverDialogGeneration changes whenever the panel is opened or closed, so a
+// response that started in an earlier session can never repaint or close a
+// dialog that was reopened for the same movie.
+let coverDialogGeneration = 0;
 
 function coverStatusLabel(status) {
   switch (status) {
@@ -1922,11 +1986,18 @@ function coverDimensions(candidate) {
   return candidate?.width && candidate?.height ? `${candidate.width}×${candidate.height}` : "尺寸待读取";
 }
 
+function coverDialogStillOpen(movieId, dialog) {
+  return Boolean(coverDialogMovie && coverDialogMovie.id === movieId && dialog?.open);
+}
+
 async function openCoverDialog(movie) {
   if (!movie?.id) return;
+  const generation = ++coverDialogGeneration;
   coverDialogMovie = movie;
   coverDialogView = null;
   coverDialogChoice = "";
+  coverDialogReady = false;
+  coverDialogPreviewToken += 1;
   const dialog = q("#cover-dialog");
   q("#cover-dialog-status").textContent = "正在读取封面候选…";
   q("#cover-confirm").disabled = true;
@@ -1934,19 +2005,17 @@ async function openCoverDialog(movie) {
   q("#cover-preview-meta").textContent = "";
   const previewFrame = q("#cover-preview-frame");
   clear(previewFrame);
-  previewFrame.append(el("img", {
-    src: movieCoverURL(movie, "", 0), alt: "当前封面预览", referrerPolicy: "no-referrer",
-  }));
+  previewFrame.append(el("p", { className: "cover-loading", text: "正在加载当前封面…" }));
   const list = q("#cover-candidate-list");
   clear(list);
   list.append(el("p", { className: "fine-print", text: "正在加载候选…" }));
   dialog.showModal();
   try {
     const view = await api(`/api/movies/${encodeURIComponent(movie.id)}/cover/candidates`);
-    if (coverDialogMovie !== movie || !dialog.open) return;
+    if (generation !== coverDialogGeneration || !coverDialogStillOpen(movie.id, dialog)) return;
     renderCoverDialog(view);
   } catch (error) {
-    if (coverDialogMovie !== movie || !dialog.open) return;
+    if (generation !== coverDialogGeneration || !coverDialogStillOpen(movie.id, dialog)) return;
     q("#cover-dialog-status").textContent = error?.message || "读取封面候选失败";
     clear(list);
     list.append(el("p", { className: "notice is-warn", text: "候选读取失败，可稍后重试；原有封面不会被修改。" }));
@@ -1956,7 +2025,8 @@ async function openCoverDialog(movie) {
 function renderCoverDialog(view) {
   coverDialogView = view;
   coverDialogChoice = "";
-  const dialog = q("#cover-dialog");
+  coverDialogReady = false;
+  coverDialogPreviewToken += 1;
   const list = q("#cover-candidate-list");
   clear(list);
   q("#cover-confirm").disabled = true;
@@ -1967,6 +2037,12 @@ function renderCoverDialog(view) {
   if (view?.display_url) {
     const previewFrame = q("#cover-preview-frame");
     const image = el("img", { src: view.display_url, alt: "当前封面预览", referrerPolicy: "no-referrer" });
+    image.addEventListener("load", () => {
+      if (image.naturalWidth && image.naturalHeight) {
+        q("#cover-preview-meta").textContent =
+          `当前显示：${view.display_source_label || "来源未知"} · ${image.naturalWidth}×${image.naturalHeight}`;
+      }
+    });
     image.addEventListener("error", () => {
       clear(previewFrame);
       previewFrame.append(el("p", { className: "cover-preview-error", text: "当前封面暂不可用，可在右侧选择其他候选。" }));
@@ -1986,21 +2062,29 @@ function renderCoverDialog(view) {
     });
     item.classList.toggle("is-current", Boolean(candidate.current));
     const thumb = el("span", { className: "cover-candidate-thumb" });
+    const detail = el("small", {
+      text: `${coverDimensions(candidate)} · ${candidate.manual_only ? "仅手动可用" : coverStatusLabel(candidate.status)}`,
+    });
     const image = el("img", { src: candidate.thumbnail_url, alt: "", loading: "lazy", referrerPolicy: "no-referrer" });
     image.addEventListener("load", () => {
+      item.classList.add("is-ready");
       if (image.naturalWidth && image.naturalHeight) {
-        detail.textContent = `${image.naturalWidth}×${image.naturalHeight} · ${candidate.manual_only ? "仅手动可用" : coverStatusLabel(candidate.status)}`;
+        candidate.width = image.naturalWidth;
+        candidate.height = image.naturalHeight;
+        detail.textContent = `${image.naturalWidth}×${image.naturalHeight} · ${candidate.manual_only ? "仅手动可用" : "已加载"}`;
       }
     });
     image.addEventListener("error", () => {
       thumb.classList.add("is-failed");
       thumb.replaceChildren(el("span", { className: "cover-placeholder", text: "加载失败" }));
       detail.textContent = "这张候选暂时无法加载";
+      if (coverDialogChoice === candidate.id) {
+        coverDialogReady = false;
+        q("#cover-confirm").disabled = true;
+        q("#cover-dialog-status").textContent = "这张候选无法加载，未做任何保存。";
+      }
     });
     thumb.append(image);
-    const detail = el("small", {
-      text: `${coverDimensions(candidate)} · ${candidate.manual_only ? "仅手动可用" : coverStatusLabel(candidate.status)}`,
-    });
     const copy = el("span", { className: "cover-candidate-copy" },
       el("b", { text: candidate.source_label || "来源未知" }), detail);
     const badges = el("span", { className: "cover-candidate-badges" });
@@ -2013,44 +2097,103 @@ function renderCoverDialog(view) {
 }
 
 function previewCoverCandidate(candidate, trigger) {
+  const token = ++coverDialogPreviewToken;
   coverDialogChoice = candidate.id;
+  coverDialogReady = false;
+  q("#cover-confirm").disabled = true;
   for (const item of qAll("#cover-candidate-list .cover-candidate")) {
     item.setAttribute("aria-pressed", item === trigger ? "true" : "false");
   }
   const previewFrame = q("#cover-preview-frame");
   const image = el("img", { src: candidate.thumbnail_url, alt: `封面候选预览：${candidate.source_label}`, referrerPolicy: "no-referrer" });
+  image.addEventListener("load", () => {
+    if (token !== coverDialogPreviewToken || coverDialogChoice !== candidate.id) return;
+    coverDialogReady = true;
+    q("#cover-confirm").disabled = false;
+    const size = image.naturalWidth && image.naturalHeight ? ` · ${image.naturalWidth}×${image.naturalHeight}` : "";
+    q("#cover-preview-meta").textContent = `预览：${candidate.source_label}${size}（未保存）`;
+    q("#cover-dialog-status").textContent = "预览中，尚未保存。";
+  });
   image.addEventListener("error", () => {
+    if (token !== coverDialogPreviewToken || coverDialogChoice !== candidate.id) return;
+    thumbFailed(trigger);
     clear(previewFrame);
     previewFrame.append(el("p", { className: "cover-preview-error", text: "这张候选无法加载，未做任何保存。" }));
+    q("#cover-preview-meta").textContent = `预览：${candidate.source_label} · 加载失败（未保存）`;
+    q("#cover-dialog-status").textContent = "这张候选无法加载，未做任何保存。";
   });
   clear(previewFrame);
   previewFrame.append(image);
-  q("#cover-preview-meta").textContent = `预览：${candidate.source_label} · ${coverDimensions(candidate)} · ${coverStatusLabel(candidate.status)}（未保存）`;
-  q("#cover-dialog-status").textContent = "预览中，尚未保存。";
-  q("#cover-confirm").disabled = false;
+  q("#cover-preview-meta").textContent = `预览：${candidate.source_label} · ${coverDimensions(candidate)}（未保存）`;
+  q("#cover-dialog-status").textContent = "预览加载中…";
+}
+
+function thumbFailed(trigger) {
+  const thumb = trigger?.querySelector?.(".cover-candidate-thumb");
+  if (!thumb) return;
+  thumb.classList.add("is-failed");
+  thumb.replaceChildren(el("span", { className: "cover-placeholder", text: "加载失败" }));
+}
+
+async function refreshCoverDialogAfterConflict(movieId, dialog) {
+  if (!coverDialogStillOpen(movieId, dialog)) return;
+  q("#cover-dialog-status").textContent = "封面已被其他操作更新，正在刷新候选…";
+  try {
+    const view = await api(`/api/movies/${encodeURIComponent(movieId)}/cover/candidates`);
+    if (!coverDialogStillOpen(movieId, dialog)) return;
+    renderCoverDialog(view);
+    q("#cover-dialog-status").textContent = "候选已刷新，请重新选择。";
+  } catch {
+    q("#cover-dialog-status").textContent = "候选刷新失败，请关闭后重新打开。";
+  }
 }
 
 async function confirmCoverSelection() {
-  if (!coverDialogMovie || !coverDialogChoice) return;
+  if (!coverDialogMovie || !coverDialogChoice || !coverDialogReady) return;
   const movieId = coverDialogMovie.id;
+  const candidateId = coverDialogChoice;
+  const dialog = q("#cover-dialog");
+  const version = coverDialogView ? coverDialogView.version : undefined;
   const confirm = q("#cover-confirm");
   const restore = q("#cover-restore-auto");
+  const keepDetail = detailMovieId === movieId;
+  const generation = coverDialogGeneration;
   confirm.disabled = true;
   restore.disabled = true;
   q("#cover-dialog-status").textContent = "正在保存封面选择…";
   try {
     const view = await api(`/api/movies/${encodeURIComponent(movieId)}/cover/select`, {
       method: "POST",
-      body: { candidate_id: coverDialogChoice },
+      body: { candidate_id: candidateId, version },
     });
-    q("#cover-dialog").close();
-    toast("封面已保存");
-    await openMovie(movieId);
+    if (coverDialogMovie?.id !== movieId) return;
+    if (generation === coverDialogGeneration) {
+      if (dialog.open) dialog.close();
+      toast("封面已保存");
+    } else if (coverDialogStillOpen(movieId, dialog)) {
+      // The panel was closed and reopened while the save was in flight. Update
+      // that newer session instead of closing it as if it were the old one.
+      coverDialogView = view;
+      renderCoverDialog(view);
+      q("#cover-dialog-status").textContent = "封面已保存";
+    } else {
+      toast("封面已保存");
+    }
     coverDialogView = view;
+    if (keepDetail && detailMovieId === movieId) await openMovie(movieId);
   } catch (error) {
+    if (coverDialogMovie?.id !== movieId) return;
+    if (error?.status === 409) {
+      await refreshCoverDialogAfterConflict(movieId, dialog);
+      return;
+    }
+    if (generation !== coverDialogGeneration) {
+      reportError(error);
+      return;
+    }
     q("#cover-dialog-status").textContent = error?.message || "保存失败，原有封面未改变";
-    confirm.disabled = false;
-    restore.disabled = false;
+    confirm.disabled = !coverDialogReady;
+    restore.disabled = !coverDialogView?.manual;
     reportError(error);
   }
 }
@@ -2058,20 +2201,36 @@ async function confirmCoverSelection() {
 async function restoreAutomaticCover() {
   if (!coverDialogMovie) return;
   const movieId = coverDialogMovie.id;
+  const dialog = q("#cover-dialog");
+  const version = coverDialogView ? coverDialogView.version : undefined;
+  const keepDetail = detailMovieId === movieId;
+  const generation = coverDialogGeneration;
   const restore = q("#cover-restore-auto");
   const confirm = q("#cover-confirm");
   restore.disabled = true;
   confirm.disabled = true;
   q("#cover-dialog-status").textContent = "正在恢复自动封面…";
   try {
-    await api(`/api/movies/${encodeURIComponent(movieId)}/cover/auto`, { method: "POST", body: {} });
-    q("#cover-dialog").close();
+    await api(`/api/movies/${encodeURIComponent(movieId)}/cover/auto`, { method: "POST", body: { version } });
+    if (coverDialogMovie?.id !== movieId) return;
+    if (generation === coverDialogGeneration) {
+      if (dialog.open) dialog.close();
+    }
     toast("已恢复自动封面");
-    await openMovie(movieId);
+    if (keepDetail && detailMovieId === movieId) await openMovie(movieId);
   } catch (error) {
+    if (coverDialogMovie?.id !== movieId) return;
+    if (error?.status === 409) {
+      await refreshCoverDialogAfterConflict(movieId, dialog);
+      return;
+    }
+    if (generation !== coverDialogGeneration) {
+      reportError(error);
+      return;
+    }
     q("#cover-dialog-status").textContent = error?.message || "恢复自动封面失败";
-    restore.disabled = false;
-    confirm.disabled = !coverDialogChoice;
+    restore.disabled = !coverDialogView?.manual;
+    confirm.disabled = !coverDialogReady;
     reportError(error);
   }
 }
@@ -2113,18 +2272,6 @@ function stepImagePreview(offset) {
 let detailMovie = null;
 let detailCoverView = null;
 
-function coverSourceLine(view) {
-  if (!view) return "封面来源未知";
-  const label = view.display_source_label || "来源未知";
-  if (view.display_status === "empty") return "暂无封面，可手动选择候选";
-  const status = view.display_status === "failed" ? " · 当前暂不可用" : view.display_status === "local" ? " · 本地旧封面" : "";
-  const fallback = view.saved_candidate_id && view.display_candidate_id && view.saved_candidate_id !== view.display_candidate_id;
-  if (fallback) {
-    return `当前显示：${label}${status} · 已保存：${view.saved_source_label || "来源未知"}（候选暂不可用）`;
-  }
-  return `封面：${label}${status} · ${view.manual ? "手动选择" : "自动选择"}`;
-}
-
 function coverLabelFromSource(source) {
   switch (String(source || "").toLowerCase()) {
     case "avfan":
@@ -2142,31 +2289,83 @@ function coverLabelFromSource(source) {
   }
 }
 
-async function refreshCoverSourceBadge(movie, view) {
-  if (!movie?.id) return;
+let detailCoverAbort = null;
+let detailCoverObjectURL = "";
+let detailCoverToken = 0;
+
+// cancelDetailCover aborts an in-flight poster download and releases the blob
+// the previous detail page displayed. A stale response must never paint over a
+// newly opened movie.
+function cancelDetailCover() {
+  detailCoverToken += 1;
+  if (detailCoverAbort) {
+    detailCoverAbort.abort();
+    detailCoverAbort = null;
+  }
+  if (detailCoverObjectURL) {
+    URL.revokeObjectURL(detailCoverObjectURL);
+    detailCoverObjectURL = "";
+  }
+}
+
+// loadDetailCover fetches the cover once and uses that same response for the
+// displayed image, the source line and the "original" preview. The server
+// reports the candidate that actually produced the bytes, so a fallback cannot
+// leave the original pointing at the failed first choice.
+async function loadDetailCover(movie, view, cover, sourceNode, coverButton) {
+  cancelDetailCover();
+  const token = detailCoverToken;
+  const controller = new AbortController();
+  detailCoverAbort = controller;
+  cover.classList.add("is-pending");
+  clear(cover);
+  cover.append(el("span", { className: "cover-loading", text: "封面加载中…" }));
+  coverButton.disabled = true;
   try {
     const response = await fetch(movieCoverURL(movie, "", view?.version || 0), {
-      method: "HEAD",
       credentials: "same-origin",
       cache: "no-store",
+      signal: controller.signal,
     });
-    if (detailMovie?.id !== movie.id) return;
-    const node = q("#movie-detail .detail-cover-source");
-    if (!node) return;
-    if (!response.ok) {
-      node.textContent = `封面暂不可用 · 已保存：${view?.saved_source_label || "来源未知"}`;
-      return;
-    }
+    if (token !== detailCoverToken || detailMovie?.id !== movie.id) return;
+    if (!response.ok) throw new Error("cover unavailable");
+    const blob = await response.blob();
+    if (token !== detailCoverToken || detailMovie?.id !== movie.id) return;
+    const objectURL = URL.createObjectURL(blob);
+    detailCoverObjectURL = objectURL;
+    cover.classList.remove("is-pending", "is-empty");
+    cover.classList.add("is-loaded");
+    clear(cover);
+    const image = el("img", { src: objectURL, alt: "当前封面" });
+    image.referrerPolicy = "no-referrer";
+    cover.append(image);
+    coverButton.dataset.originalUrl = objectURL;
+    coverButton.disabled = false;
     const source = coverLabelFromSource(response.headers.get("X-Cover-Source"));
     const fallback = response.headers.get("X-Cover-Fallback") === "1";
     const saved = view?.saved_source_label || "";
-    if (fallback && saved && saved !== source) {
-      node.textContent = `当前显示：${source}（候选暂不可用） · 已保存：${saved}`;
-      return;
+    if (sourceNode) {
+      if (fallback && saved && saved !== source) {
+        sourceNode.textContent = `当前显示：${source}（候选暂不可用） · 已保存：${saved}`;
+      } else if (view) {
+        sourceNode.textContent = `封面：${source} · ${view.manual ? "手动选择" : "自动选择"}`;
+      } else {
+        sourceNode.textContent = `封面：${source}`;
+      }
     }
-    node.textContent = `封面：${source} · ${view?.manual ? "手动选择" : "自动选择"}`;
-  } catch {
-    // A failed probe leaves the server-provided source line in place.
+  } catch (error) {
+    if (error?.name === "AbortError" || token !== detailCoverToken || detailMovie?.id !== movie.id) return;
+    cover.classList.remove("is-pending", "is-loaded");
+    cover.classList.add("is-empty");
+    clear(cover);
+    cover.append(el("span", { className: "cover-placeholder", text: movie.normalized_code || "SECAR" }));
+    coverButton.dataset.originalUrl = "";
+    coverButton.disabled = true;
+    if (sourceNode) {
+      sourceNode.textContent = view?.display_status === "empty"
+        ? "暂无封面，可在“更换封面”中选择候选"
+        : `封面暂不可用 · 已保存：${view?.saved_source_label || "来源未知"}`;
+    }
   }
 }
 
@@ -2179,23 +2378,24 @@ function renderMovieDetail(movie, resources, embyInLibrary = false, embyItems = 
   const hero = el("div", { className: "detail-hero" });
 
   const poster = el("div", { className: "detail-poster" });
-  const coverNode = createCover(
-    movieCoverURL(movie, "", coverView?.version || 0),
-    movie.normalized_code || "SECAR",
-    "cover detail-cover movie-poster",
-  );
+  const coverNode = el("div", { className: "cover detail-cover movie-poster is-pending" },
+    el("span", { className: "cover-loading", text: "封面加载中…" }));
+  coverNode.dataset.coverLabel = movie.normalized_code || "SECAR";
   const coverButton = el("button", {
     className: "detail-poster-open",
     type: "button",
     "aria-label": "查看当前封面原图",
     "aria-haspopup": "dialog",
+    disabled: "",
   }, coverNode);
   coverButton.addEventListener("click", () => {
-    const url = movieCoverURL(movie, coverView?.display_candidate_id || "", coverView?.version || 0);
-    if (url) openImagePreview([url], 0, coverButton, "封面原图");
+    const url = coverButton.dataset.originalUrl || "";
+    if (!url) return;
+    openImagePreview([url], 0, coverButton, "封面原图");
   });
   poster.append(coverButton);
-  poster.append(el("p", { className: "detail-cover-source", text: coverSourceLine(coverView), role: "note" }));
+  const coverSourceNode = el("p", { className: "detail-cover-source", text: "封面加载中…", role: "note" });
+  poster.append(coverSourceNode);
 
   const copy = el("div", { className: "detail-copy" });
   const codeRow = el("div", { className: "detail-code-row" });
@@ -2350,7 +2550,7 @@ function renderMovieDetail(movie, resources, embyInLibrary = false, embyItems = 
     javdbSection.append(head, body);
     content.append(javdbSection);
   }
-  void refreshCoverSourceBadge(movie, coverView);
+  void loadDetailCover(movie, coverView, coverNode, coverSourceNode, coverButton);
 }
 
 function renderDetailDescription(movie) {
@@ -7148,9 +7348,12 @@ function bindEvents() {
     if (event.target === coverDialog) coverDialog.close();
   });
   coverDialog.addEventListener("close", () => {
+    coverDialogGeneration += 1;
     coverDialogMovie = null;
     coverDialogView = null;
     coverDialogChoice = "";
+    coverDialogReady = false;
+    coverDialogPreviewToken += 1;
     q("#cover-confirm").disabled = true;
   });
   const imagePreviewDialog = q("#image-preview-dialog");

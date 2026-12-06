@@ -70,6 +70,9 @@ func (s *Server) movieCoverCandidates(w http.ResponseWriter, r *http.Request) {
 
 type coverSelectRequest struct {
 	CandidateID string `json:"candidate_id"`
+	// Version is the state version the console rendered. When present, a stale
+	// dialog cannot overwrite a newer choice made elsewhere.
+	Version *int64 `json:"version,omitempty"`
 }
 
 func (s *Server) selectMovieCover(w http.ResponseWriter, r *http.Request) {
@@ -82,9 +85,17 @@ func (s *Server) selectMovieCover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "candidate_required", "candidate_id is required")
 		return
 	}
-	view, err := s.App.SelectMovieCover(r.Context(), chi.URLParam(r, "id"), request.CandidateID)
+	view, err := s.App.SelectMovieCover(r.Context(), chi.URLParam(r, "id"), request.CandidateID, request.Version)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "cover_candidate_not_found", "cover candidate not found")
+		return
+	}
+	if errors.Is(err, app.ErrCoverCandidateUnusable) {
+		writeError(w, http.StatusUnprocessableEntity, "cover_candidate_unusable", "封面候选无法作为图片加载，原选择已保留")
+		return
+	}
+	if errors.Is(err, store.ErrConflict) {
+		writeError(w, http.StatusConflict, "cover_state_conflict", "封面已被其他操作更新，请重新打开候选面板")
 		return
 	}
 	if err != nil {
@@ -94,10 +105,25 @@ func (s *Server) selectMovieCover(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
+type coverRestoreRequest struct {
+	Version *int64 `json:"version,omitempty"`
+}
+
 func (s *Server) restoreMovieCover(w http.ResponseWriter, r *http.Request) {
-	view, err := s.App.RestoreAutomaticCover(r.Context(), chi.URLParam(r, "id"))
+	var request coverRestoreRequest
+	if r.ContentLength != 0 {
+		if err := decodeJSON(w, r, &request); err != nil {
+			writeRequestError(w, err, "invalid_json", "invalid cover restore request")
+			return
+		}
+	}
+	view, err := s.App.RestoreAutomaticCover(r.Context(), chi.URLParam(r, "id"), request.Version)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "movie_not_found", "movie not found")
+		return
+	}
+	if errors.Is(err, store.ErrConflict) {
+		writeError(w, http.StatusConflict, "cover_state_conflict", "封面已被其他操作更新，请重新打开候选面板")
 		return
 	}
 	if err != nil {
@@ -105,6 +131,18 @@ func (s *Server) restoreMovieCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// movieCoverCards resolves list posters in one batch so a page of cards does
+// not trigger a movie, candidate and state lookup per image.
+func (s *Server) movieCoverCards(w http.ResponseWriter, r *http.Request) {
+	ids := strings.Split(r.URL.Query().Get("ids"), ",")
+	cards, err := s.App.MovieCoverCards(r.Context(), ids)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"covers": cards})
 }
 
 func (s *Server) serveMovieCover(w http.ResponseWriter, r *http.Request) {

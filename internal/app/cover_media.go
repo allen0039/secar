@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,19 +13,33 @@ import (
 	"time"
 
 	"mgb-light/internal/cover"
+	"mgb-light/internal/covermeta"
 	"mgb-light/internal/discovery/javdbapi"
 	"mgb-light/internal/discovery/javdbguard"
 	"mgb-light/internal/domain"
+	"mgb-light/internal/store"
 )
 
 // ErrCoverUnavailable reports that no registered candidate could be fetched.
 // The original candidate records and the saved selection are left untouched.
 var ErrCoverUnavailable = errors.New("cover unavailable")
 
-// maxCoverAttempts bounds how many candidates one request may try. Each attempt
-// has its own upstream timeout, so a movie with many broken sources still
-// answers in bounded time.
-const maxCoverAttempts = 4
+// ErrCoverCandidateUnusable reports that an explicit selection named a
+// candidate whose image could not be validated. Saving it would leave the
+// movie pointing at a broken image, so the previous choice stays in place.
+var ErrCoverCandidateUnusable = errors.New("cover candidate is not usable")
+
+const (
+	// maxCoverAttempts bounds how many candidates one request may try. Each
+	// attempt has its own upstream timeout, so a movie with many broken sources
+	// still answers in bounded time.
+	maxCoverAttempts = 4
+	// coverRequestBudget bounds the whole request, including waiting for a
+	// download slot, the candidate attempts and any local fallback. Without it a
+	// queue of slow upstreams could hold an HTTP handler far longer than one
+	// upstream timeout.
+	coverRequestBudget = 30 * time.Second
+)
 
 type CoverCandidateView struct {
 	ID           string    `json:"id"`
@@ -49,7 +64,6 @@ type CoverSelectionView struct {
 	SavedCandidateID string               `json:"saved_candidate_id,omitempty"`
 	SavedSource      string               `json:"saved_source,omitempty"`
 	SavedSourceLabel string               `json:"saved_source_label,omitempty"`
-	DisplayCandidate string               `json:"display_candidate_id,omitempty"`
 	DisplaySource    string               `json:"display_source,omitempty"`
 	DisplayLabel     string               `json:"display_source_label,omitempty"`
 	DisplayStatus    string               `json:"display_status"`
@@ -69,6 +83,20 @@ type CoverMedia struct {
 	Fallback    bool
 	Selected    string
 	FromCache   bool
+}
+
+// MovieCoverCard is the minimal cover resolution a list card needs. The list
+// API resolves all visible cards in one query so opening a page cannot turn
+// into three database round-trips per poster.
+type MovieCoverCard struct {
+	MovieID     string `json:"movie_id"`
+	CandidateID string `json:"candidate_id,omitempty"`
+	Source      string `json:"source,omitempty"`
+	SourceLabel string `json:"source_label,omitempty"`
+	Status      string `json:"status"`
+	Version     int64  `json:"version,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Local       bool   `json:"local,omitempty"`
 }
 
 // firstCollectionImage returns the first usable image from a collected post so
@@ -91,8 +119,8 @@ func (a *App) registerCollectionCover(ctx context.Context, movieID string, post 
 	if rawURL == "" {
 		return
 	}
-	source := strings.ToLower(strings.TrimSpace(post.SourceID))
-	if source == "" {
+	source := covermeta.NormalizeSource(post.SourceID)
+	if source == "unknown" || covermeta.ImporterSource(source) {
 		source = "collection"
 	}
 	referer := ""
@@ -106,57 +134,148 @@ func (a *App) registerCollectionCover(ctx context.Context, movieID string, post 
 }
 
 // MovieCoverCandidates returns the provenance list and the saved/display
-// distinction. Opening this view never persists a preview choice.
+// distinction. It is deliberately read-only: opening the detail page or the
+// candidate panel must not create rows, not even for an older movie whose
+// cover predates the candidate table. A traceable legacy or screenshot URL is
+// offered as a transient candidate; only an explicit confirmation persists it.
 func (a *App) MovieCoverCandidates(ctx context.Context, movieID string) (*CoverSelectionView, error) {
-	movie, err := a.Store.MovieByID(ctx, movieID)
+	snapshot, err := a.Store.MovieCoverSnapshot(ctx, movieID)
 	if err != nil {
 		return nil, err
 	}
-	candidates, err := a.ensureCoverCandidates(ctx, *movie, true)
-	if err != nil {
-		return nil, err
+	candidates := a.coverCandidates(ctx, snapshot, true)
+	return a.coverSelectionView(snapshot, candidates), nil
+}
+
+// coverCandidates merges registered rows with the traceable URLs that are not
+// persisted yet: the movie's own cover_url (a legacy record) and, when the
+// panel asks, its screenshots. Merging is done by ID and URL so a legacy value
+// that is already covered by an import row is not offered twice.
+func (a *App) coverCandidates(ctx context.Context, snapshot *store.CoverSnapshot, withScreenshots bool) []domain.CoverCandidate {
+	if snapshot == nil {
+		return nil
 	}
-	state, err := a.Store.MovieCoverState(ctx, movie.ID)
-	if err != nil {
-		return nil, err
+	candidates := dedupeCoverCandidates(snapshot.Candidates, snapshot.State.ManualCandidateID)
+	seenID := make(map[string]bool, len(candidates))
+	seenURL := make(map[string]bool, len(candidates))
+	for _, candidate := range candidates {
+		seenID[candidate.ID] = true
+		seenURL[candidate.URL] = true
 	}
-	return a.coverSelectionView(*movie, candidates, state), nil
+	add := func(source, rawURL, referer, origin string, manualOnly bool) {
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" || cover.ValidateCoverURL(rawURL) != nil || seenURL[rawURL] {
+			return
+		}
+		candidate := domain.CoverCandidate{
+			ID: cover.CandidateID(source, rawURL), MovieID: snapshot.MovieID,
+			Source: source, URL: rawURL, Referer: referer,
+			Origin: origin, ManualOnly: manualOnly,
+		}
+		if seenID[candidate.ID] {
+			return
+		}
+		seenID[candidate.ID] = true
+		seenURL[rawURL] = true
+		candidates = append(candidates, candidate)
+	}
+	add(snapshot.Source, snapshot.CoverURL, snapshot.Referer, "legacy", false)
+	if withScreenshots {
+		for _, rawURL := range a.movieScreenshotURLs(ctx, snapshot.MovieID, snapshot.Metadata) {
+			add("screenshot", rawURL, snapshot.Referer, "manual", true)
+		}
+	}
+	return candidates
+}
+
+// dedupeCoverCandidates collapses stored rows that point at the same image.
+// A legacy row recorded under the import pipeline name and a newer row under
+// the real site can describe one URL; the panel should list it once. The saved
+// manual candidate is always kept, even when another row for the same URL has a
+// more specific source.
+func dedupeCoverCandidates(stored []domain.CoverCandidate, manualID string) []domain.CoverCandidate {
+	best := make(map[string]domain.CoverCandidate, len(stored))
+	order := make([]string, 0, len(stored))
+	for _, candidate := range stored {
+		previous, ok := best[candidate.URL]
+		if !ok {
+			order = append(order, candidate.URL)
+			best[candidate.URL] = candidate
+			continue
+		}
+		if previous.ID == manualID {
+			continue
+		}
+		if candidate.ID == manualID || betterCoverCandidate(candidate, previous) {
+			best[candidate.URL] = candidate
+		}
+	}
+	out := make([]domain.CoverCandidate, 0, len(order))
+	for _, rawURL := range order {
+		out = append(out, best[rawURL])
+	}
+	return out
+}
+
+func betterCoverCandidate(candidate, previous domain.CoverCandidate) bool {
+	candidateTier, previousTier := cover.SourceTier(candidate.Source), cover.SourceTier(previous.Source)
+	if candidateTier != previousTier {
+		return candidateTier > previousTier
+	}
+	if !candidate.CreatedAt.Equal(previous.CreatedAt) {
+		return candidate.CreatedAt.After(previous.CreatedAt)
+	}
+	return candidate.ID > previous.ID
+}
+
+// bounded to the same small set the manual picker has always shown.
+func (a *App) movieScreenshotURLs(ctx context.Context, movieID string, metadata map[string]any) []string {
+	urls := metadataStringList(metadata, "screenshots")
+	resources, err := a.Store.ResourcesForMovie(ctx, movieID)
+	if err == nil {
+		for _, resource := range resources {
+			urls = append(urls, metadataStringList(resource.Metadata, "import", "screenshots")...)
+		}
+	}
+	out := make([]string, 0, len(urls))
+	seen := map[string]bool{}
+	for _, rawURL := range urls {
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" || seen[rawURL] || cover.ValidateCoverURL(rawURL) != nil {
+			continue
+		}
+		seen[rawURL] = true
+		out = append(out, rawURL)
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
 }
 
 // coverSelectionView renders the saved selection separately from the image the
 // proxy can currently serve. When the saved candidate is known to have failed,
 // the display falls back to the next automatic candidate without rewriting the
 // manual choice.
-func (a *App) coverSelectionView(movie domain.Movie, candidates []domain.CoverCandidate, state domain.CoverState) *CoverSelectionView {
+func (a *App) coverSelectionView(snapshot *store.CoverSnapshot, candidates []domain.CoverCandidate) *CoverSelectionView {
 	view := &CoverSelectionView{
-		MovieID: movie.ID, Version: state.Version,
-		Selection: "auto", Manual: stateManual(state),
+		MovieID: snapshot.MovieID, Version: snapshot.State.Version,
+		Selection: "auto", Manual: stateManual(snapshot.State),
 		Candidates: []CoverCandidateView{},
 	}
 	if view.Manual {
 		view.Selection = "manual"
 	}
-	if strings.HasPrefix(strings.TrimSpace(movie.CoverURL), "/covers/") {
+	if strings.HasPrefix(strings.TrimSpace(snapshot.CoverURL), "/covers/") {
 		view.LocalCover = true
 	}
-	if len(candidates) == 0 {
-		view.DisplayStatus = "empty"
-		if view.LocalCover {
-			view.DisplayURL = movie.CoverURL
-			view.DisplaySource = "unknown"
-			view.DisplayLabel = cover.SourceLabel("unknown")
-			view.DisplayStatus = "local"
-		}
-		return view
-	}
-	ordered := orderCoverCandidates(candidates, state)
+	ordered := a.orderCoverCandidates(snapshot, candidates)
 	var selected, display *domain.CoverCandidate
 	if len(ordered) > 0 {
 		selected = &ordered[0]
 		display = selected
 		for index := range ordered {
-			candidate := ordered[index]
-			status, _ := a.CoverProxy.Status(movie.ID, candidate.ID)
+			status, _ := a.CoverProxy.Status(snapshot.MovieID, ordered[index].ID)
 			if status != "failed" {
 				display = &ordered[index]
 				break
@@ -164,29 +283,30 @@ func (a *App) coverSelectionView(movie domain.Movie, candidates []domain.CoverCa
 		}
 	}
 	if display == nil {
-		// Only manual-only candidates (screenshots) exist. None of them may be
-		// chosen automatically, so show the placeholder until the operator picks
-		// one explicitly.
+		// Nothing may be chosen automatically (only manual-only screenshots),
+		// or every automatic candidate is disabled or has failed.
 		view.DisplayStatus = "empty"
 		if view.LocalCover {
-			view.DisplayURL = movie.CoverURL
+			view.DisplayURL = snapshot.CoverURL
 			view.DisplaySource = "unknown"
 			view.DisplayLabel = cover.SourceLabel("unknown")
 			view.DisplayStatus = "local"
 		}
 	} else {
-		status, _ := a.CoverProxy.Status(movie.ID, display.ID)
-		view.DisplayCandidate = display.ID
+		status, _ := a.CoverProxy.Status(snapshot.MovieID, display.ID)
 		view.DisplaySource = display.Source
 		view.DisplayLabel = cover.SourceLabel(display.Source)
 		view.DisplayStatus = status
-		view.DisplayURL = coverProxyPath(movie.ID, "", state.Version)
+		// The no-candidate form lets the server apply the same precedence and
+		// fallback the view describes; the response headers then report the
+		// candidate that actually produced the bytes.
+		view.DisplayURL = coverProxyPath(snapshot.MovieID, "", snapshot.State.Version)
 		view.SavedCandidateID = selected.ID
 		view.SavedSource = selected.Source
 		view.SavedSourceLabel = cover.SourceLabel(selected.Source)
 	}
 	for _, candidate := range candidates {
-		itemStatus, itemMeta := a.CoverProxy.Status(movie.ID, candidate.ID)
+		itemStatus, itemMeta := a.CoverProxy.Status(snapshot.MovieID, candidate.ID)
 		width, height := candidate.Width, candidate.Height
 		if width <= 0 && itemMeta.Width > 0 {
 			width, height = itemMeta.Width, itemMeta.Height
@@ -198,8 +318,8 @@ func (a *App) coverSelectionView(movie domain.Movie, candidates []domain.CoverCa
 			ID: candidate.ID, Source: candidate.Source,
 			SourceLabel: cover.SourceLabel(candidate.Source), Status: itemStatus,
 			Width: width, Height: height,
-			ThumbnailURL: coverProxyPath(movie.ID, candidate.ID, state.Version),
-			OriginalURL:  coverProxyPath(movie.ID, candidate.ID, state.Version),
+			ThumbnailURL: coverProxyPath(snapshot.MovieID, candidate.ID, snapshot.State.Version),
+			OriginalURL:  coverProxyPath(snapshot.MovieID, candidate.ID, snapshot.State.Version),
 			ManualOnly:   candidate.ManualOnly,
 			Current:      display != nil && candidate.ID == display.ID,
 			Selected:     selected != nil && candidate.ID == selected.ID,
@@ -209,65 +329,139 @@ func (a *App) coverSelectionView(movie domain.Movie, candidates []domain.CoverCa
 	return view
 }
 
-// SelectMovieCover pins one registered candidate belonging to this movie.
-func (a *App) SelectMovieCover(ctx context.Context, movieID, candidateID string) (*CoverSelectionView, error) {
-	movie, err := a.Store.MovieByID(ctx, movieID)
+// MovieCoverCards resolves list-card posters in a single batch. It is
+// read-only and never registers a legacy or screenshot URL; a card without a
+// usable candidate simply receives no image.
+func (a *App) MovieCoverCards(ctx context.Context, movieIDs []string) (map[string]MovieCoverCard, error) {
+	snapshots, err := a.Store.MovieCoverSnapshots(ctx, movieIDs)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := a.Store.MovieCoverCandidate(ctx, movie.ID, candidateID); err != nil {
+	cards := make(map[string]MovieCoverCard, len(snapshots))
+	for movieID, snapshot := range snapshots {
+		candidates := a.coverCandidates(ctx, snapshot, false)
+		ordered := a.orderCoverCandidates(snapshot, candidates)
+		card := MovieCoverCard{MovieID: movieID, Version: snapshot.State.Version, Status: "empty"}
+		if len(ordered) == 0 {
+			if strings.HasPrefix(strings.TrimSpace(snapshot.CoverURL), "/covers/") {
+				card.Status = "local"
+				card.Local = true
+				card.URL = coverProxyPath(movieID, "", snapshot.State.Version)
+			}
+			cards[movieID] = card
+			continue
+		}
+		chosen := ordered[0]
+		chosenStatus, _ := a.CoverProxy.Status(movieID, chosen.ID)
+		for _, candidate := range ordered {
+			status, _ := a.CoverProxy.Status(movieID, candidate.ID)
+			if status != "failed" {
+				chosen, chosenStatus = candidate, status
+				break
+			}
+		}
+		card.CandidateID = chosen.ID
+		card.Source = chosen.Source
+		card.SourceLabel = cover.SourceLabel(chosen.Source)
+		card.Status = chosenStatus
+		card.URL = coverProxyPath(movieID, chosen.ID, snapshot.State.Version)
+		cards[movieID] = card
+	}
+	return cards, nil
+}
+
+// SelectMovieCover pins one candidate belonging to this movie. The image must
+// come back as a validated image before the choice is saved: a broken or
+// non-image candidate leaves the previous selection and version untouched.
+func (a *App) SelectMovieCover(ctx context.Context, movieID, candidateID string, expectedVersion *int64) (*CoverSelectionView, error) {
+	snapshot, err := a.Store.MovieCoverSnapshot(ctx, movieID)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := a.Store.SetMovieCoverManual(ctx, movie.ID, candidateID); err != nil {
+	candidates := a.coverCandidates(ctx, snapshot, true)
+	var chosen *domain.CoverCandidate
+	for index := range candidates {
+		if candidates[index].ID == candidateID {
+			chosen = &candidates[index]
+			break
+		}
+	}
+	if chosen == nil {
+		return nil, store.ErrNotFound
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, coverRequestBudget)
+	defer cancel()
+	if _, err := a.fetchCoverCandidate(checkCtx, snapshot.MovieID, *chosen, false); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCoverCandidateUnusable, err)
+	}
+	if _, err := a.Store.RegisterMovieCoverCandidate(ctx, snapshot.MovieID, *chosen); err != nil {
 		return nil, err
 	}
-	return a.MovieCoverCandidates(ctx, movie.ID)
+	if _, err := a.Store.SetMovieCoverManualIfVersion(ctx, snapshot.MovieID, chosen.ID, expectedVersion); err != nil {
+		return nil, err
+	}
+	return a.MovieCoverCandidates(ctx, snapshot.MovieID)
 }
 
 // RestoreAutomaticCover clears the manual pin and returns to precedence order.
-func (a *App) RestoreAutomaticCover(ctx context.Context, movieID string) (*CoverSelectionView, error) {
-	movie, err := a.Store.MovieByID(ctx, movieID)
-	if err != nil {
+func (a *App) RestoreAutomaticCover(ctx context.Context, movieID string, expectedVersion *int64) (*CoverSelectionView, error) {
+	if _, err := a.Store.MovieCoverSnapshot(ctx, movieID); err != nil {
 		return nil, err
 	}
-	if _, err := a.Store.ClearMovieCoverManual(ctx, movie.ID); err != nil {
+	if _, err := a.Store.ClearMovieCoverManualIfVersion(ctx, movieID, expectedVersion); err != nil {
 		return nil, err
 	}
-	return a.MovieCoverCandidates(ctx, movie.ID)
+	return a.MovieCoverCandidates(ctx, movieID)
 }
 
-// ServeMovieCover resolves one registered candidate and returns validated
-// image bytes. The client never supplies a URL, only a candidate id.
+// ServeMovieCover resolves one candidate and returns validated image bytes.
+// The client never supplies a URL, only a candidate id.
 func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) (*CoverMedia, error) {
-	movie, err := a.Store.MovieByID(ctx, movieID)
-	if err != nil {
-		return nil, err
-	}
-	candidates, err := a.ensureCoverCandidates(ctx, *movie, false)
-	if err != nil {
-		return nil, err
-	}
-	state, err := a.Store.MovieCoverState(ctx, movie.ID)
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(candidateID) != "" {
-		candidate, err := a.Store.MovieCoverCandidate(ctx, movie.ID, candidateID)
-		if err != nil {
+	ctx, cancel := context.WithTimeout(ctx, coverRequestBudget)
+	defer cancel()
+	candidateID = strings.TrimSpace(candidateID)
+	if candidateID != "" {
+		candidate, err := a.Store.MovieCoverCandidate(ctx, movieID, candidateID)
+		if err == nil {
+			// A candidate recorded by an older version can still carry the import
+			// pipeline name; resolve it before request headers are chosen, exactly
+			// as the read-only snapshot does for the panel.
+			if source := covermeta.NormalizeSource(candidate.Source); source == "momo" || source == "import" {
+				if snapshot, snapErr := a.Store.MovieCoverSnapshot(ctx, movieID); snapErr == nil {
+					candidate.Source = covermeta.ResolveImageSource(candidate.Source,
+						metadataValueString(snapshot.Metadata, "import", "source_site"),
+						metadataValueString(snapshot.Metadata, "import_source_site"))
+				}
+			}
+			return a.fetchCoverCandidate(ctx, movieID, *candidate, false)
+		}
+		if !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
-		return a.fetchCoverCandidate(ctx, movie.ID, *candidate, false)
-	}
-	if len(candidates) == 0 {
-		if media, ok := a.localCoverMedia(*movie); ok {
-			return media, nil
+		// The candidate may be the traceable legacy or screenshot URL that the
+		// panel showed before anything was persisted. Resolving it in memory
+		// keeps preview read-only; confirmation is what stores it.
+		snapshot, snapshotErr := a.Store.MovieCoverSnapshot(ctx, movieID)
+		if snapshotErr != nil {
+			return nil, snapshotErr
 		}
-		return nil, ErrCoverUnavailable
+		transient := a.coverCandidates(ctx, snapshot, true)
+		for index := range transient {
+			if transient[index].ID == candidateID {
+				return a.fetchCoverCandidate(ctx, movieID, transient[index], false)
+			}
+		}
+		return nil, err
 	}
-	ordered := orderCoverCandidates(candidates, state)
+	snapshot, err := a.Store.MovieCoverSnapshot(ctx, movieID)
+	if err != nil {
+		return nil, err
+	}
+	candidates := a.coverCandidates(ctx, snapshot, false)
+	ordered := a.orderCoverCandidates(snapshot, candidates)
 	if len(ordered) == 0 {
 		// Every candidate is manual-only and none has been chosen explicitly.
-		if media, ok := a.localCoverMedia(*movie); ok {
+		if media, ok := a.localCoverMedia(snapshot.MovieID, snapshot.CoverURL); ok {
 			return media, nil
 		}
 		return nil, ErrCoverUnavailable
@@ -275,17 +469,17 @@ func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) 
 	selectedID := ordered[0].ID
 	var lastErr error
 	for index := range ordered {
-		if index >= maxCoverAttempts {
+		if index >= maxCoverAttempts || ctx.Err() != nil {
 			break
 		}
 		candidate := ordered[index]
-		media, fetchErr := a.fetchCoverCandidate(ctx, movie.ID, candidate, candidate.ID != selectedID)
+		media, fetchErr := a.fetchCoverCandidate(ctx, snapshot.MovieID, candidate, candidate.ID != selectedID)
 		if fetchErr == nil {
 			return media, nil
 		}
 		lastErr = fetchErr
 	}
-	if media, ok := a.localCoverMedia(*movie); ok {
+	if media, ok := a.localCoverMedia(snapshot.MovieID, snapshot.CoverURL); ok {
 		media.Fallback = true
 		return media, nil
 	}
@@ -312,6 +506,20 @@ func stateManual(state domain.CoverState) bool {
 	return strings.TrimSpace(state.ManualCandidateID) != ""
 }
 
+// metadataValueString reads one nested string from decoded JSON metadata.
+func metadataValueString(metadata map[string]any, path ...string) string {
+	var current any = metadata
+	for _, key := range path {
+		object, ok := current.(map[string]any)
+		if !ok {
+			return ""
+		}
+		current = object[key]
+	}
+	text, _ := current.(string)
+	return text
+}
+
 func coverProxyPath(movieID, candidateID string, version int64) string {
 	path := "/api/movies/" + url.PathEscape(movieID) + "/cover"
 	query := url.Values{}
@@ -333,162 +541,92 @@ func strconvFormatInt(value int64) string {
 
 // orderCoverCandidates returns manual selection first, then automatic
 // precedence. Manual-only screenshot candidates are never selected
-// automatically.
-func orderCoverCandidates(candidates []domain.CoverCandidate, state domain.CoverState) []domain.CoverCandidate {
-	ordered := make([]domain.CoverCandidate, len(candidates))
-	copy(ordered, candidates)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		left, right := ordered[i], ordered[j]
-		if left.ID == state.ManualCandidateID {
+// automatically, JavDB candidates are ignored while the integration is
+// disabled, and a candidate known to have failed is tried after an untried one
+// of the same tier so a stale historical URL cannot push a working image out.
+func (a *App) orderCoverCandidates(snapshot *store.CoverSnapshot, candidates []domain.CoverCandidate) []domain.CoverCandidate {
+	if snapshot == nil {
+		return nil
+	}
+	javdbEnabled := true
+	if a != nil {
+		javdbEnabled = a.effectiveJavDBSettings().JavDBEnabled
+	}
+	type ranked struct {
+		candidate domain.CoverCandidate
+		status    string
+	}
+	items := make([]ranked, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.ManualOnly && candidate.ID != snapshot.State.ManualCandidateID {
+			continue
+		}
+		if !javdbEnabled && candidate.ID != snapshot.State.ManualCandidateID &&
+			covermeta.NormalizeSource(candidate.Source) == "javdb" {
+			continue
+		}
+		status := "unknown"
+		if a != nil && a.CoverProxy != nil {
+			status, _ = a.CoverProxy.Status(snapshot.MovieID, candidate.ID)
+		}
+		items = append(items, ranked{candidate: candidate, status: status})
+	}
+	statusRank := func(status string) int {
+		switch status {
+		case "ready":
+			return 0
+		case "unknown":
+			return 1
+		case "failed":
+			return 3
+		default:
+			return 2
+		}
+	}
+	tierOf := func(candidate domain.CoverCandidate) int {
+		tier := cover.SourceTier(candidate.Source)
+		// A movie that predates the candidate table has no recorded origin for
+		// the cover it already displays; SourceTier would put it at the untraceable
+		// floor and the first low-priority import would take the display away.
+		// The stored value is still the current cover, so give it imported-cover
+		// precedence while leaving AVFan and JavDB ahead of it.
+		if tier < cover.SourceTier("import") && candidate.URL == snapshot.CoverURL {
+			tier = cover.SourceTier("import")
+		}
+		return tier
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		left, right := items[i], items[j]
+		if left.candidate.ID == snapshot.State.ManualCandidateID &&
+			right.candidate.ID != snapshot.State.ManualCandidateID {
 			return true
 		}
-		if right.ID == state.ManualCandidateID {
+		if right.candidate.ID == snapshot.State.ManualCandidateID {
 			return false
 		}
-		leftTier, rightTier := cover.SourceTier(left.Source), cover.SourceTier(right.Source)
+		leftTier, rightTier := tierOf(left.candidate), tierOf(right.candidate)
 		if leftTier != rightTier {
 			return leftTier > rightTier
 		}
-		return left.CreatedAt.After(right.CreatedAt)
-	})
-	out := make([]domain.CoverCandidate, 0, len(ordered))
-	for _, candidate := range ordered {
-		if candidate.ManualOnly && candidate.ID != state.ManualCandidateID {
-			continue
+		if leftRank, rightRank := statusRank(left.status), statusRank(right.status); leftRank != rightRank {
+			return leftRank < rightRank
 		}
-		out = append(out, candidate)
+		leftCurrent := left.candidate.URL == snapshot.CoverURL
+		rightCurrent := right.candidate.URL == snapshot.CoverURL
+		if leftCurrent != rightCurrent {
+			return leftCurrent
+		}
+		return left.candidate.CreatedAt.After(right.candidate.CreatedAt)
+	})
+	out := make([]domain.CoverCandidate, 0, len(items))
+	for _, item := range items {
+		out = append(out, item.candidate)
 	}
 	return out
 }
 
-func (a *App) ensureCoverCandidates(ctx context.Context, movie domain.Movie, withScreenshots bool) ([]domain.CoverCandidate, error) {
-	candidates, err := a.Store.MovieCoverCandidates(ctx, movie.ID)
-	if err != nil {
-		return nil, err
-	}
-	if len(candidates) == 0 {
-		if candidate, ok := a.legacyCoverCandidate(movie); ok {
-			if _, err := a.Store.RegisterMovieCoverCandidate(ctx, movie.ID, candidate); err != nil {
-				return nil, err
-			}
-			candidates, err = a.Store.MovieCoverCandidates(ctx, movie.ID)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	if withScreenshots {
-		registered, err := a.registerScreenshotCandidates(ctx, movie, candidates)
-		if err != nil {
-			return nil, err
-		}
-		if registered {
-			candidates, err = a.Store.MovieCoverCandidates(ctx, movie.ID)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	return candidates, nil
-}
-
-func (a *App) legacyCoverCandidate(movie domain.Movie) (domain.CoverCandidate, bool) {
-	rawURL := strings.TrimSpace(movie.CoverURL)
-	if cover.ValidateCoverURL(rawURL) != nil {
-		return domain.CoverCandidate{}, false
-	}
-	source := coverSourceFromMovie(movie)
-	referer := ""
-	if parsed, err := url.Parse(strings.TrimSpace(movie.URL)); err == nil &&
-		(parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
-		referer = parsed.Scheme + "://" + parsed.Host + "/"
-	}
-	return domain.CoverCandidate{
-		Source: source, URL: rawURL, Referer: referer, Origin: "legacy",
-	}, true
-}
-
-func coverSourceFromMovie(movie domain.Movie) string {
-	for _, value := range []string{
-		metadataNestedString(movie.Metadata, "field_authorship", "cover_url"),
-		movie.SourceID,
-		metadataNestedString(movie.Metadata, "import", "source_site"),
-		metadataNestedString(movie.Metadata, "import_source_site"),
-	} {
-		normalized := strings.ToLower(strings.TrimSpace(value))
-		switch normalized {
-		case "avbase":
-			return "avfan"
-		case "javdbapi":
-			return "javdb"
-		case "", "legacy", "unknown":
-			continue
-		default:
-			return normalized
-		}
-	}
-	return "unknown"
-}
-
-func metadataNestedString(metadata map[string]any, path ...string) string {
-	var current any = metadata
-	for _, key := range path {
-		object, ok := current.(map[string]any)
-		if !ok {
-			return ""
-		}
-		current = object[key]
-	}
-	if text, ok := current.(string); ok {
-		return text
-	}
-	return ""
-}
-
-func (a *App) registerScreenshotCandidates(ctx context.Context, movie domain.Movie, candidates []domain.CoverCandidate) (bool, error) {
-	for _, candidate := range candidates {
-		if candidate.Source == "screenshot" {
-			return false, nil
-		}
-	}
-	urls := metadataStringList(movie.Metadata, "screenshots")
-	resources, err := a.Store.ResourcesForMovie(ctx, movie.ID)
-	if err == nil {
-		for _, resource := range resources {
-			urls = append(urls, metadataStringList(resource.Metadata, "import", "screenshots")...)
-		}
-	}
-	registered := false
-	seen := map[string]bool{}
-	count := 0
-	referer := ""
-	if parsed, err := url.Parse(strings.TrimSpace(movie.URL)); err == nil &&
-		(parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
-		referer = parsed.Scheme + "://" + parsed.Host + "/"
-	}
-	for _, rawURL := range urls {
-		rawURL = strings.TrimSpace(rawURL)
-		if rawURL == "" || seen[rawURL] || cover.ValidateCoverURL(rawURL) != nil {
-			continue
-		}
-		seen[rawURL] = true
-		if _, err := a.Store.RegisterMovieCoverCandidate(ctx, movie.ID, domain.CoverCandidate{
-			Source: "screenshot", URL: rawURL, Referer: referer,
-			Origin: "manual", ManualOnly: true,
-		}); err != nil {
-			return registered, err
-		}
-		registered = true
-		count++
-		if count >= 8 {
-			break
-		}
-	}
-	return registered, nil
-}
-
-func (a *App) localCoverMedia(movie domain.Movie) (*CoverMedia, bool) {
-	raw := strings.TrimSpace(movie.CoverURL)
+func (a *App) localCoverMedia(movieID, coverURL string) (*CoverMedia, bool) {
+	raw := strings.TrimSpace(coverURL)
 	if !strings.HasPrefix(raw, "/covers/") {
 		return nil, false
 	}
@@ -511,7 +649,10 @@ func (a *App) localCoverMedia(movie domain.Movie) (*CoverMedia, bool) {
 	}, true
 }
 
-// coverRequestHeaders sends a page referer and only same-site credentials.
+// coverRequestHeaders sends a page referer and only same-site credentials. A
+// cookie is attached only when both the configured origin and the image URL
+// are explicitly HTTPS: a plaintext image must not receive a session cookie,
+// and an unconfigured source never does.
 func (a *App) coverRequestHeaders(source, referer, rawURL string) map[string]string {
 	settings := a.Integrations.Settings()
 	baseURL := strings.TrimSpace(referer)
@@ -527,7 +668,7 @@ func (a *App) coverRequestHeaders(source, referer, rawURL string) map[string]str
 			baseURL = strings.TrimRight(settings.JavDBBaseURL, "/") + "/"
 		}
 		cookie = settings.JavDBCookie
-	case "sehuatang":
+	case "sehuatang", "agaghhh", "x1080":
 		if strings.TrimSpace(settings.SehuatangBaseURL) != "" {
 			baseURL = strings.TrimRight(settings.SehuatangBaseURL, "/") + "/"
 		}
@@ -537,10 +678,15 @@ func (a *App) coverRequestHeaders(source, referer, rawURL string) map[string]str
 	if strings.TrimSpace(baseURL) != "" {
 		headers["Referer"] = baseURL
 	}
-	if strings.TrimSpace(cookie) != "" && sameOriginHost(rawURL, baseURL) {
+	if strings.TrimSpace(cookie) != "" && sameOriginHost(rawURL, baseURL) && httpsOrigin(rawURL) && httpsOrigin(baseURL) {
 		headers["Cookie"] = cookie
 	}
 	return headers
+}
+
+func httpsOrigin(rawURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	return err == nil && strings.EqualFold(parsed.Scheme, "https") && parsed.Hostname() != ""
 }
 
 func sameOriginHost(rawURL, baseURL string) bool {
@@ -562,13 +708,26 @@ func sameOriginHost(rawURL, baseURL string) bool {
 // repairCoverCandidates records the existing cover and asks JavDB for one
 // fill-only candidate when available. Existing manual choices are never
 // changed and no generated or screenshot image is accepted automatically.
+// Unlike the read-only views, an explicit repair may persist the legacy cover
+// so the movie keeps a usable candidate after the upgrade.
 func (a *App) repairCoverCandidates(ctx context.Context, movie *domain.Movie, javdbBudget *int) (*CoverMedia, error) {
-	if _, err := a.ensureCoverCandidates(ctx, *movie, false); err != nil {
-		return nil, err
-	}
-	candidates, err := a.Store.MovieCoverCandidates(ctx, movie.ID)
+	snapshot, err := a.Store.MovieCoverSnapshot(ctx, movie.ID)
 	if err != nil {
 		return nil, err
+	}
+	candidates := a.coverCandidates(ctx, snapshot, false)
+	for _, candidate := range candidates {
+		if candidate.Origin == "legacy" {
+			if _, err := a.Store.RegisterMovieCoverCandidate(ctx, movie.ID, candidate); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(candidates) > len(snapshot.Candidates) {
+		if refreshed, err := a.Store.MovieCoverSnapshot(ctx, movie.ID); err == nil {
+			snapshot = refreshed
+			candidates = a.coverCandidates(ctx, snapshot, false)
+		}
 	}
 	hasAVFan := false
 	for _, candidate := range candidates {
@@ -596,9 +755,9 @@ func (a *App) repairCoverCandidates(ctx context.Context, movie *domain.Movie, ja
 				}); err != nil {
 					return nil, err
 				}
-				candidates, err = a.Store.MovieCoverCandidates(ctx, movie.ID)
-				if err != nil {
-					return nil, err
+				if refreshed, err := a.Store.MovieCoverSnapshot(ctx, movie.ID); err == nil {
+					snapshot = refreshed
+					candidates = a.coverCandidates(ctx, snapshot, false)
 				}
 			}
 		}
@@ -606,14 +765,10 @@ func (a *App) repairCoverCandidates(ctx context.Context, movie *domain.Movie, ja
 	if len(candidates) == 0 {
 		return nil, ErrCoverUnavailable
 	}
-	state, err := a.Store.MovieCoverState(ctx, movie.ID)
-	if err != nil {
-		return nil, err
-	}
-	ordered := orderCoverCandidates(candidates, state)
+	ordered := a.orderCoverCandidates(snapshot, candidates)
 	var lastErr error
 	for index := range ordered {
-		if index >= maxCoverAttempts {
+		if index >= maxCoverAttempts || ctx.Err() != nil {
 			break
 		}
 		media, fetchErr := a.fetchCoverCandidate(ctx, movie.ID, ordered[index], index > 0)

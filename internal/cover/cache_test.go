@@ -60,3 +60,27 @@ func TestMediaCacheRejectsEmptyPut(t *testing.T) {
 		t.Fatal("empty image was cached")
 	}
 }
+
+func TestMediaCacheCountsFirstWriteOnceAndOverwriteByDelta(t *testing.T) {
+	cache := NewMediaCache(t.TempDir())
+	if _, err := cache.Put("movie", "candidate", "image/jpeg", 4, 6, []byte("123456")); err != nil {
+		t.Fatal(err)
+	}
+	if cache.total != 6 {
+		t.Fatalf("first write counted %d bytes, want 6", cache.total)
+	}
+	if _, err := cache.Put("movie", "candidate", "image/jpeg", 4, 6, []byte("123")); err != nil {
+		t.Fatal(err)
+	}
+	if cache.total != 3 {
+		t.Fatalf("overwrite left total at %d, want 3", cache.total)
+	}
+	// A fresh process indexes the same key once, not once per writer.
+	reloaded := NewMediaCache(cache.Dir)
+	if _, err := reloaded.Put("movie", "candidate", "image/jpeg", 4, 6, []byte("12345")); err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.total != 5 {
+		t.Fatalf("reloaded cache total = %d, want 5", reloaded.total)
+	}
+}
