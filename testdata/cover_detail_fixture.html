@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SECAR 封面与详情视觉样本</title>
+  <link rel="stylesheet" href="../web/console/app.css">
+  <style>
+    .fixture-page { max-width: 1180px; margin: 0 auto; padding: 28px 20px 72px; display: grid; gap: 26px; }
+    .fixture-page > h1 { margin: 0; font-size: 1.25rem; }
+    .fixture-note { margin: 0; color: var(--muted); font-size: .8rem; line-height: 1.6; }
+    .fixture-panel { padding: 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+    .fixture-caption { margin: 0 0 12px; color: var(--muted); font-size: .74rem; letter-spacing: .08em; text-transform: uppercase; }
+    .fixture-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .fixture-chips { display: flex; flex-wrap: wrap; gap: .38rem; }
+    .fixture-candidate { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: .7rem; align-items: center; padding: .55rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-soft); }
+    .fixture-candidate.is-current { border-color: var(--accent); }
+    .fixture-candidate img { width: 72px; aspect-ratio: 2 / 3; object-fit: contain; border-radius: 8px; background: var(--surface-soft); }
+    .fixture-candidate small { display: block; color: var(--muted); font-size: .7rem; }
+    .cover-badge { padding: .12rem .4rem; border-radius: 999px; background: var(--accent-tint); color: var(--accent); font-size: .68rem; }
+    .cover-badge.is-saved { background: var(--success-tint); color: var(--success); }
+    @media (max-width: 720px) { .fixture-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main class="fixture-page">
+    <h1>SECAR 封面与详情合成样本</h1>
+    <p class="fixture-note">用 1280px 与 390px 视口分别打开本页即可对照桌面与移动布局；封面分别覆盖竖版 600×900、横版 1280×720 与剧照 640×360，简介覆盖长文与短文。本页只用于人工/截图核对，不进入控制台路由。</p>
+
+    <section class="fixture-panel">
+      <p class="fixture-caption">详情 · 竖版封面 + 长简介 + 折叠演员/标签</p>
+      <div class="detail-hero">
+        <div class="detail-poster">
+          <button class="detail-poster-open" type="button" aria-label="查看当前封面原图" aria-haspopup="dialog">
+            <div class="cover detail-cover movie-poster is-loaded">
+              <img alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MDAiIGhlaWdodD0iOTAwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM0RjZERjUiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxODIyMzUiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNjAwIiBoZWlnaHQ9IjkwMCIgZmlsbD0idXJsKCNnKSIvPjxjaXJjbGUgY3g9IjMwMCIgY3k9IjMzMCIgcj0iMTUwIiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIwLjE0Ii8+PHRleHQgeD0iMzAwIiB5PSIzNDAiIGZpbGw9IiNmZmZmZmYiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjQ0IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj5QT1JUUkFJVDwvdGV4dD48dGV4dCB4PSIzMDAiIHk9IjM5NCIgZmlsbD0iI2ZmZmZmZiIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMjYiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjYwMCB4IDkwMDwvdGV4dD48cmVjdCB4PSI2MCIgeT0iNzAwIiB3aWR0aD0iNDgwIiBoZWlnaHQ9IjgiIHJ4PSI0IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIwLjUiLz48cmVjdCB4PSI2MCIgeT0iNzM2IiB3aWR0aD0iMzIwIiBoZWlnaHQ9IjgiIHJ4PSI0IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIwLjMiLz48L3N2Zz4=">
+            </div>
+          </button>
+          <p class="detail-cover-source" role="note">封面：AVFan · 自动选择</p>
+        </div>
+        <div class="detail-copy">
+          <div class="detail-code-row">
+            <span class="detail-code">SECAR-001</span>
+            <span class="status-badge succeeded">Emby 已入库</span>
+          </div>
+          <h2 id="fixture-title">竖版封面样本：季风与长夜</h2>
+          <p class="detail-rating">★ 4.6 · 128 人评分</p>
+          <div class="meta-grid">
+            <div class="meta-item"><span>发行日期</span><b>2025-11-02</b></div>
+            <div class="meta-item"><span>片商</span><b>SECAR Studio</b></div>
+            <div class="meta-item"><span>系列</span><b>长夜系列</b></div>
+            <div class="meta-item"><span>时长</span><b>128 分钟</b></div>
+            <div class="meta-item"><span>资源数量</span><b>3</b></div>
+          </div>
+          <div class="detail-actions">
+            <button class="button primary" type="button">追片 / 订阅此片</button>
+            <button class="button subtle" type="button" aria-haspopup="dialog">更换封面</button>
+            <details class="popover-menu detail-more">
+              <summary class="button subtle popover-trigger"><span>更多</span></summary>
+              <div class="popover-menu-panel">
+                <button class="menu-item" type="button">订阅片商 · SECAR Studio</button>
+                <button class="menu-item" type="button">订阅系列 · 长夜系列</button>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+      <section class="detail-section detail-description-section">
+        <h3>简介</h3>
+        <p class="detail-description is-clamped">这是一段用于验证折叠行为的长简介。它需要在较窄的详情列中超过四行，从而显示“展开简介”按钮；展开后描述应占满内容宽度并完整呈现，不再受行数裁剪。样本同时覆盖中文与 English mixed text、标点、数字 1234567890，以及连续的长句，以便观察桌面与移动视口下的行高、字距与可读性。第三句继续补充语境，确保这段文字在任何常见桌面宽度下都稳定超过四行。第四句用于防止字体渲染差异导致测量不足。第五句同样用于增加长度，保证截图对照时折叠与展开的差异清晰可见。</p>
+        <button class="text-button detail-description-toggle" type="button" aria-expanded="false">展开简介</button>
+      </section>
+      <section class="detail-section">
+        <h3>演员（12）</h3>
+        <div class="performer-row fixture-chips">
+          <span class="performer-chip"><button class="tag tag-button performer-name" type="button">演员一</button><button class="performer-subscribe" type="button">订阅</button></span>
+          <span class="performer-chip"><button class="tag tag-button performer-name" type="button">演员二</button><button class="performer-subscribe" type="button">订阅</button></span>
+          <span class="performer-chip"><button class="tag tag-button performer-name" type="button">演员三</button><button class="performer-subscribe" type="button">订阅</button></span>
+          <span class="performer-chip"><button class="tag tag-button performer-name" type="button">演员四</button><button class="performer-subscribe" type="button">订阅</button></span>
+          <span class="performer-chip"><button class="tag tag-button performer-name" type="button">演员五</button><button class="performer-subscribe" type="button">订阅</button></span>
+          <span class="performer-chip"><button class="tag tag-button performer-name" type="button">演员六</button><button class="performer-subscribe" type="button">订阅</button></span>
+          <span class="performer-chip"><button class="tag tag-button performer-name" type="button">演员七</button><button class="performer-subscribe" type="button">订阅</button></span>
+          <span class="performer-chip"><button class="tag tag-button performer-name" type="button">演员八</button><button class="performer-subscribe" type="button">订阅</button></span>
+        </div>
+        <button class="text-button performer-toggle" type="button" aria-expanded="false">显示全部 12 位演员</button>
+      </section>
+      <section class="detail-section">
+        <h3>标签</h3>
+        <div class="tag-row fixture-chips">
+          <button class="tag tag-button" type="button">标签一</button>
+          <button class="tag tag-button" type="button">标签二</button>
+          <button class="tag tag-button" type="button">标签三</button>
+          <button class="tag tag-button" type="button">标签四</button>
+          <button class="tag tag-button" type="button">标签五</button>
+          <button class="tag tag-button" type="button">标签六</button>
+          <button class="tag tag-button" type="button">标签七</button>
+          <button class="tag tag-button" type="button">标签八</button>
+          <button class="tag tag-button" type="button">标签九</button>
+          <button class="tag tag-button" type="button">标签十</button>
+        </div>
+        <button class="text-button tag-toggle" type="button" aria-expanded="false">展开全部 14 个标签</button>
+      </section>
+    </section>
+
+    <section class="fixture-panel">
+      <p class="fixture-caption">详情 · 横版封面（letterbox 完整显示）+ 短简介</p>
+      <div class="detail-hero">
+        <div class="detail-poster">
+          <button class="detail-poster-open" type="button" aria-label="查看当前封面原图" aria-haspopup="dialog">
+            <div class="cover detail-cover movie-poster is-loaded">
+              <img alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgwIiBoZWlnaHQ9IjcyMCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMTZBMzdBIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMGYzZDRhIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjEyODAiIGhlaWdodD0iNzIwIiBmaWxsPSJ1cmwoI2cpIi8+PGNpcmNsZSBjeD0iODgwIiBjeT0iMzAwIiByPSIyMjAiIGZpbGw9IiNmZmZmZmYiIG9wYWNpdHk9IjAuMTIiLz48dGV4dCB4PSI2NDAiIHk9IjM3MCIgZmlsbD0iI2ZmZmZmZiIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iNjQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPkxBTkRTQ0FQRTwvdGV4dD48dGV4dCB4PSI2NDAiIHk9IjQzNiIgZmlsbD0iI2ZmZmZmZiIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMzIiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjEyODAgeCA3MjA8L3RleHQ+PC9zdmc+">
+            </div>
+          </button>
+          <p class="detail-cover-source" role="note">当前显示：x1080（候选暂不可用） · 已保存：AVFan</p>
+        </div>
+        <div class="detail-copy">
+          <div class="detail-code-row"><span class="detail-code">SECAR-002</span></div>
+          <h2>横版封面样本：候补与兜底</h2>
+          <p class="detail-rating">★ 3.9</p>
+          <div class="detail-actions">
+            <button class="button primary" type="button">追片 / 订阅此片</button>
+            <button class="button subtle" type="button" aria-haspopup="dialog">更换封面</button>
+          </div>
+        </div>
+      </div>
+      <section class="detail-section detail-description-section">
+        <h3>简介</h3>
+        <p class="detail-description is-clamped">这是一段较短的简介，只有两行左右，因此不应出现“展开简介”按钮。</p>
+      </section>
+    </section>
+
+    <section class="fixture-panel">
+      <p class="fixture-caption">影片列表 · 统一 2:3 海报框</p>
+      <div class="fixture-grid">
+        <article class="movie-card" tabindex="0">
+          <div class="cover movie-poster is-loaded">
+            <img alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MDAiIGhlaWdodD0iOTAwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM0RjZERjUiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxODIyMzUiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNjAwIiBoZWlnaHQ9IjkwMCIgZmlsbD0idXJsKCNnKSIvPjxjaXJjbGUgY3g9IjMwMCIgY3k9IjMzMCIgcj0iMTUwIiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIwLjE0Ii8+PHRleHQgeD0iMzAwIiB5PSIzNDAiIGZpbGw9IiNmZmZmZmYiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjQ0IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj5QT1JUUkFJVDwvdGV4dD48dGV4dCB4PSIzMDAiIHk9IjM5NCIgZmlsbD0iI2ZmZmZmZiIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMjYiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjYwMCB4IDkwMDwvdGV4dD48L3N2Zz4=">
+          </div>
+          <div class="movie-footer"><span class="rating">★ 4.6</span><span class="movie-meta">2025-11-02</span></div>
+        </article>
+        <article class="movie-card" tabindex="0">
+          <div class="cover movie-poster is-loaded">
+            <img alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgwIiBoZWlnaHQ9IjcyMCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMTZBMzdBIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMGYzZDRhIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjEyODAiIGhlaWdodD0iNzIwIiBmaWxsPSJ1cmwoI2cpIi8+PHRleHQgeD0iNjQwIiB5PSIzNzAiIGZpbGw9IiNmZmZmZmYiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjY0IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj5MQU5EU0NBUEU8L3RleHQ+PC9zdmc+">
+          </div>
+          <div class="movie-footer"><span class="rating">★ 3.9</span><span class="movie-meta">2025-10-18</span></div>
+        </article>
+        <article class="movie-card" tabindex="0">
+          <div class="cover movie-poster is-empty"><span class="cover-placeholder">SECAR-003</span></div>
+          <div class="movie-footer"><span class="rating"></span><span class="movie-meta">暂无封面占位</span></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="fixture-panel">
+      <p class="fixture-caption">更换封面对话框 · 候选来源 / 尺寸 / 当前选择 / 加载失败</p>
+      <div class="cover-dialog-body" style="padding: 0; max-height: none;">
+        <div class="cover-preview-pane">
+          <div class="cover-preview-frame">
+            <img alt="当前封面预览" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MDAiIGhlaWdodD0iOTAwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM0RjZERjUiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxODIyMzUiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNjAwIiBoZWlnaHQ9IjkwMCIgZmlsbD0idXJsKCNnKSIvPjx0ZXh0IHg9IjMwMCIgeT0iNDUwIiBmaWxsPSIjZmZmZmZmIiBmb250LWZhbWlseT0ic2Fucy1zZXJpZiIgZm9udC1zaXplPSI0NCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+UFJFVklFVzwvdGV4dD48L3N2Zz4=">
+          </div>
+          <p class="cover-preview-meta">预览：AVFan · 600×900 · 已加载（未保存）</p>
+        </div>
+        <div class="cover-candidate-list" role="group" aria-label="可用封面候选">
+          <div class="fixture-candidate is-current">
+            <img alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MDAiIGhlaWdodD0iOTAwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM0RjZERjUiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxODIyMzUiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNjAwIiBoZWlnaHQ9IjkwMCIgZmlsbD0idXJsKCNnKSIvPjxjaXJjbGUgY3g9IjMwMCIgY3k9IjMzMCIgcj0iMTUwIiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIwLjE0Ii8+PHRleHQgeD0iMzAwIiB5PSIzNDAiIGZpbGw9IiNmZmZmZmYiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjQ0IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj5QT1JUUkFJVDwvdGV4dD48dGV4dCB4PSIzMDAiIHk9IjM5NCIgZmlsbD0iI2ZmZmZmZiIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMjYiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjYwMCB4IDkwMDwvdGV4dD48cmVjdCB4PSI2MCIgeT0iNzAwIiB3aWR0aD0iNDgwIiBoZWlnaHQ9IjgiIHJ4PSI0IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIwLjUiLz48cmVjdCB4PSI2MCIgeT0iNzM2IiB3aWR0aD0iMzIwIiBoZWlnaHQ9IjgiIHJ4PSI0IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIwLjMiLz48L3N2Zz4=">
+            <span><b>AVFan</b><small>600×900 · 已加载</small></span>
+            <span><span class="cover-badge is-saved">已保存</span> <span class="cover-badge">当前显示</span></span>
+          </div>
+          <div class="fixture-candidate">
+            <img alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgwIiBoZWlnaHQ9IjcyMCI+PHJlY3Qgd2lkdGg9IjEyODAiIGhlaWdodD0iNzIwIiBmaWxsPSIjMTZBMzdBIi8+PC9zdmc+">
+            <span><b>JavDB</b><small>1280×720 · 待加载</small></span>
+            <span></span>
+          </div>
+          <div class="fixture-candidate">
+            <img alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NDAiIGhlaWdodD0iMzYwIj48cmVjdCB3aWR0aD0iNjQwIiBoZWlnaHQ9IjM2MCIgZmlsbD0iIzhiNWNmNiIvPjwvc3ZnPg==">
+            <span><b>剧照</b><small>640×360 · 仅手动可用</small></span>
+            <span></span>
+          </div>
+          <div class="fixture-candidate">
+            <img alt="" style="opacity:.35" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MDAiIGhlaWdodD0iOTAwIj48cmVjdCB3aWR0aD0iNjAwIiBoZWlnaHQ9IjkwMCIgZmlsbD0iI2M5Y2VkNSIvPjwvc3ZnPg==">
+            <span><b>色花堂</b><small>这张候选暂时无法加载</small></span>
+            <span><span class="cover-badge">加载失败</span></span>
+          </div>
+        </div>
+      </div>
+      <div class="cover-dialog-actions" style="padding-bottom: 0;">
+        <p class="fine-print">预览和关闭不会保存；只有确认后才会更换封面。</p>
+        <div class="cover-dialog-buttons">
+          <button class="button subtle" type="button">恢复自动</button>
+          <button class="button primary" type="button">确认使用此封面</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="fixture-panel">
+      <p class="fixture-caption">失败与占位反馈</p>
+      <div class="fixture-grid">
+        <div class="cover-preview-frame"><p class="cover-preview-error">当前封面暂不可用，可在右侧选择其他候选。</p></div>
+        <div class="cover movie-poster is-empty"><span class="cover-placeholder">SECAR-004</span></div>
+        <p class="notice is-warn">候选读取失败，可稍后重试；原有封面不会被修改。</p>
+      </div>
+    </section>
+  </main>
+  <script>
+    for (const button of document.querySelectorAll(".detail-description-toggle")) {
+      button.addEventListener("click", () => {
+        const paragraph = button.previousElementSibling;
+        const expanded = paragraph.classList.toggle("is-expanded");
+        paragraph.classList.toggle("is-clamped", !expanded);
+        button.textContent = expanded ? "收起简介" : "展开简介";
+        button.setAttribute("aria-expanded", String(expanded));
+      });
+    }
+  </script>
+</body>
+</html>

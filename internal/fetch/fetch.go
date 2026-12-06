@@ -58,6 +58,11 @@ type Request struct {
 	// release does not change redirect behaviour for ordinary sources that were
 	// already following redirects before the Telegram hardening landed.
 	ProtectRedirect bool
+	// URLGuard validates the initial target and every redirect hop before a
+	// request is sent. Returning an error aborts the request, which lets image
+	// proxying refuse private, loopback and link-local targets even when an
+	// upstream redirects to one.
+	URLGuard func(context.Context, *url.URL) error
 	// MaxBodyBytes, when positive, overrides the source body limit for
 	// this request only. It lets a large one-off download (for example a
 	// Telegram CSV) use a bigger bound without widening every Telegram call.
@@ -397,6 +402,12 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, lease.timeout)
 	defer cancel()
+	if req.URLGuard != nil {
+		parsed, parseErr := url.Parse(req.URL)
+		if parseErr != nil || req.URLGuard(requestCtx, parsed) != nil {
+			return result(nil, &Error{Kind: NetworkError, Message: "request target rejected"})
+		}
+	}
 	method := req.Method
 	if method == "" {
 		method = http.MethodGet
@@ -429,6 +440,11 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 			}
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
+			}
+			if req.URLGuard != nil {
+				if guardErr := req.URLGuard(requestCtx, next.URL); guardErr != nil {
+					return guardErr
+				}
 			}
 			if !req.ProtectRedirect && !telegramRequest(req) {
 				// Legacy redirect handling for ordinary sources: this release

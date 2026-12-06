@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mgb-light/internal/config"
+	"mgb-light/internal/cover"
 	"mgb-light/internal/delivery/cd2"
 	qbittorrent "mgb-light/internal/delivery/qbittorrent"
 	"mgb-light/internal/discovery/avfan"
@@ -63,6 +64,9 @@ type App struct {
 	Fetcher      *fetch.Fetcher
 	Integrations *integrations.Manager
 	Tasks        *tasks.Manager
+	// CoverProxy is the same-origin image pipeline for movie covers. It only
+	// ever fetches a registered candidate, never a client-supplied URL.
+	CoverProxy *cover.Proxy
 
 	javdbGuardMu        sync.Mutex
 	javdbGuard          *javdbguard.Guard
@@ -147,6 +151,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	// reads live integration settings on every solve, so later saves take effect
 	// without a restart.
 	application.EnableFlareSolverr()
+	application.CoverProxy = &cover.Proxy{
+		Fetcher: fetcher,
+		Cache:   cover.NewMediaCache(filepath.Join(cfg.App.DataDir, "cover-cache")),
+		Headers: application.coverRequestHeaders,
+	}
 	return application, nil
 }
 
@@ -378,6 +387,7 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 			found, lookupErr := a.Store.MovieByCode(ctx, parsed.Code)
 			if lookupErr == nil {
 				movie = found
+				a.registerCollectionCover(ctx, movie.ID, parsed.Post)
 				for resourceIndex := range parsed.Resources {
 					parsed.Resources[resourceIndex].MovieID = movie.ID
 				}
@@ -392,6 +402,7 @@ func (a *App) syncSehuatangRange(ctx context.Context, fixtureManifest string, pa
 					SourceID:       sehuatang.SourceID,
 					ExternalID:     parsed.Post.ExternalID,
 					URL:            parsed.Post.URL,
+					CoverURL:       firstCollectionImage(parsed.Post),
 				}
 				if err := a.Store.UpsertMovie(ctx, movie); err != nil {
 					return err

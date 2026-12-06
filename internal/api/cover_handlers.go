@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"mgb-light/internal/app"
 	"mgb-light/internal/store"
 	"mgb-light/internal/tasks"
 )
@@ -17,6 +18,10 @@ func (s *Server) repairMovieCover(w http.ResponseWriter, r *http.Request) {
 	result, err := s.App.RepairMovieCover(r.Context(), chi.URLParam(r, "id"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "movie_not_found", "movie not found")
+		return
+	}
+	if errors.Is(err, app.ErrCoverUnavailable) {
+		writeError(w, http.StatusUnprocessableEntity, "cover_unavailable", "没有可用的封面候选，原有记录已保留")
 		return
 	}
 	if err != nil {
@@ -48,6 +53,94 @@ func (s *Server) repairCovers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, operation)
+}
+
+func (s *Server) movieCoverCandidates(w http.ResponseWriter, r *http.Request) {
+	view, err := s.App.MovieCoverCandidates(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "movie_not_found", "movie not found")
+		return
+	}
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+type coverSelectRequest struct {
+	CandidateID string `json:"candidate_id"`
+}
+
+func (s *Server) selectMovieCover(w http.ResponseWriter, r *http.Request) {
+	var request coverSelectRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeRequestError(w, err, "invalid_json", "invalid cover selection request")
+		return
+	}
+	if strings.TrimSpace(request.CandidateID) == "" {
+		writeError(w, http.StatusBadRequest, "candidate_required", "candidate_id is required")
+		return
+	}
+	view, err := s.App.SelectMovieCover(r.Context(), chi.URLParam(r, "id"), request.CandidateID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "cover_candidate_not_found", "cover candidate not found")
+		return
+	}
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) restoreMovieCover(w http.ResponseWriter, r *http.Request) {
+	view, err := s.App.RestoreAutomaticCover(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "movie_not_found", "movie not found")
+		return
+	}
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) serveMovieCover(w http.ResponseWriter, r *http.Request) {
+	media, err := s.App.ServeMovieCover(r.Context(), chi.URLParam(r, "id"), strings.TrimSpace(r.URL.Query().Get("candidate")))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "cover_candidate_not_found", "cover candidate not found")
+		return
+	}
+	if errors.Is(err, app.ErrCoverUnavailable) {
+		writeError(w, http.StatusNotFound, "cover_unavailable", "cover unavailable")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "cover_fetch_failed", "cover fetch failed")
+		return
+	}
+	if len(media.Data) == 0 {
+		writeError(w, http.StatusNotFound, "cover_unavailable", "cover unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", media.ContentType)
+	w.Header().Set("Cache-Control", "private, max-age=60")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Cover-Source", media.Source)
+	w.Header().Set("X-Cover-Source-Label", media.SourceLabel)
+	w.Header().Set("X-Cover-Candidate", media.CandidateID)
+	if media.Fallback {
+		w.Header().Set("X-Cover-Fallback", "1")
+	}
+	if media.FromCache {
+		w.Header().Set("X-Cover-Cache", "hit")
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(media.Data)
+	}
 }
 
 func (s *Server) serveCover(w http.ResponseWriter, r *http.Request) {

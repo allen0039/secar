@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mgb-light/internal/covermeta"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/secret"
 
@@ -359,31 +360,94 @@ func (s *Store) UpsertMovie(ctx context.Context, movie *domain.Movie) error {
 
 // upsertMovieSQL only overwrites columns with a non-empty incoming value, so a
 // sparse listing record cannot erase details already collected from a detail
-// page.
-const upsertMovieSQL = `
+// page. A known secondary source (import, JavDB, collection) may only fill an
+// empty field: it never replaces a value that a primary AVFan record already
+// supplied. Primary and untagged writes keep the original update semantics.
+const secondaryAuthoritySQL = "('momo','sehuatang','agaghhh','x1080','javdb','javdbapi','import','collection')"
+
+var upsertMovieSQL = `
 	INSERT INTO movies(
 		id, normalized_code, title, description, release_date, duration_minutes,
 		rating, rating_count, cover_url, maker, publisher, series, metadata_json,
 		created_at, updated_at
 	) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)
 	ON CONFLICT(id) DO UPDATE SET
-		normalized_code=COALESCE(excluded.normalized_code, movies.normalized_code),
-		title=COALESCE(NULLIF(btrim(excluded.title), ''), movies.title),
-		description=COALESCE(NULLIF(excluded.description, ''), movies.description),
-		release_date=COALESCE(NULLIF(excluded.release_date, ''), movies.release_date),
-		duration_minutes=COALESCE(excluded.duration_minutes, movies.duration_minutes),
-		rating=COALESCE(excluded.rating, movies.rating),
-		rating_count=COALESCE(excluded.rating_count, movies.rating_count),
-		cover_url=COALESCE(NULLIF(excluded.cover_url, ''), movies.cover_url),
-		maker=COALESCE(NULLIF(excluded.maker, ''), movies.maker),
-		publisher=COALESCE(NULLIF(excluded.publisher, ''), movies.publisher),
-		series=COALESCE(NULLIF(excluded.series, ''), movies.series),
-		metadata_json=movies.metadata_json || (
-			SELECT COALESCE(jsonb_object_agg(entry.key, entry.value), '{}'::jsonb)
-			FROM jsonb_each(excluded.metadata_json) AS entry
-			WHERE CASE WHEN jsonb_typeof(entry.value) = 'array'
-				THEN jsonb_array_length(entry.value) > 0
-				ELSE jsonb_typeof(entry.value) <> 'null' END
+		normalized_code=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'normalized_code','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(btrim(movies.normalized_code),''), NULLIF(btrim(excluded.normalized_code),''), movies.normalized_code)
+			ELSE COALESCE(NULLIF(btrim(excluded.normalized_code),''), movies.normalized_code) END,
+		title=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'title','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(btrim(movies.title),''), NULLIF(btrim(excluded.title),''), movies.title)
+			ELSE COALESCE(NULLIF(btrim(excluded.title),''), movies.title) END,
+		description=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'description','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(movies.description,''), NULLIF(excluded.description,''), movies.description)
+			ELSE COALESCE(NULLIF(excluded.description,''), movies.description) END,
+		release_date=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'release_date','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(movies.release_date,''), NULLIF(excluded.release_date,''), movies.release_date)
+			ELSE COALESCE(NULLIF(excluded.release_date,''), movies.release_date) END,
+		duration_minutes=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'duration_minutes','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(movies.duration_minutes,0), NULLIF(excluded.duration_minutes,0), movies.duration_minutes)
+			ELSE COALESCE(NULLIF(excluded.duration_minutes,0), movies.duration_minutes) END,
+		rating=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'rating','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(movies.rating,0), NULLIF(excluded.rating,0), movies.rating)
+			ELSE COALESCE(NULLIF(excluded.rating,0), movies.rating) END,
+		rating_count=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'rating_count','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(movies.rating_count,0), NULLIF(excluded.rating_count,0), movies.rating_count)
+			ELSE COALESCE(NULLIF(excluded.rating_count,0), movies.rating_count) END,
+		cover_url=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'cover_url','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(movies.cover_url,''), NULLIF(excluded.cover_url,''), movies.cover_url)
+			ELSE COALESCE(NULLIF(excluded.cover_url,''), movies.cover_url) END,
+		maker=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'maker','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(movies.maker,''), NULLIF(excluded.maker,''), movies.maker)
+			ELSE COALESCE(NULLIF(excluded.maker,''), movies.maker) END,
+		publisher=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'publisher','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(movies.publisher,''), NULLIF(excluded.publisher,''), movies.publisher)
+			ELSE COALESCE(NULLIF(excluded.publisher,''), movies.publisher) END,
+		series=CASE WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'series','') IN ` + secondaryAuthoritySQL + `
+			THEN COALESCE(NULLIF(movies.series,''), NULLIF(excluded.series,''), movies.series)
+			ELSE COALESCE(NULLIF(excluded.series,''), movies.series) END,
+		metadata_json=(
+			movies.metadata_json || (
+				SELECT COALESCE(jsonb_object_agg(entry.key, entry.value), '{}'::jsonb)
+				FROM jsonb_each(excluded.metadata_json) AS entry
+				WHERE entry.key NOT IN ('field_authorship','tags','performers','directors')
+					AND CASE WHEN jsonb_typeof(entry.value) = 'array'
+						THEN jsonb_array_length(entry.value) > 0
+						ELSE jsonb_typeof(entry.value) <> 'null' END
+			)
+		) || jsonb_build_object(
+			'tags', (
+				SELECT COALESCE(jsonb_agg(DISTINCT entry.value), '[]'::jsonb)
+				FROM jsonb_array_elements(
+					(CASE WHEN jsonb_typeof(movies.metadata_json->'tags') = 'array'
+						THEN movies.metadata_json->'tags' ELSE '[]'::jsonb END)
+					|| (CASE WHEN jsonb_typeof(excluded.metadata_json->'tags') = 'array'
+						THEN excluded.metadata_json->'tags' ELSE '[]'::jsonb END)
+				) AS entry(value)
+			),
+			'performers', CASE
+				WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'performers','') NOT IN ` + secondaryAuthoritySQL + `
+					AND jsonb_typeof(excluded.metadata_json->'performers') = 'array'
+					AND jsonb_array_length(excluded.metadata_json->'performers') > 0
+					THEN excluded.metadata_json->'performers'
+				WHEN jsonb_typeof(movies.metadata_json->'performers') = 'array'
+					AND jsonb_array_length(movies.metadata_json->'performers') > 0
+					THEN movies.metadata_json->'performers'
+				ELSE COALESCE(CASE WHEN jsonb_typeof(excluded.metadata_json->'performers') = 'array'
+						THEN excluded.metadata_json->'performers' ELSE '[]'::jsonb END, '[]'::jsonb)
+			END,
+			'directors', CASE
+				WHEN COALESCE(excluded.metadata_json->'field_authorship'->>'directors','') NOT IN ` + secondaryAuthoritySQL + `
+					AND jsonb_typeof(excluded.metadata_json->'directors') = 'array'
+					AND jsonb_array_length(excluded.metadata_json->'directors') > 0
+					THEN excluded.metadata_json->'directors'
+				WHEN jsonb_typeof(movies.metadata_json->'directors') = 'array'
+					AND jsonb_array_length(movies.metadata_json->'directors') > 0
+					THEN movies.metadata_json->'directors'
+				ELSE COALESCE(CASE WHEN jsonb_typeof(excluded.metadata_json->'directors') = 'array'
+						THEN excluded.metadata_json->'directors' ELSE '[]'::jsonb END, '[]'::jsonb)
+			END,
+			'field_authorship', COALESCE(movies.metadata_json->'field_authorship', '{}'::jsonb)
+				|| COALESCE(excluded.metadata_json->'field_authorship', '{}'::jsonb)
 		),
 		updated_at=excluded.updated_at
 	RETURNING (xmax = 0)`
@@ -398,10 +462,22 @@ func movieUpsertArgs(movie *domain.Movie, t time.Time) []any {
 }
 
 func movieMetadataJSON(movie *domain.Movie) string {
+	tags := movie.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	directors := movie.Directors
+	if directors == nil {
+		directors = []string{}
+	}
+	performers := movie.Performers
+	if performers == nil {
+		performers = []domain.Performer{}
+	}
 	metadata := map[string]any{
-		"directors":      movie.Directors,
-		"performers":     movie.Performers,
-		"tags":           movie.Tags,
+		"directors":      directors,
+		"performers":     performers,
+		"tags":           tags,
 		"parse_warnings": movie.ParseWarnings,
 	}
 	for key, value := range movie.Metadata {
@@ -409,11 +485,60 @@ func movieMetadataJSON(movie *domain.Movie) string {
 			metadata[key] = value
 		}
 	}
+	// Record who supplied each non-empty catalogue field. This lets the upsert
+	// treat a later import as fill-only without losing the original primary
+	// attribution, even for callers that only set SourceID.
+	authority := normalizeCoverSource(movie.SourceID)
+	authorship := stringAuthorship(movie.Metadata["field_authorship"])
+	if authority != "unknown" {
+		for field, value := range map[string]string{
+			"normalized_code": movie.NormalizedCode, "title": movie.Title,
+			"description": movie.Description, "release_date": movie.ReleaseDate,
+			"cover_url": movie.CoverURL, "maker": movie.Maker,
+			"publisher": movie.Publisher, "series": movie.Series,
+		} {
+			if strings.TrimSpace(value) != "" && strings.TrimSpace(authorship[field]) == "" {
+				authorship[field] = authority
+			}
+		}
+		if len(movie.Directors) > 0 && strings.TrimSpace(authorship["directors"]) == "" {
+			authorship["directors"] = authority
+		}
+		if len(movie.Performers) > 0 && strings.TrimSpace(authorship["performers"]) == "" {
+			authorship["performers"] = authority
+		}
+		if movie.Rating > 0 && strings.TrimSpace(authorship["rating"]) == "" {
+			authorship["rating"] = authority
+		}
+		if movie.DurationMinutes > 0 && strings.TrimSpace(authorship["duration_minutes"]) == "" {
+			authorship["duration_minutes"] = authority
+		}
+	}
+	if len(authorship) > 0 {
+		metadata["field_authorship"] = authorship
+	}
 	encoded, err := json.Marshal(metadata)
 	if err != nil {
 		return "{}"
 	}
 	return string(encoded)
+}
+
+func stringAuthorship(value any) map[string]string {
+	out := map[string]string{}
+	switch typed := value.(type) {
+	case map[string]string:
+		for key, item := range typed {
+			out[key] = item
+		}
+	case map[string]any:
+		for key, item := range typed {
+			if text, ok := item.(string); ok {
+				out[key] = text
+			}
+		}
+	}
+	return out
 }
 
 func (s *Store) UpsertExternalRef(ctx context.Context, sourceID, entityType, externalID, rawURL, movieID string) error {
@@ -644,6 +769,7 @@ func upsertMovieTx(ctx context.Context, tx *sql.Tx, movie *domain.Movie) (bool, 
 
 type movieQueryRower interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
 func upsertMovieQuery(ctx context.Context, execer movieQueryRower, movie *domain.Movie, t time.Time) (string, bool, error) {
@@ -654,7 +780,65 @@ func upsertMovieQuery(ctx context.Context, execer movieQueryRower, movie *domain
 	if err := execer.QueryRowContext(ctx, upsertMovieSQL, movieUpsertArgs(movie, t)...).Scan(&created); err != nil {
 		return movie.ID, false, err
 	}
+	if candidate, ok := movieCoverCandidate(*movie); ok {
+		if _, err := registerMovieCoverCandidateExec(ctx, execer, movie.ID, candidate); err != nil {
+			return movie.ID, created, err
+		}
+	}
 	return movie.ID, created, nil
+}
+
+// movieCoverCandidate turns the cover value that a discovery, detail, search or
+// import record carries into a provenance candidate. Local /covers paths are
+// legacy mirrors rather than original sources and are never registered as
+// remote candidates.
+func movieCoverCandidate(movie domain.Movie) (domain.CoverCandidate, bool) {
+	rawURL := strings.TrimSpace(movie.CoverURL)
+	if covermeta.ValidateCoverURL(rawURL) != nil {
+		return domain.CoverCandidate{}, false
+	}
+	source := movieCoverSource(movie)
+	referer := ""
+	if parsed, err := url.Parse(strings.TrimSpace(movie.URL)); err == nil &&
+		(parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
+		referer = parsed.Scheme + "://" + parsed.Host + "/"
+	}
+	return domain.CoverCandidate{
+		Source: source, URL: rawURL, Referer: referer, Origin: "auto",
+	}, true
+}
+
+func movieCoverSource(movie domain.Movie) string {
+	for _, value := range []string{
+		// The per-field attribution is the most precise answer for the current
+		// cover value: a merged record keeps the primary SourceID while a
+		// secondary provider may have filled an empty cover field.
+		metadataString(movie.Metadata, "field_authorship", "cover_url"),
+		movie.SourceID,
+		metadataString(movie.Metadata, "import", "source_site"),
+		metadataString(movie.Metadata, "import_source_site"),
+		metadataString(movie.Metadata, "field_authorship", "title"),
+	} {
+		if source := normalizeCoverSource(value); source != "unknown" {
+			return source
+		}
+	}
+	return "unknown"
+}
+
+func metadataString(metadata map[string]any, path ...string) string {
+	var current any = metadata
+	for _, key := range path {
+		object, ok := current.(map[string]any)
+		if !ok {
+			return ""
+		}
+		current = object[key]
+	}
+	if text, ok := current.(string); ok {
+		return text
+	}
+	return ""
 }
 
 func (s *Store) Rankings(ctx context.Context, sourceID, kind string, limit int) ([]domain.Ranking, error) {

@@ -37,6 +37,35 @@ type Movie struct {
 	UpdatedAt       time.Time      `json:"updated_at,omitempty"`
 }
 
+// CoverCandidate is one original cover URL recorded for a movie. The URL is
+// kept server-side only: the console always receives the same-origin proxy
+// path, never the upstream address. Source keeps the provider identity
+// (avfan, javdb, sehuatang, x1080, momo, screenshot, unknown) so automatic
+// precedence and the source label stay traceable.
+type CoverCandidate struct {
+	ID         string    `json:"id"`
+	MovieID    string    `json:"-"`
+	Source     string    `json:"source"`
+	URL        string    `json:"-"`
+	Referer    string    `json:"-"`
+	Width      int       `json:"width,omitempty"`
+	Height     int       `json:"height,omitempty"`
+	Origin     string    `json:"origin,omitempty"`
+	ManualOnly bool      `json:"manual_only,omitempty"`
+	CreatedAt  time.Time `json:"registered_at,omitempty"`
+}
+
+// CoverState is the saved selection for a movie. An empty ManualCandidateID
+// means automatic precedence is in effect. Version changes on every explicit
+// selection so the console can bust its image cache without a second request.
+type CoverState struct {
+	MovieID           string     `json:"movie_id"`
+	ManualCandidateID string     `json:"manual_candidate_id,omitempty"`
+	Version           int64      `json:"version"`
+	UpdatedAt         time.Time  `json:"updated_at,omitempty"`
+	ManualUpdatedAt   *time.Time `json:"manual_updated_at,omitempty"`
+}
+
 type RankingEntry struct {
 	Rank  int     `json:"rank"`
 	Page  int     `json:"page,omitempty"`

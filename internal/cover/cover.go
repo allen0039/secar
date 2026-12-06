@@ -1,5 +1,7 @@
-// Package cover mirrors remote artwork locally and generates a poster when a
-// cover or screenshot is missing or broken.
+// Package cover validates remote movie cover targets, proxies registered
+// candidates through the controlled fetcher, and keeps a bounded local image
+// cache. The legacy poster generator below remains for compatibility; the
+// movie cover selection paths never use generated or screenshot artwork.
 package cover
 
 import (

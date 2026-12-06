@@ -12,6 +12,7 @@ import (
 	"mgb-light/internal/discovery/avfan"
 	"mgb-light/internal/domain"
 	"mgb-light/internal/match"
+	"mgb-light/internal/metadata"
 	"mgb-light/internal/proxy"
 	"mgb-light/internal/store"
 	"mgb-light/internal/subscription"
@@ -255,10 +256,16 @@ func (a *App) movieSubscriptionCandidate(ctx context.Context, item subscription.
 	resources, resourceErr := a.Store.ResourcesForMovie(ctx, movie.ID)
 	if resourceErr == nil && len(resources) == 0 && a.javdbAuxiliaryEnabled() {
 		if enriched := a.tryJavDBMovie(ctx, code); enriched != nil {
-			mergeMovie(movie, enriched)
-			if upsertErr := a.Store.UpsertMovie(ctx, movie); upsertErr != nil {
+			primaryProvider := strings.TrimSpace(movie.SourceID)
+			if primaryProvider == "" {
+				primaryProvider = "avbase"
+			}
+			merged, _ := metadata.Merge(*movie, primaryProvider, *enriched, "javdb")
+			merged.ID = movie.ID
+			if upsertErr := a.Store.UpsertMovie(ctx, &merged); upsertErr != nil {
 				return nil, upsertErr
 			}
+			*movie = merged
 		}
 	}
 	return []domain.Movie{*movie}, nil

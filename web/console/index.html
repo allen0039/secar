@@ -581,7 +581,7 @@
         <div class="panel-toolbar">
           <span class="fine-print">统计来自 SECAR 本地资源库，由抓取任务写入本地数据库，不依赖外部媒体服务。</span>
           <div class="heading-actions">
-            <button id="repair-covers" class="button subtle" type="button">批量修复封面</button>
+            <button id="repair-covers" class="button subtle" type="button">批量刷新封面候选</button>
           </div>
         </div>
         <h2 class="section-title">SECAR 本地资源库</h2>
@@ -1706,6 +1706,38 @@
       <div id="movie-detail" class="movie-detail">正在读取详情…</div>
     </section>
   </div>
+
+  <dialog id="cover-dialog" class="cover-dialog" aria-labelledby="cover-dialog-title">
+    <header class="cover-dialog-head">
+      <div>
+        <h2 id="cover-dialog-title">更换封面</h2>
+        <p id="cover-dialog-status" class="cover-dialog-status" role="status">正在读取封面候选…</p>
+      </div>
+      <form method="dialog">
+        <button class="icon-button" type="submit" aria-label="关闭更换封面">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </form>
+    </header>
+    <div class="cover-dialog-body">
+      <div class="cover-preview-pane">
+        <div id="cover-preview-frame" class="cover-preview-frame">
+          <p>选择一张候选封面进行预览</p>
+        </div>
+        <p id="cover-preview-meta" class="cover-preview-meta" aria-live="polite"></p>
+      </div>
+      <div id="cover-candidate-list" class="cover-candidate-list" role="group" aria-label="可用封面候选">
+        <p class="fine-print">正在加载候选…</p>
+      </div>
+    </div>
+    <footer class="cover-dialog-actions">
+      <p class="fine-print">预览和关闭不会保存；只有确认后才会更换封面。</p>
+      <div class="cover-dialog-buttons">
+        <button id="cover-restore-auto" class="button subtle" type="button">恢复自动</button>
+        <button id="cover-confirm" class="button primary" type="button" disabled>确认使用此封面</button>
+      </div>
+    </footer>
+  </dialog>
 
   <dialog id="image-preview-dialog" class="image-preview-dialog" aria-labelledby="image-preview-title">
     <header class="image-preview-head">

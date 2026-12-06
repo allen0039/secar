@@ -2,16 +2,10 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"mgb-light/internal/cover"
-	"mgb-light/internal/discovery/javdbapi"
-	"mgb-light/internal/discovery/javdbguard"
-	"mgb-light/internal/metadata"
 	"mgb-light/internal/tasks"
 )
 
@@ -24,13 +18,9 @@ type CoverRepairResult struct {
 	Source  string `json:"source"`
 }
 
-func (a *App) CoverService() *cover.Service {
-	return &cover.Service{
-		Dir:     filepath.Join(a.Config.App.DataDir, "covers"),
-		Fetcher: a.Fetcher,
-	}
-}
-
+// RepairMovieCover records the existing cover as a candidate and asks the
+// configured secondary provider for one more. It never generates a poster and
+// never replaces a saved manual choice.
 func (a *App) RepairMovieCover(ctx context.Context, movieID string) (*CoverRepairResult, error) {
 	budget := 1
 	return a.repairMovieCoverWithBudget(ctx, movieID, &budget)
@@ -41,64 +31,17 @@ func (a *App) repairMovieCoverWithBudget(ctx context.Context, movieID string, ja
 	if err != nil {
 		return nil, err
 	}
-	resources, err := a.Store.ResourcesForMovie(ctx, movie.ID)
+	media, err := a.repairCoverCandidates(ctx, movie, javdbBudget)
 	if err != nil {
 		return nil, err
 	}
-	var screenshots []string
-	for _, resource := range resources {
-		screenshots = append(screenshots, metadataStringList(resource.Metadata, "import", "screenshots")...)
-	}
-	screenshots = append(screenshots, metadataStringList(movie.Metadata, "screenshots")...)
-	result, err := a.CoverService().Repair(ctx, *movie, screenshots)
+	state, err := a.Store.MovieCoverState(ctx, movie.ID)
 	if err != nil {
-		return nil, err
-	}
-	if result.Source == "generated" && movie.NormalizedCode != "" && javdbBudget != nil && *javdbBudget > 0 {
-		s := a.effectiveJavDBSettings()
-		if s.JavDBEnabled && s.JavDBMetadata {
-			*javdbBudget = *javdbBudget - 1
-			candidate, provider, jErr := a.javdbCandidate(ctx, movie, movie.ID)
-			if jErr != nil {
-				var guardErr *javdbguard.GuardError
-				if errors.As(jErr, &guardErr) || errors.Is(jErr, javdbapi.ErrBlocked) {
-					*javdbBudget = 0
-				}
-			} else if candidate != nil {
-				primaryProvider := strings.TrimSpace(movie.SourceID)
-				if primaryProvider == "" {
-					primaryProvider = "avbase"
-				}
-				merged, _ := metadata.Merge(*movie, primaryProvider, *candidate, provider)
-				_ = a.Store.UpsertMovie(ctx, &merged)
-				if candidate.ExternalID != "" {
-					_ = a.Store.UpsertExternalRef(ctx, provider, "movie", candidate.ExternalID, candidate.URL, merged.ID)
-				}
-				fallbackMovie := merged
-				if strings.TrimSpace(candidate.CoverURL) != "" {
-					fallbackMovie.CoverURL = candidate.CoverURL
-				}
-				fallbackShots := append([]string(nil), screenshots...)
-				fallbackShots = append(fallbackShots, metadataStringList(candidate.Metadata, "screenshots")...)
-				if strings.TrimSpace(fallbackMovie.CoverURL) != "" || len(fallbackShots) > 0 {
-					if fbResult, fbErr := a.CoverService().Repair(ctx, fallbackMovie, fallbackShots); fbErr == nil && fbResult.Source != "generated" {
-						result = fbResult
-						result.Source = "javdb_" + fbResult.Source
-					}
-				}
-			}
-		}
-	}
-	if err := a.Store.SetMovieCover(ctx, movie.ID, result.URL, map[string]any{
-		"cover_source":       result.Source,
-		"cover_generated_at": time.Now().UTC().Format(time.RFC3339),
-		"cover_width":        result.Width,
-		"cover_height":       result.Height,
-	}); err != nil {
 		return nil, err
 	}
 	return &CoverRepairResult{
-		MovieID: movie.ID, Code: movie.NormalizedCode, URL: result.URL, Source: result.Source,
+		MovieID: movie.ID, Code: movie.NormalizedCode,
+		URL: coverProxyPath(movie.ID, "", state.Version), Source: media.Source,
 	}, nil
 }
 
@@ -106,7 +49,7 @@ func (a *App) StartCoverRepair(limit int) (*tasks.Operation, error) {
 	if limit <= 0 || limit > 5000 {
 		limit = 200
 	}
-	return a.Tasks.Start("covers:repair", "cover_repair", "修复影片封面", 2*time.Hour,
+	return a.Tasks.Start("covers:repair", "cover_repair", "刷新影片封面候选", 2*time.Hour,
 		func(ctx context.Context, progress func(int, string)) (any, error) {
 			movies, err := a.Store.MoviesNeedingCover(ctx, limit)
 			if err != nil {
@@ -119,7 +62,7 @@ func (a *App) StartCoverRepair(limit int) (*tasks.Operation, error) {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
-				progress((index*95)/max(1, len(movies)), fmt.Sprintf("正在修复封面 %d/%d：%s", index+1, len(movies), movie.NormalizedCode))
+				progress((index*95)/max(1, len(movies)), fmt.Sprintf("正在刷新封面 %d/%d：%s", index+1, len(movies), movie.NormalizedCode))
 				result, err := a.repairMovieCoverWithBudget(ctx, movie.ID, &javdbBudget)
 				if err != nil {
 					failures = append(failures, movie.ID+": "+err.Error())
@@ -127,7 +70,7 @@ func (a *App) StartCoverRepair(limit int) (*tasks.Operation, error) {
 				}
 				results = append(results, *result)
 			}
-			progress(98, fmt.Sprintf("成功修复 %d 张封面，失败 %d 张", len(results), len(failures)))
+			progress(98, fmt.Sprintf("成功刷新 %d 张封面，未取得 %d 张", len(results), len(failures)))
 			return map[string]any{
 				"repaired": len(results), "failed": len(failures),
 				"failures": failures, "covers": results,
@@ -150,7 +93,9 @@ func (a *App) RepairCoversOnce(ctx context.Context, limit int) (map[string]any, 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		tasks.Report(ctx, index*95/len(movies), fmt.Sprintf("正在修复封面 %d/%d：%s", index+1, len(movies), movie.NormalizedCode))
+		if len(movies) > 0 {
+			tasks.Report(ctx, index*95/len(movies), fmt.Sprintf("正在刷新封面 %d/%d：%s", index+1, len(movies), movie.NormalizedCode))
+		}
 		if _, err := a.repairMovieCoverWithBudget(ctx, movie.ID, &javdbBudget); err != nil {
 			failures = append(failures, movie.ID+": "+err.Error())
 			continue
@@ -158,7 +103,7 @@ func (a *App) RepairCoversOnce(ctx context.Context, limit int) (map[string]any, 
 		repaired++
 	}
 	if len(movies) > 0 {
-		tasks.Report(ctx, 98, fmt.Sprintf("成功修复 %d 张封面，失败 %d 张", repaired, len(failures)))
+		tasks.Report(ctx, 98, fmt.Sprintf("成功刷新 %d 张封面，未取得 %d 张", repaired, len(failures)))
 	}
 	return map[string]any{
 		"candidates": len(movies), "repaired": repaired, "failed": len(failures),

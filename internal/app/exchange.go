@@ -309,6 +309,12 @@ func (a *App) resolveExchangeMovie(ctx context.Context, bundled domain.Movie) (*
 	}
 	fill := bundled
 	fill.ID = local.ID
+	// A legacy bundle may omit the originating source. Treat it as an import
+	// so it can only fill empty fields instead of replacing locally collected
+	// primary metadata.
+	if strings.TrimSpace(fill.SourceID) == "" {
+		fill.SourceID = "import"
+	}
 	if err := a.Store.UpsertMovie(ctx, &fill); err != nil {
 		return nil, false, err
 	}
