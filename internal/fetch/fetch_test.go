@@ -827,7 +827,8 @@ func TestCrossOriginRedirectStripsCredentialHeadersAndReferer(t *testing.T) {
 	_, err := fetcher.Get(context.Background(), Request{
 		SourceID: "avfan",
 		// The query stands in for any credential a source may put in a URL.
-		URL: source.URL + "/resource?api_key=query-secret",
+		URL:             source.URL + "/resource?api_key=query-secret",
+		ProtectRedirect: true,
 		Headers: map[string]string{
 			"Authorization": "Bearer header-secret",
 			"Cookie":        "session=cookie-secret",
@@ -869,7 +870,7 @@ func TestSameOriginRedirectKeepsRequestHeaders(t *testing.T) {
 
 	fetcher := newTestFetcher(t, 0, 1<<20, 0)
 	_, err := fetcher.Get(context.Background(), Request{
-		SourceID: "avfan", URL: server.URL + "/start",
+		SourceID: "avfan", URL: server.URL + "/start", ProtectRedirect: true,
 		Headers: map[string]string{"X-Api-Key": "same-origin-key"},
 	})
 	if err != nil {
@@ -882,5 +883,29 @@ func TestSameOriginRedirectKeepsRequestHeaders(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("same-origin redirect was not followed")
+	}
+}
+
+func TestOrdinaryRedirectKeepsLegacyBehaviorWithoutOptIn(t *testing.T) {
+	var targetHits atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		_, _ = w.Write([]byte("<html>legacy target</html>"))
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/landing", http.StatusFound)
+	}))
+	defer source.Close()
+
+	fetcher := newTestFetcher(t, 0, 1<<20, 0)
+	_, err := fetcher.Get(context.Background(), Request{
+		SourceID: "avfan", URL: source.URL + "/resource",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if targetHits.Load() != 1 {
+		t.Fatalf("ordinary source redirect was not followed as before: %d", targetHits.Load())
 	}
 }

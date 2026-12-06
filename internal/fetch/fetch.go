@@ -53,6 +53,11 @@ type Request struct {
 	// NoRedirect refuses to follow redirects. A server-chosen Location must not
 	// replay a URL-path credential to another host or expose it through Referer.
 	NoRedirect bool
+	// ProtectRedirect opts a request into cross-origin credential stripping and
+	// refusal of HTTPS→HTTP downgrades. It is deliberately opt-in so this
+	// release does not change redirect behaviour for ordinary sources that were
+	// already following redirects before the Telegram hardening landed.
+	ProtectRedirect bool
 	// MaxBodyBytes, when positive, overrides the source body limit for
 	// this request only. It lets a large one-off download (for example a
 	// Telegram CSV) use a bigger bound without widening every Telegram call.
@@ -424,6 +429,13 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 			}
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
+			}
+			if !req.ProtectRedirect && !telegramRequest(req) {
+				// Legacy redirect handling for ordinary sources: this release
+				// scopes the cross-origin stripping and downgrade refusal to
+				// requests that explicitly opted in, plus Telegram as defence in
+				// depth in case a Bot API call forgets NoRedirect.
+				return nil
 			}
 			previous := next.URL
 			if len(via) > 0 {

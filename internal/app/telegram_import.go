@@ -37,13 +37,17 @@ type telegramImportRecord struct {
 }
 
 // pendingTelegramImport holds only metadata about a forwarded file. The file
-// itself is downloaded after the operator confirms with /import.
+// itself is downloaded after the operator confirms with /import. Generation
+// records the configuration period that authorized the confirmation: an
+// A→B→A save still produces a new generation, so an old confirmation cannot
+// be replayed once any save has landed.
 type pendingTelegramImport struct {
 	Document         telegram.Document
 	ChatID           int64
 	UserID           int64
 	ConfirmMessageID int64
 	ExpiresAt        time.Time
+	Generation       <-chan struct{}
 }
 
 // telegramConfirmKey identifies an exact pending confirmation. Telegram message
@@ -119,6 +123,7 @@ func (a *App) handleTelegramDocument(ctx context.Context, message telegram.Messa
 		UserID:           message.From.ID,
 		ConfirmMessageID: messageID,
 		ExpiresAt:        time.Now().Add(telegramPendingTTL),
+		Generation:       snapshot.generation,
 	})
 	// The confirmation was already sent so its id could be recorded; Run must
 	// not send a second copy of it.
@@ -155,6 +160,12 @@ func (a *App) handleTelegramImportCommand(ctx context.Context, message telegram.
 			return a.startTelegramImport(ctx, message.Chat, message.From, document, snapshot)
 		}
 		return "没有待确认的 CSV 文件。请先发送 .csv 文件。", nil
+	}
+	// The confirmation belongs to the generation that sent it. Channel
+	// identity rejects a confirmation replayed after A→B→A or after an
+	// auto-import toggle, even if the supervisor has not pruned it yet.
+	if pending.Generation != snapshot.generation {
+		return "待确认的 CSV 文件已失效，请重新发送。", nil
 	}
 	if pending.Document.FileSize > telegramImportLimit(snapshot) {
 		return telegramFileTooLargeMessage(&telegramFileTooLargeError{
@@ -241,6 +252,21 @@ func (a *App) startTelegramImport(ctx context.Context, chat telegram.Chat, user 
 	if err != nil {
 		a.markTelegramFile(uniqueID, telegramFileFailed)
 		return telegramImportErrorMessage(err), nil
+	}
+	// The download runs on the old poller's behalf, but the import task is
+	// independent of it. Re-check the poller and the configuration at this
+	// boundary: a save or cancellation during the download must clean up the
+	// staged file and release the retry claim instead of starting a task under
+	// credentials or permissions the operator already replaced.
+	if !a.telegramSnapshotCurrent(snapshot) {
+		cleanup(path)
+		a.markTelegramFile(uniqueID, telegramFileFailed)
+		return "Telegram 配置已变更，本次文件未导入。", nil
+	}
+	if ctx.Err() != nil {
+		cleanup(path)
+		a.markTelegramFile(uniqueID, telegramFileFailed)
+		return "Telegram 接收已停止，本次文件未导入。", nil
 	}
 	operation, err := a.startMomoImportForTelegram(path, cleanup)
 	if err != nil {
@@ -351,9 +377,9 @@ func (a *App) waitTelegramImport(started *tasks.Operation, chat telegram.Chat, u
 	}
 	// The import itself completes and releases its file under the task
 	// manager. The result reply, however, belongs to the configuration that
-	// authorized it: after a token or allow-list change the new bot must not
-	// address the old chat. The original user/chat is re-authorized against the
-	// live snapshot before anything is sent.
+	// authorized it: after any save the new bot must not address the old chat.
+	// Validation and client construction both use the original snapshot, so a
+	// save landing between the check and the send cannot swap in a new token.
 	if !a.telegramReceiptAllowed(origin, chat, user) {
 		if a.Logger != nil {
 			a.Logger.Warn("Telegram import result suppressed after configuration change",
@@ -361,29 +387,25 @@ func (a *App) waitTelegramImport(started *tasks.Operation, chat telegram.Chat, u
 		}
 		return
 	}
-	current := a.TelegramRuntime()
-	if sendErr := a.telegramClientFor(current).SendTo(context.Background(),
+	if sendErr := a.telegramClientFor(origin).SendTo(context.Background(),
 		strconv.FormatInt(chat.ID, 10), text); sendErr != nil && a.Logger != nil {
 		a.Logger.Warn("send Telegram import result failed", "error", proxy.RedactText(sendErr.Error()))
 	}
 }
 
 // telegramReceiptAllowed binds an asynchronous import receipt to the
-// configuration that started it. A different token, a disabled receive loop or
-// any allow-list change makes the old receipt stale, even when the requester
-// happens to remain authorized.
+// configuration generation that started it. Any save (including A→B→A) makes
+// the old generation stale, even when the live values look identical, and the
+// requester is re-authorized against the original snapshot rather than a
+// second live read.
 func (a *App) telegramReceiptAllowed(origin telegramRuntime, chat telegram.Chat, user telegram.User) bool {
 	if !origin.CommandsEnabled || !origin.ImportEnabled {
 		return false
 	}
-	if !a.telegramSnapshotCurrent(origin) {
+	if a.telegramImportAccessError(chat, user, origin) != "" {
 		return false
 	}
-	current := a.TelegramRuntime()
-	if !current.CommandsEnabled || !current.ImportEnabled {
-		return false
-	}
-	return a.telegramImportAccessError(chat, user, current) == ""
+	return a.telegramSnapshotCurrent(origin)
 }
 
 func formatTelegramImportResult(value any) string {

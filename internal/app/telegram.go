@@ -19,6 +19,7 @@ import (
 // telegramRuntime is an immutable snapshot of the effective Telegram
 // configuration. A running poller keeps its snapshot for its whole lifetime,
 // so a saved card can never mutate the credentials or allow-lists under it.
+// generation identifies the configuration period the snapshot was read from.
 type telegramRuntime struct {
 	NotificationsEnabled bool
 	CommandsEnabled      bool
@@ -30,17 +31,27 @@ type telegramRuntime struct {
 	AutoImport           bool
 	BaseURL              string
 	ImportMaxBytes       int64
+	generation           <-chan struct{}
 }
 
 // TelegramRuntime resolves the live settings. Once an operator saves the
 // Telegram card the database values win; otherwise the deployment
 // environment/YAML configuration is the startup fallback.
 func (a *App) TelegramRuntime() telegramRuntime {
+	snapshot, _ := a.telegramRuntimeSnapshot()
+	return snapshot
+}
+
+// telegramRuntimeSnapshot reads the effective settings and their configuration
+// generation in one transaction. For a database-managed deployment the manager
+// returns both under one lock, so the values and the change signal cannot come
+// from different saves.
+func (a *App) telegramRuntimeSnapshot() (telegramRuntime, <-chan struct{}) {
 	if a == nil {
-		return telegramRuntime{}
+		return telegramRuntime{}, nil
 	}
 	if a.Integrations != nil {
-		settings := a.Integrations.Settings()
+		settings, generation := a.Integrations.Snapshot()
 		return telegramRuntime{
 			NotificationsEnabled: settings.TelegramNotificationsEnabled,
 			CommandsEnabled:      settings.TelegramCommandsEnabled,
@@ -52,8 +63,15 @@ func (a *App) TelegramRuntime() telegramRuntime {
 			AutoImport:           settings.TelegramAutoImport,
 			BaseURL:              a.Config.Telegram.BaseURL,
 			ImportMaxBytes:       a.Config.Telegram.ImportMaxBytes,
-		}
+			generation:           generation,
+		}, generation
 	}
+	return a.telegramConfigRuntime(), nil
+}
+
+// telegramConfigRuntime builds the startup fallback snapshot. Its values are
+// fixed for the process lifetime, so it has no change generation.
+func (a *App) telegramConfigRuntime() telegramRuntime {
 	cfg := a.Config.Telegram
 	token := strings.TrimSpace(cfg.BotToken)
 	chatID := strings.TrimSpace(cfg.ChatID)
@@ -75,41 +93,20 @@ func (a *App) TelegramRuntime() telegramRuntime {
 	}
 }
 
-// sameTelegramIDs compares two id lists as sets after trimming.
-func sameTelegramIDs(left, right []string) bool {
-	leftSet := make(map[string]bool, len(left))
-	for _, id := range left {
-		if id = strings.TrimSpace(id); id != "" {
-			leftSet[id] = true
-		}
-	}
-	rightSet := make(map[string]bool, len(right))
-	for _, id := range right {
-		if id = strings.TrimSpace(id); id != "" {
-			rightSet[id] = true
-		}
-	}
-	if len(leftSet) != len(rightSet) {
+// telegramSnapshotCurrent reports whether the configuration generation that
+// produced snapshot is still live. Channel identity is a strict generation: a
+// save closes and replaces the manager's channel even when it restores the
+// previous values (A→B→A), so an old poller, confirmation or receipt can never
+// become valid again. The fallback configuration never changes at runtime.
+func (a *App) telegramSnapshotCurrent(snapshot telegramRuntime) bool {
+	if a == nil {
 		return false
 	}
-	for id := range leftSet {
-		if !rightSet[id] {
-			return false
-		}
+	if a.Integrations == nil {
+		return snapshot.generation == nil
 	}
-	return true
-}
-
-// telegramSnapshotCurrent reports whether a poller snapshot still describes the
-// live configuration. A queued message handled after a save must not start an
-// import under permissions or credentials the operator already replaced.
-func (a *App) telegramSnapshotCurrent(snapshot telegramRuntime) bool {
-	current := a.TelegramRuntime()
-	return strings.TrimSpace(current.BotToken) == strings.TrimSpace(snapshot.BotToken) &&
-		current.CommandsEnabled == snapshot.CommandsEnabled &&
-		current.ImportEnabled == snapshot.ImportEnabled &&
-		sameTelegramIDs(current.AllowedUserIDs, snapshot.AllowedUserIDs) &&
-		sameTelegramIDs(current.AllowedChatIDs, snapshot.AllowedChatIDs)
+	_, generation := a.Integrations.Snapshot()
+	return snapshot.generation != nil && generation == snapshot.generation
 }
 
 func (a *App) telegramFetcherOrDefault() telegram.Fetcher {
@@ -156,13 +153,10 @@ func (a *App) StartTelegramBot(ctx context.Context) {
 
 func (a *App) runTelegramSupervisor(ctx context.Context) {
 	for {
-		var changes <-chan struct{}
-		if a.Integrations != nil {
-			// Read the signal before the snapshot so a save racing with this
-			// iteration still wakes the supervisor instead of being lost.
-			changes = a.Integrations.Changes()
-		}
-		snapshot := a.TelegramRuntime()
+		// Settings and the wake signal come from one read transaction, so a save
+		// racing with this iteration still closes the captured channel and wakes
+		// the loop instead of being lost.
+		snapshot, changes := a.telegramRuntimeSnapshot()
 		pollCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		if snapshot.CommandsEnabled && snapshot.BotToken != "" {

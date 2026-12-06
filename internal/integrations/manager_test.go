@@ -795,3 +795,45 @@ func TestTelegramChangesSignalOnlyForTelegramSaves(t *testing.T) {
 		t.Fatal("a Telegram save did not signal the supervisor")
 	}
 }
+
+func TestTelegramManagedDocumentWithoutAllowedUsersFailsClosedOnLoad(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Defaults()
+	stored := []byte(`{"telegram_configured":true,"telegram_commands_enabled":true,` +
+		`"telegram_notifications_enabled":true,"telegram_import_enabled":true,` +
+		`"telegram_auto_import":true,"telegram_bot_token":"legacy-token",` +
+		`"telegram_chat_id":"-100200","telegram_allowed_user_ids":[],` +
+		`"qbittorrent_url":"http://qb.local:8080"}`)
+	st := &memorySettingStore{data: map[string][]byte{DBKey: stored}}
+	mgr := NewManager(ctx, st, cfg)
+	settings := mgr.Settings()
+	if settings.TelegramCommandsEnabled || settings.TelegramImportEnabled || settings.TelegramAutoImport {
+		t.Fatalf("managed document without allowed users kept receive enabled: %#v", settings)
+	}
+	if !settings.TelegramConfigured {
+		t.Fatal("managed document was discarded")
+	}
+	if !settings.TelegramNotificationsEnabled {
+		t.Fatal("failing closed disabled notifications")
+	}
+	if settings.QBittorrentURL != "http://qb.local:8080" {
+		t.Fatalf("failing closed touched another integration: %#v", settings.QBittorrentURL)
+	}
+}
+
+func TestTelegramBootstrapWithoutAllowedUsersStaysCompatible(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Defaults()
+	cfg.Telegram.Enabled = true
+	cfg.Telegram.BotToken = "legacy-token"
+	cfg.Telegram.ChatID = "-100200"
+	cfg.Telegram.AllowedUserIDs = nil
+	mgr := NewManager(ctx, &memorySettingStore{}, cfg)
+	settings := mgr.Settings()
+	if !settings.TelegramCommandsEnabled {
+		t.Fatalf("unmanaged deployment bootstrap stopped receiving: %#v", settings)
+	}
+	if settings.TelegramConfigured {
+		t.Fatal("bootstrap fallback was marked as a managed save")
+	}
+}

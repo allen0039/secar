@@ -417,6 +417,15 @@ func NewManager(ctx context.Context, settingStore SettingStore, cfg config.Confi
 	if !settings.TelegramConfigured {
 		applyTelegramDefaults(&settings, manager.bootstrap)
 	}
+	// A UI-managed document written by an older build could enable receive
+	// while the user allow-list is empty; Client.Authorized treats an empty list
+	// as "allow all". Fail closed for Telegram only: the bot stops receiving
+	// while notifications and every other integration keep their saved values.
+	// Unmanaged documents above keep following the deployment bootstrap.
+	if settings.TelegramConfigured && settings.TelegramCommandsEnabled &&
+		len(normalizeIDs(settings.TelegramAllowedUserIDs)) == 0 {
+		settings.TelegramCommandsEnabled = false
+	}
 	// CSV delivery runs through the long-poll receive loop. A document written
 	// by an older build can carry import=true while commands are off; fail
 	// closed on load so the card never advertises files no poller can receive.
@@ -556,6 +565,17 @@ func (m *Manager) Changes() <-chan struct{} {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.change
+}
+
+// Snapshot returns the live settings together with the change signal for the
+// same configuration generation. Both are read under one lock, so a caller can
+// treat the pair as an atomic read transaction: the channel closes and is
+// replaced whenever a Telegram-relevant setting changes, and channel identity
+// therefore stays a strict generation even across A→B→A saves.
+func (m *Manager) Snapshot() (Settings, <-chan struct{}) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.current, m.change
 }
 
 // notifyChangedLocked wakes every observer. It must run with m.mu held after
