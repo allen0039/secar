@@ -47,6 +47,7 @@ const state = {
     summaryPromise: null,
     summaryGeneration: 0,
     summaryForcePending: false,
+    summaryInFlightForced: false,
   },
   forums: [],
   collectionForums: [],
@@ -1436,30 +1437,32 @@ function renderCollectionSummary(data) {
 
 function loadCollectionSummary(force = false) {
   const filters = state.collection;
-  if (force) {
+  if (filters.summaryPromise) {
+    if (!force || filters.summaryInFlightForced) {
+      return filters.summaryPromise;
+    }
     filters.summaryLoadedAt = 0;
     filters.summaryGeneration++;
     // Remember that a forced read is owed even when a non-forced request is
     // already in flight; the queued refresh below picks it up.
     filters.summaryForcePending = true;
-  }
-  if (filters.summaryPromise) {
-    if (force) {
-      // Resolve only after the queued forced refresh runs. The in-flight
-      // request's finally() restarts with force when the generation changed,
-      // so this chain returns that promise instead of issuing a duplicate.
-      return filters.summaryPromise.then(() => {
-        if (filters.summaryForcePending) return loadCollectionSummary(true);
-        if (filters.summaryPromise) return filters.summaryPromise;
-      });
-    }
-    return filters.summaryPromise;
+    // Resolve only after the queued forced refresh runs. The in-flight
+    // request's finally() restarts with force when the generation changed,
+    // so this chain returns that promise instead of issuing a duplicate.
+    return filters.summaryPromise.then(() => {
+      if (filters.summaryForcePending) return loadCollectionSummary(true);
+      if (filters.summaryPromise) return filters.summaryPromise;
+    });
   }
   const shouldRefresh = Boolean(force || filters.summaryForcePending);
-  if (!shouldRefresh && filters.summaryLoadedAt && Date.now() - filters.summaryLoadedAt < 60000) {
+  if (shouldRefresh) {
+    filters.summaryLoadedAt = 0;
+    filters.summaryGeneration++;
+  } else if (filters.summaryLoadedAt && Date.now() - filters.summaryLoadedAt < 60000) {
     return Promise.resolve();
   }
   filters.summaryForcePending = false;
+  filters.summaryInFlightForced = shouldRefresh;
   const generation = filters.summaryGeneration;
   const summaryURL = shouldRefresh ? "/api/sehuatang/summary?refresh=1" : "/api/sehuatang/summary";
   filters.summaryPromise = api(summaryURL).then((data) => {
@@ -1476,6 +1479,7 @@ function loadCollectionSummary(force = false) {
     }
   }).finally(() => {
     filters.summaryPromise = null;
+    filters.summaryInFlightForced = false;
     if (generation !== filters.summaryGeneration || filters.summaryForcePending) {
       loadCollectionSummary(Boolean(filters.summaryForcePending));
     }

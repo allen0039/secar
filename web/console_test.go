@@ -1731,13 +1731,17 @@ func TestConsoleQueuesForcedSummaryRefresh(t *testing.T) {
 	source := string(script)
 	for _, want := range []string{
 		`summaryForcePending: false,`,
+		`summaryInFlightForced: false,`,
+		`if (!force || filters.summaryInFlightForced) {`,
 		`filters.summaryForcePending = true;`,
 		`return filters.summaryPromise.then(() => {`,
 		`if (filters.summaryForcePending) return loadCollectionSummary(true);`,
 		`const shouldRefresh = Boolean(force || filters.summaryForcePending);`,
 		`filters.summaryForcePending = false;`,
+		`filters.summaryInFlightForced = shouldRefresh;`,
 		`const summaryURL = shouldRefresh ? "/api/sehuatang/summary?refresh=1" : "/api/sehuatang/summary";`,
 		`loadCollectionSummary(Boolean(filters.summaryForcePending));`,
+		`filters.summaryInFlightForced = false;`,
 	} {
 		if !strings.Contains(source, want) {
 			t.Fatalf("console forced summary refresh is missing %q", want)
