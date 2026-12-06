@@ -29,10 +29,13 @@ type ED2KPlan struct {
 }
 
 type Plan struct {
-	Hashes      map[string]*HashPlan
-	ED2K        map[string]*ED2KPlan
-	Stats       domain.ImportStats
-	SourceSites map[string]struct{}
+	Hashes map[string]*HashPlan
+	ED2K   map[string]*ED2KPlan
+	Stats  domain.ImportStats
+	// WritableSources contains only sources that will receive at least one
+	// post. A source seen solely on skipped anomaly rows must never be created
+	// or updated by an import.
+	WritableSources map[string]struct{}
 	// ImportableRows counts records that can persist at least a post or a
 	// resource. It drives the explicit "nothing importable" result.
 	ImportableRows int
@@ -40,15 +43,33 @@ type Plan struct {
 	anomalySampleSet map[int]struct{}
 }
 
+// rowSourceID mirrors the source fallback used when the import row is built, so
+// the source created for a writable row always matches the post that uses it.
+func rowSourceID(row *Row) string {
+	if row == nil || strings.TrimSpace(row.SourceSite) == "" {
+		return "momo"
+	}
+	return row.SourceSite
+}
+
 // retainNoLinkPost reports whether a record without usable links still carries
-// a Sehuatang post worth keeping. Other sources are skipped entirely so their
-// faulty rows cannot create empty posts.
+// an identifiable Sehuatang post worth keeping. The parser fills Title with the
+// code or an untitled placeholder, so only an original title, a valid post URL,
+// a body or media count as post information; an id-and-source-only shell does
+// not. Other sources are skipped entirely.
 func retainNoLinkPost(row *Row) bool {
 	if row == nil || !row.NoUsableLinks || strings.TrimSpace(row.ID) == "" {
 		return false
 	}
 	source := strings.ToLower(strings.TrimSpace(row.SourceSite))
-	return source == "sehuatang" || strings.HasPrefix(source, "sehuatang.")
+	if source != "sehuatang" && !strings.HasPrefix(source, "sehuatang.") {
+		return false
+	}
+	return row.TitleFromSource ||
+		row.URLValid ||
+		strings.TrimSpace(row.Content) != "" ||
+		len(row.Images) > 0 ||
+		strings.TrimSpace(row.CoverURL) != ""
 }
 
 type canonicalCandidate struct {
@@ -68,9 +89,9 @@ func analyze(ctx context.Context, input io.Reader, report func(int)) (*Plan, err
 		return nil, err
 	}
 	plan := &Plan{
-		Hashes:      make(map[string]*HashPlan),
-		ED2K:        make(map[string]*ED2KPlan),
-		SourceSites: make(map[string]struct{}),
+		Hashes:          make(map[string]*HashPlan),
+		ED2K:            make(map[string]*ED2KPlan),
+		WritableSources: make(map[string]struct{}),
 		Stats: domain.ImportStats{
 			Skipped:  map[string]int{},
 			Degraded: map[string]int{},
@@ -97,7 +118,6 @@ func analyze(ctx context.Context, input io.Reader, report func(int)) (*Plan, err
 		plan.Stats.RowsTotal++
 		plan.Stats.RowsAnalyzed++
 		plan.Stats.SizeBytesTotal += row.SizeBytes
-		plan.SourceSites[row.SourceSite] = struct{}{}
 		for _, warning := range row.Warnings {
 			plan.Stats.Degraded[warning]++
 		}
@@ -109,6 +129,7 @@ func analyze(ctx context.Context, input io.Reader, report func(int)) (*Plan, err
 		}
 		if len(row.Magnets)+len(row.ED2K) > 0 || retainNoLinkPost(row) {
 			plan.ImportableRows++
+			plan.WritableSources[rowSourceID(row)] = struct{}{}
 		}
 		if row.Code == "" {
 			plan.Stats.Degraded["no_code_collection"]++

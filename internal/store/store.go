@@ -327,6 +327,22 @@ func (s *Store) EnsureSource(ctx context.Context, id, kind, name, baseURL string
 	return nil
 }
 
+// CreateSourceIfMissing inserts a source only when it does not exist. Imports
+// use it instead of EnsureSource so a CSV can never rewrite the configured
+// name or base URL of an existing source, including one seen only on rows the
+// import decides to skip.
+func (s *Store) CreateSourceIfMissing(ctx context.Context, id, kind, name, baseURL string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO sources(id, kind, name, base_url, enabled, created_at, updated_at)
+		VALUES($1, $2, $3, $4, TRUE, $5, $6)
+		ON CONFLICT(id) DO NOTHING
+	`, id, kind, name, baseURL, now(), now())
+	if err != nil {
+		return mapError(err)
+	}
+	return nil
+}
+
 func (s *Store) UpsertMovie(ctx context.Context, movie *domain.Movie) error {
 	if movie.ID == "" {
 		movie.ID = stableMovieID(*movie)

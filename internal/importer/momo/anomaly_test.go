@@ -3,6 +3,7 @@ package momo
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"mgb-light/internal/domain"
+	"mgb-light/internal/store"
 	"mgb-light/internal/store/storetest"
 )
 
@@ -419,4 +421,263 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func sourceMetadata(t *testing.T, st *store.Store, id string) (string, string, string) {
+	t.Helper()
+	var kind, name, base string
+	if err := st.DB().QueryRowContext(context.Background(), `
+		SELECT kind, name, coalesce(base_url, '') FROM sources WHERE id=$1`, id).
+		Scan(&kind, &name, &base); err != nil {
+		t.Fatalf("source %s: %v", id, err)
+	}
+	return kind, name, base
+}
+
+func postJobID(t *testing.T, st *store.Store, postID string) string {
+	t.Helper()
+	var jobID sql.NullString
+	if err := st.DB().QueryRowContext(context.Background(), `
+		SELECT import_job_id FROM content_posts WHERE id=$1`, postID).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	if !jobID.Valid {
+		return ""
+	}
+	return jobID.String
+}
+
+func TestRetainNoLinkPostRequiresPostIdentity(t *testing.T) {
+	base := func() *Row {
+		return &Row{ID: "1", Title: "untitled-1", SourceSite: "sehuatang", NoUsableLinks: true}
+	}
+	if retainNoLinkPost(base()) {
+		t.Fatal("an id-and-source-only shell was treated as a retained post")
+	}
+	identifiable := map[string]func(*Row){
+		"original title": func(row *Row) { row.TitleFromSource = true },
+		"valid url":      func(row *Row) { row.URLValid = true },
+		"body":           func(row *Row) { row.Content = "body" },
+		"images":         func(row *Row) { row.Images = []string{"https://img.test/1.jpg"} },
+		"cover":          func(row *Row) { row.CoverURL = "https://img.test/1.jpg" },
+	}
+	for name, mutate := range identifiable {
+		row := base()
+		mutate(row)
+		if !retainNoLinkPost(row) {
+			t.Fatalf("%s did not make the post identifiable", name)
+		}
+	}
+	other := base()
+	other.SourceSite = "agaghhh"
+	other.TitleFromSource = true
+	if retainNoLinkPost(other) {
+		t.Fatal("another source's record was retained")
+	}
+	if !retainNoLinkPost(&Row{ID: "1", SourceSite: "sehuatang.cc", NoUsableLinks: true, Content: "body"}) {
+		t.Fatal("a sehuatang host source was not retained")
+	}
+}
+
+func TestImportEmptyShellNoLinkAnomalyIsNotImportable(t *testing.T) {
+	content := anomalyCSV(t, anomalyRow(anomalyRowOptions{id: "1", magnets: brokenMagnet()}))
+	dry, err := Import(context.Background(), nil, readerFor(content), Options{DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dry.Notice == "" || !strings.Contains(dry.Notice, "没有可导入的记录") {
+		t.Fatalf("dry-run notice=%q", dry.Notice)
+	}
+	if dry.Stats.ImportableRows != 0 || dry.Stats.Skipped["no_usable_links"] != 1 ||
+		len(dry.Stats.AnomalyRows) != 1 || dry.Stats.AnomalyRows[0] != 1 {
+		t.Fatalf("dry-run stats=%#v", dry.Stats)
+	}
+
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	if _, err := Import(ctx, st, readerFor(content), Options{FileName: "shell.csv"}); !errors.Is(err, ErrNoImportableRecords) {
+		t.Fatalf("err=%v want ErrNoImportableRecords", err)
+	}
+	if _, err := st.ContentPostByExternalID(ctx, "sehuatang", "momo:1"); err == nil {
+		t.Fatal("an empty-shell record created a post")
+	}
+	sources, err := st.ListSources(ctx)
+	if err != nil || len(sources) != 0 {
+		t.Fatalf("an all-skipped file created sources=%v err=%v", sources, err)
+	}
+}
+
+func TestImportPreservesExistingSourceMetadata(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	if err := st.EnsureSource(ctx, "sehuatang", "content", "custom sehuatang",
+		"https://custom.example"); err != nil {
+		t.Fatal(err)
+	}
+	content := anomalyCSV(t, anomalyRow(anomalyRowOptions{
+		id: "1", title: "valid", code: "AAA-001",
+		magnets: validMagnet(strings.Repeat("a", 40), "AAA-001"),
+	}))
+	if _, err := Import(ctx, st, readerFor(content), Options{FileName: "source.csv"}); err != nil {
+		t.Fatal(err)
+	}
+	kind, name, base := sourceMetadata(t, st, "sehuatang")
+	if kind != "content" || name != "custom sehuatang" || base != "https://custom.example" {
+		t.Fatalf("existing source was rewritten: kind=%q name=%q base=%q", kind, name, base)
+	}
+}
+
+func TestImportCreatesOnlyWritableSources(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	content := anomalyCSV(t,
+		anomalyRow(anomalyRowOptions{
+			id: "1", title: "keep", code: "KEEP-001", source: "goodsite",
+			magnets: validMagnet(strings.Repeat("b", 40), "KEEP-001"),
+		}),
+		anomalyRow(anomalyRowOptions{
+			id: "2", title: "skip", code: "SKIP-001", source: "badsite",
+			magnets: brokenMagnet(),
+		}),
+	)
+	result, err := Import(ctx, st, readerFor(content), Options{FileName: "sources.csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Stats.Skipped["no_usable_links"] != 1 {
+		t.Fatalf("stats=%#v", result.Stats)
+	}
+	kind, name, base := sourceMetadata(t, st, "goodsite")
+	if kind != "import" || name != "goodsite" || base != "" {
+		t.Fatalf("new source metadata: kind=%q name=%q base=%q", kind, name, base)
+	}
+	var count int
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT count(*) FROM sources WHERE id='badsite'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("a bad-only source was created (%d rows)", count)
+	}
+}
+
+func TestImportAllSkippedFileCreatesNoSources(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	content := anomalyCSV(t,
+		anomalyRow(anomalyRowOptions{id: "1", title: "broken one", source: "skipsite", magnets: brokenMagnet()}),
+		anomalyRow(anomalyRowOptions{id: "2", title: "broken two", source: "skipsite", magnets: brokenMagnet()}),
+	)
+	if _, err := Import(ctx, st, readerFor(content), Options{FileName: "skip.csv"}); !errors.Is(err, ErrNoImportableRecords) {
+		t.Fatalf("err=%v want ErrNoImportableRecords", err)
+	}
+	sources, err := st.ListSources(ctx)
+	if err != nil || len(sources) != 0 {
+		t.Fatalf("an all-skipped file created sources=%v err=%v", sources, err)
+	}
+}
+
+func TestImportNoLinkPostNeverOverwritesCompletePost(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := context.Background()
+	full := anomalyCSV(t, anomalyRow(anomalyRowOptions{
+		id: "1", title: "complete title", code: "AAA-001", content: "complete body",
+		url: "https://example.test/threads/1", images: `["https://img.test/1.jpg"]`,
+		cover:   "https://img.test/1.jpg",
+		magnets: validMagnet(strings.Repeat("a", 40), "AAA-001"),
+	}))
+	first, err := Import(ctx, st, readerFor(full), Options{FileName: "full.csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := st.ContentPostByExternalID(ctx, "sehuatang", "momo:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalResources, err := st.ResourcesForPost(ctx, original.ID)
+	if err != nil || len(originalResources) != 1 {
+		t.Fatalf("original resources=%#v err=%v", originalResources, err)
+	}
+	if jobID := postJobID(t, st, original.ID); jobID != first.Job.ID {
+		t.Fatalf("original job=%q want %q", jobID, first.Job.ID)
+	}
+
+	// A later record with the same external id carries different post fields and
+	// a broken link; it is still retained, but it must only fill a missing post.
+	changed := anomalyCSV(t,
+		anomalyRow(anomalyRowOptions{
+			id: "1", title: "changed title", content: "changed body",
+			url: "https://example.test/threads/1-changed", magnets: brokenMagnet(),
+		}),
+		anomalyRow(anomalyRowOptions{
+			id: "2", title: "new retained post",
+			url: "https://example.test/threads/2", magnets: brokenMagnet(),
+		}),
+	)
+	second, err := Import(ctx, st, readerFor(changed), Options{FileName: "changed.csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.ContentPostByExternalID(ctx, "sehuatang", "momo:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Title != "complete title" || after.BodyText != "complete body" ||
+		after.URL != "https://example.test/threads/1" {
+		t.Fatalf("retained anomaly overwrote the post: %#v", after)
+	}
+	if len(after.Images) != 1 || after.Images[0] != "https://img.test/1.jpg" ||
+		after.Metadata["cover_url"] != "https://img.test/1.jpg" {
+		t.Fatalf("retained anomaly overwrote post media: %#v %#v", after.Images, after.Metadata)
+	}
+	if len(after.ParseWarnings) != 0 {
+		t.Fatalf("retained anomaly added warnings to an existing post: %v", after.ParseWarnings)
+	}
+	afterResources, err := st.ResourcesForPost(ctx, after.ID)
+	if err != nil || len(afterResources) != 1 || afterResources[0].ID != originalResources[0].ID {
+		t.Fatalf("existing resources damaged: before=%#v after=%#v err=%v",
+			originalResources, afterResources, err)
+	}
+	var resourceJob sql.NullString
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT import_job_id FROM resources WHERE id=$1`, originalResources[0].ID).
+		Scan(&resourceJob); err != nil {
+		t.Fatal(err)
+	}
+	if !resourceJob.Valid || resourceJob.String != first.Job.ID {
+		t.Fatalf("existing resource job attribution=%q", resourceJob.String)
+	}
+	if jobID := postJobID(t, st, after.ID); jobID != first.Job.ID {
+		t.Fatalf("existing post job attribution changed to %q", jobID)
+	}
+
+	newPost, err := st.ContentPostByExternalID(ctx, "sehuatang", "momo:2")
+	if err != nil {
+		t.Fatalf("new no-link post was not retained: %v", err)
+	}
+	if newPost.Title != "new retained post" || postJobID(t, st, newPost.ID) != second.Job.ID {
+		t.Fatalf("new retained post=%#v job=%q", newPost, postJobID(t, st, newPost.ID))
+	}
+	if newResources, err := st.ResourcesForPost(ctx, newPost.ID); err != nil || len(newResources) != 0 {
+		t.Fatalf("new retained post gained resources: %#v err=%v", newResources, err)
+	}
+
+	// Empty title/body/url fields must not erase the stored post either; the
+	// record stays identifiable through its image.
+	emptyFields := anomalyCSV(t, anomalyRow(anomalyRowOptions{
+		id: "1", magnets: brokenMagnet(), images: `["https://img.test/1-new.jpg"]`,
+	}))
+	if _, err := Import(ctx, st, readerFor(emptyFields), Options{FileName: "empty-fields.csv"}); err != nil {
+		t.Fatal(err)
+	}
+	final, err := st.ContentPostByExternalID(ctx, "sehuatang", "momo:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Title != "complete title" || final.BodyText != "complete body" ||
+		final.URL != "https://example.test/threads/1" ||
+		len(final.Images) != 1 || final.Images[0] != "https://img.test/1.jpg" ||
+		postJobID(t, st, final.ID) != first.Job.ID {
+		t.Fatalf("empty anomaly fields overwrote the post: %#v", final)
+	}
 }

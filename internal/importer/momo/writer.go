@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -26,6 +25,10 @@ type Options struct {
 	Logger           *slog.Logger
 	AnalysisProgress func(int)
 	Progress         func(domain.ImportStats)
+	// SourceInfo resolves the display name and base URL used when an import has
+	// to create a source that does not exist yet. It is never applied to an
+	// existing source. A nil value falls back to DefaultSourceInfo.
+	SourceInfo func(id string) (name, baseURL string)
 	// OnBatch runs after each transaction commits. It is used for optional
 	// post-import automation and must not mutate the rows.
 	OnBatch func([]domain.ImportRow, []domain.ImportRowResult)
@@ -46,7 +49,7 @@ type Result struct {
 var ErrNoImportableRecords = errors.New("no importable records")
 
 type importStore interface {
-	EnsureSource(context.Context, string, string, string, string) error
+	CreateSourceIfMissing(context.Context, string, string, string, string) error
 	CreateImportJob(context.Context, *domain.ImportJob) error
 	UpdateImportJob(context.Context, *domain.ImportJob) error
 	TouchImportJob(context.Context, string, domain.ImportStats) error
@@ -114,12 +117,19 @@ func Import(ctx context.Context, st importStore, open func() (io.ReadCloser, err
 		_ = st.UpdateImportJob(context.WithoutCancel(ctx), &job)
 		return &Result{Job: job, Stats: job.Stats}, cause
 	}
-	for source := range plan.SourceSites {
+	sourceInfo := options.SourceInfo
+	if sourceInfo == nil {
+		sourceInfo = DefaultSourceInfo
+	}
+	for source := range plan.WritableSources {
 		if source == "" {
 			continue
 		}
-		baseURL := sourceBaseURL(source)
-		if err := st.EnsureSource(ctx, source, "import", source, baseURL); err != nil {
+		name, baseURL := sourceInfo(source)
+		if strings.TrimSpace(name) == "" {
+			name = source
+		}
+		if err := st.CreateSourceIfMissing(ctx, source, "import", name, baseURL); err != nil {
 			return fail(err)
 		}
 	}
@@ -281,10 +291,7 @@ func noImportableRecordsError(stats domain.ImportStats) error {
 }
 
 func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem, bool) {
-	sourceID := row.SourceSite
-	if sourceID == "" {
-		sourceID = "momo"
-	}
+	sourceID := rowSourceID(row)
 	degraded := row.Warnings
 	items := []domain.ImportItem{}
 	if row.NoUsableLinks {
@@ -486,6 +493,10 @@ func buildImportRow(row *Row, plan *Plan) (domain.ImportRow, []domain.ImportItem
 				RowNumber: row.RowNumber, Outcome: outcome, Reason: "no_usable_links",
 			})
 		}
+		// A retained post is inserted only when it is still missing; an existing
+		// post and its original job attribution are never rewritten by a row
+		// whose links could not be used.
+		importRow.RetainPostOnly = true
 		return importRow, items, retainNoLinkPost(row)
 	}
 	switch {
@@ -543,16 +554,21 @@ func subtitleList(value bool) []string {
 	return nil
 }
 
-func sourceBaseURL(sourceID string) string {
-	if sourceID == "" {
-		return ""
+// DefaultSourceInfo returns the metadata used when an import creates a source
+// that does not exist yet. Known sources keep their established display name;
+// unknown sources use their id as the name. The base URL is deliberately
+// empty: a configured value belongs to the caller, and guessing a domain would
+// be worse than leaving it blank.
+func DefaultSourceInfo(id string) (string, string) {
+	id = strings.TrimSpace(id)
+	switch strings.ToLower(id) {
+	case "sehuatang":
+		return "色花堂", ""
+	case "agaghhh", "x1080":
+		return "x1080", ""
+	default:
+		return id, ""
 	}
-	if strings.Contains(sourceID, ".") {
-		if parsed, err := url.Parse("https://" + sourceID); err == nil {
-			return parsed.String()
-		}
-	}
-	return "https://" + sourceID + ".cc"
 }
 
 func cloneStats(stats domain.ImportStats) domain.ImportStats {

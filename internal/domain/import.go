@@ -12,6 +12,11 @@ type ImportRow struct {
 	// Degraded marks a row that was imported but needs review: a foreign
 	// magnet, a shared infohash, or a collection without a code.
 	Degraded string
+	// RetainPostOnly asks the import transaction to create this post only when
+	// it does not exist. A retained post from a record with unusable links must
+	// never overwrite a complete post, its metadata, or its original import-job
+	// attribution.
+	RetainPostOnly bool
 }
 
 // ImportRowResult reports what happened to a single row so the caller can build

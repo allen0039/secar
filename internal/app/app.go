@@ -756,6 +756,9 @@ func (a *App) StartMomoImportWithCleanup(path string, dryRun bool, batchSize int
 				return os.Open(path)
 			}, momo.Options{
 				FileName: path, DryRun: dryRun, BatchSize: batchSize, Logger: a.Logger,
+				SourceInfo: func(id string) (string, string) {
+					return ImportSourceInfo(a.Config, id)
+				},
 				AnalysisProgress: func(rows int) {
 					progress(1, fmt.Sprintf("正在分析 CSV，已读取 %d 行", rows))
 				},

@@ -228,6 +228,64 @@ func (s *Store) ApplyImportRowsForJob(ctx context.Context, jobID string, rows []
 	return results, nil
 }
 
+// insertContentPostIfMissingTx creates an import post only when the same
+// source/external id is not already known. A retained post from a record with
+// unusable links must never overwrite a complete post, its metadata, or its
+// original import-job attribution, so an existing row is only read. It reports
+// whether a row was inserted and always leaves post.ID pointing at the stored
+// row.
+func insertContentPostIfMissingTx(ctx context.Context, tx *sql.Tx, post *domain.ContentPost, jobID string) (bool, error) {
+	if post == nil {
+		return false, errors.New("content post is required")
+	}
+	post.SourceID = strings.TrimSpace(post.SourceID)
+	post.ExternalID = strings.TrimSpace(post.ExternalID)
+	if post.SourceID == "" || post.ExternalID == "" {
+		return false, errors.New("content post source and external id are required")
+	}
+	if post.ID == "" {
+		post.ID = stableID("post", post.SourceID, post.ExternalID)
+	}
+	if post.ContentHash == "" {
+		post.ContentHash = domain.HashName(strings.Join([]string{
+			strings.TrimSpace(post.Title), strings.TrimSpace(post.BodyText),
+		}, "\x00"))
+	}
+	warnings := post.ParseWarnings
+	if warnings == nil {
+		warnings = []string{}
+	}
+	warningsJSON, _ := json.Marshal(warnings)
+	metadataJSON := contentPostMetadataJSON(post)
+	t := now()
+	var insertedID string
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO content_posts(id, source_id, external_id, forum_id, title, url, author,
+			published_at, body_text, content_hash, parse_warnings_json, metadata_json, fetched_at, import_job_id)
+		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14)
+		ON CONFLICT(source_id, external_id) DO NOTHING
+		RETURNING id
+	`, post.ID, post.SourceID, post.ExternalID, nullable(post.ForumID), post.Title,
+		post.URL, nullable(post.Author), nullable(post.PublishedAt), nullable(post.BodyText),
+		post.ContentHash, string(warningsJSON), metadataJSON, t, nullable(jobID)).Scan(&insertedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The post already exists: keep its id and leave every stored field,
+		// including import_job_id, exactly as it was.
+		if lookupErr := tx.QueryRowContext(ctx, `
+			SELECT id FROM content_posts WHERE source_id=$1 AND external_id=$2
+		`, post.SourceID, post.ExternalID).Scan(&post.ID); lookupErr != nil {
+			return false, mapError(lookupErr)
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, mapError(err)
+	}
+	post.ID = insertedID
+	post.FetchedAt = t
+	return true, nil
+}
+
 func (s *Store) applyImportRowTx(ctx context.Context, tx *sql.Tx, row domain.ImportRow, jobID string) (domain.ImportRowResult, error) {
 	result := domain.ImportRowResult{}
 	if strings.TrimSpace(row.Post.SourceID) == "" || strings.TrimSpace(row.Post.ExternalID) == "" {
@@ -242,7 +300,13 @@ func (s *Store) applyImportRowTx(ctx context.Context, tx *sql.Tx, row domain.Imp
 		result.MovieCreated = created
 	}
 
-	postCreated, err := upsertContentPostTx(ctx, tx, &row.Post, jobID)
+	var postCreated bool
+	var err error
+	if row.RetainPostOnly {
+		postCreated, err = insertContentPostIfMissingTx(ctx, tx, &row.Post, jobID)
+	} else {
+		postCreated, err = upsertContentPostTx(ctx, tx, &row.Post, jobID)
+	}
 	if err != nil {
 		return result, err
 	}

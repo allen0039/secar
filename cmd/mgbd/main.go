@@ -1191,6 +1191,9 @@ func commandImportMomo(ctx context.Context, cfg config.Config, logger *slog.Logg
 	lastProgress := 0
 	result, err := momo.Import(ctx, st, open, momo.Options{
 		FileName: *filePath, DryRun: *dryRun, BatchSize: *batchSize, Logger: logger,
+		SourceInfo: func(id string) (string, string) {
+			return app.ImportSourceInfo(cfg, id)
+		},
 		Progress: func(stats domain.ImportStats) {
 			if stats.RowsTotal-lastProgress < 5000 && stats.RowsTotal != stats.RowsAnalyzed {
 				return

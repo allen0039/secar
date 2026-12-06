@@ -60,6 +60,15 @@ type Row struct {
 	PublishedAt string
 	CreatedAt   string
 	SourceSite  string
+	// TitleFromSource reports whether the export supplied its own title. The
+	// parser still fills Title from the code or an untitled placeholder, so a
+	// record without usable links must not treat that fallback as usable post
+	// information.
+	TitleFromSource bool
+	// URLValid reports whether the export's post URL is an absolute http(s)
+	// URL. It helps decide whether a link-less record still carries an
+	// identifiable post worth retaining.
+	URLValid bool
 	// NoUsableLinks marks a record whose link field was read but produced no
 	// valid magnet or ED2K link. It is a record-level data anomaly, not a
 	// structural CSV error: the rest of the row still carries a usable post.
@@ -92,27 +101,28 @@ func parseRecord(header map[string]int, record []string, rowNumber int) (*Row, e
 		return strings.TrimSpace(strings.TrimPrefix(record[index], "\ufeff"))
 	}
 	row := &Row{
-		RowNumber:   rowNumber,
-		ID:          read("id"),
-		Title:       strings.TrimSpace(read("title")),
-		Content:     read("content"),
-		URL:         read("url"),
-		RawCode:     read("code"),
-		Author:      read("author"),
-		ForumID:     read("forum_id"),
-		ForumType:   read("forum_type"),
-		ForumName:   read("forum_name"),
-		MagnetKey:   read("magnet_hash"),
-		PublishedAt: read("published_at"),
-		CreatedAt:   read("created_at"),
-		SourceSite:  strings.ToLower(read("source_site")),
-		Duration:    read("duration"),
-		Resolution:  read("resolution"),
-		Format:      read("format"),
-		Language:    read("language"),
-		CoverURL:    read("cover_url"),
-		EmbyItemID:  read("emby_item_id"),
-		ImportID:    read("import_identity"),
+		RowNumber:       rowNumber,
+		ID:              read("id"),
+		Title:           strings.TrimSpace(read("title")),
+		TitleFromSource: read("title") != "",
+		Content:         read("content"),
+		URL:             read("url"),
+		RawCode:         read("code"),
+		Author:          read("author"),
+		ForumID:         read("forum_id"),
+		ForumType:       read("forum_type"),
+		ForumName:       read("forum_name"),
+		MagnetKey:       read("magnet_hash"),
+		PublishedAt:     read("published_at"),
+		CreatedAt:       read("created_at"),
+		SourceSite:      strings.ToLower(read("source_site")),
+		Duration:        read("duration"),
+		Resolution:      read("resolution"),
+		Format:          read("format"),
+		Language:        read("language"),
+		CoverURL:        read("cover_url"),
+		EmbyItemID:      read("emby_item_id"),
+		ImportID:        read("import_identity"),
 	}
 	if row.ID == "" {
 		return nil, errors.New("id is empty")
@@ -149,7 +159,9 @@ func parseRecord(header map[string]int, record []string, rowNumber int) (*Row, e
 		row.Title = "untitled-" + row.ID
 	}
 	if row.URL != "" {
-		if parsed, err := url.Parse(row.URL); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		if parsed, err := url.Parse(row.URL); err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+			row.URLValid = true
+		} else {
 			row.Warnings = append(row.Warnings, "invalid_url")
 		}
 	}
