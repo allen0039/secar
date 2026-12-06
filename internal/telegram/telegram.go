@@ -43,20 +43,44 @@ type Update struct {
 }
 
 type Message struct {
-	MessageID int64  `json:"message_id"`
-	Date      int64  `json:"date"`
-	Text      string `json:"text"`
-	Chat      Chat   `json:"chat"`
-	From      User   `json:"from"`
+	MessageID int64     `json:"message_id"`
+	Date      int64     `json:"date"`
+	Text      string    `json:"text"`
+	Caption   string    `json:"caption"`
+	Chat      Chat      `json:"chat"`
+	From      User      `json:"from"`
+	Document  *Document `json:"document,omitempty"`
+	// ReplyToMessage is populated when the message replies to another one. It
+	// is used to resolve a /import or /cancel confirmation by message id.
+	ReplyToMessage *Message `json:"reply_to_message,omitempty"`
 }
 
 type Chat struct {
-	ID int64 `json:"id"`
+	ID   int64  `json:"id"`
+	Type string `json:"type"`
 }
 
 type User struct {
 	ID       int64  `json:"id"`
 	Username string `json:"username"`
+}
+
+// Document is a Telegram file attachment. FileName is user-controlled and must
+// never be used as a local path.
+type Document struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	FileName     string `json:"file_name"`
+	MimeType     string `json:"mime_type"`
+	FileSize     int64  `json:"file_size"`
+}
+
+// File is the getFile result. FilePath is relative to the Bot API file mount.
+type File struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	FileSize     int64  `json:"file_size"`
+	FilePath     string `json:"file_path"`
 }
 
 type updatesResponse struct {
@@ -96,12 +120,19 @@ func (c *Client) Send(ctx context.Context, text string) error {
 }
 
 func (c *Client) SendTo(ctx context.Context, chatID, text string) error {
+	_, err := c.SendMessage(ctx, chatID, text, 0)
+	return err
+}
+
+// SendMessage sends a text message and returns its message id. The id can be
+// stored so a later /import reply to that confirmation can be resolved.
+func (c *Client) SendMessage(ctx context.Context, chatID, text string, replyToMessageID int64) (int64, error) {
 	if !c.Configured() {
-		return errors.New("Telegram bot token is not configured")
+		return 0, errors.New("Telegram bot token is not configured")
 	}
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" {
-		return errors.New("Telegram chat id is required")
+		return 0, errors.New("Telegram chat id is required")
 	}
 	text = truncate(text, maxMessageBytes)
 	values := url.Values{
@@ -109,29 +140,126 @@ func (c *Client) SendTo(ctx context.Context, chatID, text string) error {
 		"text":                     {text},
 		"disable_web_page_preview": {"true"},
 	}
+	if replyToMessageID > 0 {
+		values.Set("reply_to_message_id", strconv.FormatInt(replyToMessageID, 10))
+		values.Set("allow_sending_without_reply", "true")
+	}
 	response, err := c.fetcher.Do(ctx, fetch.Request{
 		SourceID: "telegram", Method: http.MethodPost,
-		URL:     c.config.BaseURL + "/bot" + c.config.BotToken + "/sendMessage",
+		URL:     c.config.messageURL("sendMessage"),
 		Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
 		Body:    []byte(values.Encode()), Purpose: "telegram_send", NoCache: true,
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if response == nil || response.Status != http.StatusOK {
-		return errors.New("Telegram sendMessage failed")
+		return 0, errors.New("Telegram sendMessage failed")
 	}
 	var result struct {
 		OK          bool   `json:"ok"`
 		Description string `json:"description"`
+		Result      struct {
+			MessageID int64 `json:"message_id"`
+		} `json:"result"`
 	}
 	if err := json.Unmarshal(response.Body, &result); err != nil {
-		return errors.New("Telegram response is invalid")
+		return 0, errors.New("Telegram response is invalid")
 	}
 	if !result.OK {
-		return errors.New("Telegram rejected the message")
+		return 0, errors.New("Telegram rejected the message")
 	}
-	return nil
+	return result.Result.MessageID, nil
+}
+
+// GetFile resolves a file_id to a download path. The returned FilePath is not
+// a local path and may contain slashes.
+func (c *Client) GetFile(ctx context.Context, fileID string) (*File, error) {
+	if !c.Configured() {
+		return nil, errors.New("Telegram bot token is not configured")
+	}
+	fileID = strings.TrimSpace(fileID)
+	if fileID == "" {
+		return nil, errors.New("Telegram file id is required")
+	}
+	values := url.Values{"file_id": {fileID}}
+	response, err := c.fetcher.Do(ctx, fetch.Request{
+		SourceID: "telegram", Method: http.MethodGet,
+		URL:     c.config.messageURL("getFile") + "?" + values.Encode(),
+		Purpose: "telegram_get_file", NoCache: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if response == nil || response.Status != http.StatusOK {
+		return nil, errors.New("Telegram getFile failed")
+	}
+	var result struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+		Result      File   `json:"result"`
+	}
+	if err := json.Unmarshal(response.Body, &result); err != nil {
+		return nil, errors.New("Telegram getFile response is invalid")
+	}
+	if !result.OK || strings.TrimSpace(result.Result.FilePath) == "" {
+		return nil, errors.New("Telegram rejected getFile")
+	}
+	return &result.Result, nil
+}
+
+// DownloadFile downloads a getFile result. maxBytes is applied as a per-request
+// body limit so a large CSV can be fetched without widening the source default;
+// the Bot API token stays out of logs because only generic errors are returned.
+func (c *Client) DownloadFile(ctx context.Context, filePath string, maxBytes int64) ([]byte, error) {
+	if !c.Configured() {
+		return nil, errors.New("Telegram bot token is not configured")
+	}
+	filePath = strings.TrimSpace(strings.TrimLeft(filePath, "/"))
+	if filePath == "" || !safeFilePath(filePath) {
+		return nil, errors.New("Telegram file path is invalid")
+	}
+	request := fetch.Request{
+		SourceID: "telegram", Method: http.MethodGet,
+		URL:     c.config.fileURL(filePath),
+		Purpose: "telegram_file", NoCache: true,
+	}
+	if maxBytes > 0 {
+		request.MaxBodyBytes = maxBytes
+	}
+	response, err := c.fetcher.Do(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	if response == nil || response.Status != http.StatusOK {
+		return nil, errors.New("Telegram file download failed")
+	}
+	if maxBytes > 0 && int64(len(response.Body)) > maxBytes {
+		return nil, errors.New("Telegram file exceeds the configured size limit")
+	}
+	return response.Body, nil
+}
+
+// messageURL builds a bot API method URL. It is unexported so the token is
+// never rendered by callers that log request metadata.
+func (c Config) messageURL(method string) string {
+	return c.BaseURL + "/bot" + c.BotToken + "/" + method
+}
+
+func (c Config) fileURL(filePath string) string {
+	return c.BaseURL + "/file/bot" + c.BotToken + "/" + filePath
+}
+
+func safeFilePath(filePath string) bool {
+	if strings.HasPrefix(filePath, "/") {
+		return false
+	}
+	for _, segment := range strings.Split(filePath, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Client) Authorized(message Message) bool {
@@ -203,7 +331,11 @@ func (c *Client) Run(ctx context.Context, handler func(context.Context, Message)
 				offset = update.UpdateID + 1
 			}
 			message := update.Message
-			if strings.TrimSpace(message.Text) == "" {
+			// Documents (and their captions) carry no text, but they must reach
+			// the handler so a forwarded CSV can be recognized. Truly empty
+			// service messages are still ignored.
+			if strings.TrimSpace(message.Text) == "" &&
+				strings.TrimSpace(message.Caption) == "" && message.Document == nil {
 				continue
 			}
 			if !c.Authorized(message) {

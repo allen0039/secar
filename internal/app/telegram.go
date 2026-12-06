@@ -14,7 +14,13 @@ import (
 )
 
 func (a *App) TelegramClient() *telegram.Client {
-	return telegram.New(a.Fetcher, telegram.Config{
+	var fetcher telegram.Fetcher
+	if a.telegramFetcher != nil {
+		fetcher = a.telegramFetcher
+	} else if a.Fetcher != nil {
+		fetcher = a.Fetcher
+	}
+	return telegram.New(fetcher, telegram.Config{
 		Enabled:        a.Config.Telegram.Enabled,
 		BotToken:       a.Config.Telegram.BotToken,
 		ChatID:         a.Config.Telegram.ChatID,
@@ -46,14 +52,27 @@ func (a *App) StartTelegramBot(ctx context.Context) {
 }
 
 func (a *App) handleTelegramMessage(ctx context.Context, message telegram.Message) (string, error) {
-	fields := strings.Fields(strings.TrimSpace(message.Text))
+	// A forwarded CSV is handled before ordinary text: the document itself has
+	// no text, and a caption is only an optional command hint.
+	if message.Document != nil {
+		if isTelegramCSVFileName(message.Document.FileName) {
+			return a.handleTelegramDocument(ctx, message)
+		}
+		if telegramSlashCommand(message.Caption) == "" {
+			// Non-CSV attachments without an explicit command stay silent so a
+			// busy group is not spammed.
+			return "", nil
+		}
+	}
+	text := message.Text
+	if strings.TrimSpace(text) == "" {
+		text = message.Caption
+	}
+	fields := strings.Fields(strings.TrimSpace(text))
 	if len(fields) == 0 {
 		return "", nil
 	}
-	command := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
-	if index := strings.Index(command, "@"); index >= 0 {
-		command = command[:index]
-	}
+	command := telegramCommandName(fields[0])
 	switch command {
 	case "start", "help":
 		return strings.Join([]string{
@@ -63,11 +82,18 @@ func (a *App) handleTelegramMessage(ctx context.Context, message telegram.Messag
 			"/push 番号 [apply] - 预览或按规则投递",
 			"/sub 番号 | actor 演员 | maker 片商 | series 系列 - 一键订阅",
 			"/subscriptions - 订阅列表",
+			"/import - 导入待确认的 CSV 文件",
+			"/cancel - 取消待确认的 CSV 文件",
+			"群组导入：发送或转发 .csv 后回复 /import；Bot 需在 BotFather 关闭隐私模式或设为群管理员。",
 		}, "\n"), nil
+	case "import":
+		return a.handleTelegramImportCommand(ctx, message)
+	case "cancel":
+		return a.handleTelegramCancelCommand(message)
 	case "status":
 		return a.telegramStatus(ctx)
 	case "search":
-		query := strings.TrimSpace(strings.TrimPrefix(message.Text, fields[0]))
+		query := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
 		if query == "" {
 			return "用法：/search 关键词", nil
 		}

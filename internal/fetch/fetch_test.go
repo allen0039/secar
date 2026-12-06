@@ -256,6 +256,55 @@ func TestMaxBodyBytes(t *testing.T) {
 	}
 }
 
+func TestRequestMaxBodyBytesOverridesSourceLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 2048))
+	}))
+	defer server.Close()
+	fetcher := newTestFetcher(t, 0, 64, 0)
+	// The source default still rejects the larger body.
+	if _, err := fetcher.Get(context.Background(), Request{SourceID: "avfan", URL: server.URL}); err == nil {
+		t.Fatal("expected source body limit to reject the response")
+	}
+	// A positive per-request override applies to this request only.
+	response, err := fetcher.Get(context.Background(), Request{
+		SourceID: "avfan", URL: server.URL, MaxBodyBytes: 4096,
+	})
+	if err != nil {
+		t.Fatalf("request override failed: %v", err)
+	}
+	if len(response.Body) != 2048 {
+		t.Fatalf("body length = %d", len(response.Body))
+	}
+	// The next request without an override falls back to the source limit.
+	if _, err := fetcher.Get(context.Background(), Request{SourceID: "avfan", URL: server.URL}); err == nil {
+		t.Fatal("request override leaked into the source default")
+	}
+}
+
+func TestRequestMaxBodyBytesRejectsInvalidAndOversized(t *testing.T) {
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+	fetcher := newTestFetcher(t, 0, 1<<20, 0)
+	if _, err := fetcher.Get(context.Background(), Request{
+		SourceID: "avfan", URL: server.URL, MaxBodyBytes: -1,
+	}); err == nil {
+		t.Fatal("expected negative override to be rejected")
+	}
+	if _, err := fetcher.Get(context.Background(), Request{
+		SourceID: "avfan", URL: server.URL, MaxBodyBytes: MaxRequestBodyBytes + 1,
+	}); err == nil {
+		t.Fatal("expected over-limit override to be rejected")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("invalid overrides reached the network: %d", calls.Load())
+	}
+}
+
 func TestPerSourceConcurrencyOne(t *testing.T) {
 	var active atomic.Int64
 	var maximum atomic.Int64

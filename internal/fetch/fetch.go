@@ -46,7 +46,17 @@ type Request struct {
 	// and polling endpoints must set it so tokens never become cache keys and
 	// unbounded offsets do not accumulate.
 	NoCache bool
+	// MaxBodyBytes, when positive, overrides the source body limit for
+	// this request only. It lets a large one-off download (for example a
+	// Telegram CSV) use a bigger bound without widening every Telegram call.
+	MaxBodyBytes int64
 }
+
+// MaxRequestBodyBytes bounds a per-request body limit override. Bodies are read
+// into memory, so an unbounded override would expose the process to OOM. The
+// value is defined in config so the Telegram import ceiling cannot drift from
+// what the fetcher actually accepts.
+const MaxRequestBodyBytes = config.MaxRequestBodyBytes
 
 type Response struct {
 	Status    int
@@ -232,6 +242,12 @@ func (f *Fetcher) Do(ctx context.Context, req Request) (*Response, error) {
 	if strings.TrimSpace(req.URL) == "" {
 		return nil, &Error{Kind: NetworkError, Message: "request URL is required"}
 	}
+	if req.MaxBodyBytes < 0 {
+		return nil, &Error{Kind: NetworkError, Message: "request body limit must be positive"}
+	}
+	if req.MaxBodyBytes > MaxRequestBodyBytes {
+		return nil, &Error{Kind: NetworkError, Message: "request body limit exceeds maximum"}
+	}
 	state := f.state(req.SourceID)
 	if state == nil {
 		return nil, &Error{Kind: NetworkError, Message: "source is not configured"}
@@ -357,6 +373,10 @@ func (f *Fetcher) transportLease(sourceID string, state *sourceState) (*transpor
 
 func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, lease *transportLease, cached cacheEntry, hasCache bool) (*Response, *Error) {
 	transport, mode := lease.transport, lease.mode
+	maxBytes := state.options.MaxBodyBytes
+	if req.MaxBodyBytes > 0 {
+		maxBytes = req.MaxBodyBytes
+	}
 	result := func(response *Response, fetchErr *Error) (*Response, *Error) {
 		if fetchErr != nil && fetchErr.ProxyMode == "" {
 			fetchErr.ProxyMode = mode
@@ -402,7 +422,7 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 		// the connection layer. Give the solver one chance before classifying it
 		// as a plain network error.
 		if method == http.MethodGet {
-			if solved, ok := f.solveChallenge(ctx, req, state); ok {
+			if solved, ok := f.solveChallenge(ctx, req, maxBytes); ok {
 				return result(solved, nil)
 			}
 		}
@@ -413,11 +433,11 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 		return result(nil, &Error{Kind: NetworkError, Message: message, Err: fmt.Errorf("redacted transport failure")})
 	}
 	defer httpResp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(httpResp.Body, state.options.MaxBodyBytes+1))
+	body, err := io.ReadAll(io.LimitReader(httpResp.Body, maxBytes+1))
 	if err != nil {
 		return result(nil, &Error{Kind: NetworkError, Status: httpResp.StatusCode, Message: "response body read failed", Err: err})
 	}
-	if int64(len(body)) > state.options.MaxBodyBytes {
+	if int64(len(body)) > maxBytes {
 		return result(nil, &Error{Kind: NetworkError, Status: httpResp.StatusCode, Message: "response body exceeds configured limit"})
 	}
 	response := &Response{
@@ -442,7 +462,7 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 	// deployed FlareSolverr: retry that single GET through the solver and, if it
 	// returns real HTML, hand the caller a normal 200 response.
 	if challenge != "" && method == http.MethodGet && solverableChallenge(challenge) {
-		if solved, ok := f.solveChallenge(ctx, req, state); ok {
+		if solved, ok := f.solveChallenge(ctx, req, maxBytes); ok {
 			return result(solved, nil)
 		}
 	}
@@ -502,7 +522,7 @@ func solverableChallenge(reason string) bool {
 // solveChallenge asks the configured solver to fetch the URL. It returns a
 // ready-to-use response only when the solver produced a non-challenge body; any
 // error or leftover challenge marker means the original fetch error stands.
-func (f *Fetcher) solveChallenge(ctx context.Context, req Request, state *sourceState) (*Response, bool) {
+func (f *Fetcher) solveChallenge(ctx context.Context, req Request, maxBytes int64) (*Response, bool) {
 	solver := f.Solver()
 	if solver == nil {
 		return nil, false
@@ -519,7 +539,7 @@ func (f *Fetcher) solveChallenge(ctx context.Context, req Request, state *source
 		)
 		return nil, false
 	}
-	if len(solved.Body) == 0 || int64(len(solved.Body)) > state.options.MaxBodyBytes {
+	if len(solved.Body) == 0 || int64(len(solved.Body)) > maxBytes {
 		return nil, false
 	}
 	finalURL, parseErr := url.Parse(firstNonEmpty(solved.FinalURL, req.URL))

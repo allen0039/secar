@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -269,5 +270,76 @@ func TestExplicitFalseDisablesIntegrationEvenWithCredentials(t *testing.T) {
 	}
 	if !cfg.Emby.EnabledSet || !cfg.Telegram.EnabledSet {
 		t.Fatalf("explicit flags not recorded: emby=%v telegram=%v", cfg.Emby.EnabledSet, cfg.Telegram.EnabledSet)
+	}
+}
+
+func TestTelegramImportDefaultsAndEnvironment(t *testing.T) {
+	clearProxyEnv(t)
+	for _, name := range []string{
+		"MGB_TELEGRAM_ALLOWED_USER_IDS", "MGB_TELEGRAM_ALLOWED_CHAT_IDS",
+		"MGB_TELEGRAM_IMPORT_ENABLED", "MGB_TELEGRAM_AUTO_IMPORT",
+		"MGB_TELEGRAM_IMPORT_MAX_BYTES",
+	} {
+		t.Setenv(name, "")
+	}
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Telegram.ImportEnabled {
+		t.Fatal("CSV import should be enabled by default")
+	}
+	if cfg.Telegram.AutoImport {
+		t.Fatal("auto import should be disabled by default")
+	}
+	if cfg.Telegram.ImportMaxBytes != 20<<20 {
+		t.Fatalf("default import limit = %d", cfg.Telegram.ImportMaxBytes)
+	}
+	if len(cfg.Telegram.AllowedChatIDs) != 0 {
+		t.Fatalf("unexpected chat allow-list: %#v", cfg.Telegram.AllowedChatIDs)
+	}
+
+	t.Setenv("MGB_TELEGRAM_IMPORT_ENABLED", "false")
+	t.Setenv("MGB_TELEGRAM_AUTO_IMPORT", "true")
+	t.Setenv("MGB_TELEGRAM_IMPORT_MAX_BYTES", "1048576")
+	t.Setenv("MGB_TELEGRAM_ALLOWED_CHAT_IDS", "-100123, -100456")
+	cfg, err = Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Telegram.ImportEnabled {
+		t.Fatal("MGB_TELEGRAM_IMPORT_ENABLED=false was not applied")
+	}
+	if !cfg.Telegram.AutoImport {
+		t.Fatal("MGB_TELEGRAM_AUTO_IMPORT=true was not applied")
+	}
+	if cfg.Telegram.ImportMaxBytes != 1048576 {
+		t.Fatalf("import limit = %d", cfg.Telegram.ImportMaxBytes)
+	}
+	if strings.Join(cfg.Telegram.AllowedChatIDs, ",") != "-100123,-100456" {
+		t.Fatalf("chat allow-list = %#v", cfg.Telegram.AllowedChatIDs)
+	}
+}
+
+func TestTelegramImportMaxBytesCeiling(t *testing.T) {
+	clearProxyEnv(t)
+	for _, name := range []string{
+		"MGB_TELEGRAM_ALLOWED_USER_IDS", "MGB_TELEGRAM_ALLOWED_CHAT_IDS",
+		"MGB_TELEGRAM_IMPORT_ENABLED", "MGB_TELEGRAM_AUTO_IMPORT",
+	} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("MGB_TELEGRAM_IMPORT_MAX_BYTES", strconv.FormatInt(MaxRequestBodyBytes, 10))
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Telegram.ImportMaxBytes != MaxRequestBodyBytes {
+		t.Fatalf("import limit = %d, want %d", cfg.Telegram.ImportMaxBytes, MaxRequestBodyBytes)
+	}
+
+	t.Setenv("MGB_TELEGRAM_IMPORT_MAX_BYTES", strconv.FormatInt(MaxRequestBodyBytes+1, 10))
+	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "import_max_bytes") {
+		t.Fatalf("expected import_max_bytes ceiling error, got %v", err)
 	}
 }
