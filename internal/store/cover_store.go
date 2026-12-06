@@ -139,10 +139,18 @@ func registerMovieCoverCandidateExec(ctx context.Context, execer coverExecer, mo
 				(SELECT manual_candidate_id FROM movie_cover_state WHERE movie_id = $1), ''
 			)
 			AND candidate_id NOT IN (
-				SELECT candidate_id FROM movie_cover_candidates
-				WHERE movie_id = $1 AND manual_only = false
-				ORDER BY created_at DESC, candidate_id DESC
-				LIMIT $2
+				-- Keep the newest history overall...
+				(SELECT candidate_id FROM movie_cover_candidates
+				 WHERE movie_id = $1 AND manual_only = false
+				 ORDER BY created_at DESC, candidate_id DESC
+				 LIMIT $2)
+				UNION
+				-- ...and one fallback for every source, so a burst of one
+				-- source's generations can never evict another source's last
+				-- usable image (the manual choice is excluded above).
+				(SELECT DISTINCT ON (source) candidate_id FROM movie_cover_candidates
+				 WHERE movie_id = $1 AND manual_only = false
+				 ORDER BY source ASC, created_at DESC, candidate_id DESC)
 			)`, movieID, maxMovieCoverCandidates); err != nil {
 		return created, mapError(err)
 	}

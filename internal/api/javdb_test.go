@@ -258,6 +258,22 @@ func TestAPIJavDBSearchEnrichMagnetsDeliverRankingsAndCooldown(t *testing.T) {
 		enrichedMovie["description"] != "JavDB Description" || enrichedMovie["series"] != "JavDB Series" {
 		t.Fatalf("enrich result mismatch: %#v", enrichedMovie)
 	}
+	// The fill-only merge keeps the AVFan cover in movies.cover_url, but the
+	// match still proves the JavDB image belongs to this movie. It must exist as
+	// an independent lower-priority candidate.
+	coverCandidates, err := env.app.Store.MovieCoverCandidates(ctx, primary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundJavDBCover := false
+	for _, candidate := range coverCandidates {
+		if candidate.Source == "javdb" && candidate.URL == "https://javdb.test/cover-detail.jpg" {
+			foundJavDBCover = true
+		}
+	}
+	if !foundJavDBCover {
+		t.Fatalf("JavDB enrich did not retain its cover candidate: %#v", coverCandidates)
+	}
 
 	// Search + repeat search hits memory cache.
 	advanceClock(2 * time.Minute)

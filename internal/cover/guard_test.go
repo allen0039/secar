@@ -2,6 +2,7 @@ package cover
 
 import (
 	"context"
+	"net/netip"
 	"net/url"
 	"testing"
 )
@@ -71,17 +72,44 @@ func TestGuardDialRejectsPrivateAddresses(t *testing.T) {
 	ctx := context.Background()
 	guard := GuardDial(false)
 	for _, address := range []string{"127.0.0.1:80", "[::1]:443", "10.0.0.5:8080", "169.254.1.1:80"} {
-		if err := guard(ctx, "tcp", address); err == nil {
+		if _, err := guard(ctx, "tcp", address); err == nil {
 			t.Fatalf("dial guard accepted %s", address)
 		}
 	}
-	if err := guard(ctx, "tcp", "8.8.8.8:443"); err != nil {
-		t.Fatalf("dial guard rejected a public address: %v", err)
+	if got, err := guard(ctx, "tcp", "8.8.8.8:443"); err != nil || got != "8.8.8.8:443" {
+		t.Fatalf("dial guard public address = %q, %v", got, err)
 	}
-	if err := guard(ctx, "tcp", "not-an-address"); err == nil {
+	if _, err := guard(ctx, "tcp", "not-an-address"); err == nil {
 		t.Fatal("dial guard accepted a malformed address")
 	}
-	if err := GuardDial(true)(ctx, "tcp", "127.0.0.1:80"); err != nil {
-		t.Fatalf("explicit private allowance was ignored: %v", err)
+	if got, err := GuardDial(true)(ctx, "tcp", "127.0.0.1:80"); err != nil || got != "127.0.0.1:80" {
+		t.Fatalf("explicit private allowance was ignored: %q, %v", got, err)
+	}
+}
+
+func TestGuardDialReturnsTheAddressItValidated(t *testing.T) {
+	ctx := context.Background()
+	public := netip.MustParseAddr("93.184.216.34")
+	private := netip.MustParseAddr("10.0.0.8")
+	lookup := func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		if network != "ip" || host != "img.example.test" {
+			t.Fatalf("unexpected lookup %s %s", network, host)
+		}
+		return []netip.Addr{public, netip.MustParseAddr("2606:4700:4700::1111")}, nil
+	}
+	got, err := guardDial(false, lookup)(ctx, "tcp", "img.example.test:8443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The guard resolves once and returns the concrete validated address, so the
+	// caller cannot hand the hostname to a resolver a second time.
+	if got != "93.184.216.34:8443" {
+		t.Fatalf("guard returned %q, want the validated address", got)
+	}
+	mixed := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{public, private}, nil
+	}
+	if _, err := guardDial(false, mixed)(ctx, "tcp", "img.example.test:443"); err == nil {
+		t.Fatal("guard accepted a host that also resolves to a private address")
 	}
 }

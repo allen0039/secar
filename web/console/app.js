@@ -718,7 +718,9 @@ async function hydrateMovieCovers(entries) {
     const info = covers[movie?.id];
     const cover = card?.querySelector?.(".cover");
     if (!cover || !info?.url) continue;
-    setCoverSource(cover, info.url, movie.normalized_code || "SECAR");
+    // The batch already ordered the candidates. Its fallbacks let a card whose
+    // first image fails to decode recover without another API round-trip.
+    setCoverSource(cover, info.url, movie.normalized_code || "SECAR", Array.isArray(info.fallbacks) ? info.fallbacks : []);
   }
 }
 
@@ -2308,10 +2310,24 @@ function cancelDetailCover() {
   }
 }
 
+// waitForCoverImage resolves only after the browser has decoded the image
+// source. fetch() resolving does not mean the bytes are displayable: a truncated
+// body, an unsupported decoder or the CSP image policy can still fail here.
+function waitForCoverImage(url) {
+  return new Promise((resolve, reject) => {
+    const image = el("img", { src: url, alt: "当前封面" });
+    image.referrerPolicy = "no-referrer";
+    image.addEventListener("load", () => resolve(image), { once: true });
+    image.addEventListener("error", () => reject(new Error("cover image cannot be displayed")), { once: true });
+  });
+}
+
 // loadDetailCover fetches the cover once and uses that same response for the
 // displayed image, the source line and the "original" preview. The server
 // reports the candidate that actually produced the bytes, so a fallback cannot
-// leave the original pointing at the failed first choice.
+// leave the original pointing at the failed first choice. "Loaded" is set only
+// after the image decoder accepts the bytes; a failed automatic choice then
+// walks the remaining usable candidates before showing a placeholder.
 async function loadDetailCover(movie, view, cover, sourceNode, coverButton) {
   cancelDetailCover();
   const token = detailCoverToken;
@@ -2321,40 +2337,78 @@ async function loadDetailCover(movie, view, cover, sourceNode, coverButton) {
   clear(cover);
   cover.append(el("span", { className: "cover-loading", text: "封面加载中…" }));
   coverButton.disabled = true;
-  try {
-    const response = await fetch(movieCoverURL(movie, "", view?.version || 0), {
+  coverButton.dataset.originalUrl = "";
+  const stale = () => token !== detailCoverToken || detailMovie?.id !== movie.id;
+
+  const fetchCover = async (candidateId) => {
+    const response = await fetch(movieCoverURL(movie, candidateId, view?.version || 0), {
       credentials: "same-origin",
       cache: "no-store",
       signal: controller.signal,
     });
-    if (token !== detailCoverToken || detailMovie?.id !== movie.id) return;
     if (!response.ok) throw new Error("cover unavailable");
     const blob = await response.blob();
-    if (token !== detailCoverToken || detailMovie?.id !== movie.id) return;
     const objectURL = URL.createObjectURL(blob);
-    detailCoverObjectURL = objectURL;
-    cover.classList.remove("is-pending", "is-empty");
-    cover.classList.add("is-loaded");
-    clear(cover);
-    const image = el("img", { src: objectURL, alt: "当前封面" });
-    image.referrerPolicy = "no-referrer";
-    cover.append(image);
-    coverButton.dataset.originalUrl = objectURL;
-    coverButton.disabled = false;
-    const source = coverLabelFromSource(response.headers.get("X-Cover-Source"));
-    const fallback = response.headers.get("X-Cover-Fallback") === "1";
-    const saved = view?.saved_source_label || "";
-    if (sourceNode) {
-      if (fallback && saved && saved !== source) {
-        sourceNode.textContent = `当前显示：${source}（候选暂不可用） · 已保存：${saved}`;
-      } else if (view) {
-        sourceNode.textContent = `封面：${source} · ${view.manual ? "手动选择" : "自动选择"}`;
-      } else {
-        sourceNode.textContent = `封面：${source}`;
-      }
+    try {
+      await waitForCoverImage(objectURL);
+    } catch (error) {
+      URL.revokeObjectURL(objectURL);
+      throw error;
     }
-  } catch (error) {
-    if (error?.name === "AbortError" || token !== detailCoverToken || detailMovie?.id !== movie.id) return;
+    return { response, objectURL };
+  };
+
+  // The server's own choice first, then a bounded set of the remaining
+  // candidates. Candidates already known to have failed are not retried here;
+  // after the failure TTL the list marks them usable again.
+  const attempts = [""];
+  for (const candidate of Array.isArray(view?.candidates) ? view.candidates : []) {
+    const id = String(candidate?.id || "");
+    if (!id || attempts.includes(id)) continue;
+    if (candidate.manual_only && id !== view?.saved_candidate_id) continue;
+    if (candidate.status === "failed" && id !== view?.saved_candidate_id) continue;
+    attempts.push(id);
+    if (attempts.length >= 4) break;
+  }
+
+  let lastError = null;
+  for (const candidateId of attempts) {
+    if (stale()) return;
+    try {
+      const loaded = await fetchCover(candidateId);
+      if (stale()) {
+        URL.revokeObjectURL(loaded.objectURL);
+        return;
+      }
+      if (detailCoverObjectURL) URL.revokeObjectURL(detailCoverObjectURL);
+      detailCoverObjectURL = loaded.objectURL;
+      cover.classList.remove("is-pending", "is-empty");
+      cover.classList.add("is-loaded");
+      clear(cover);
+      const image = el("img", { src: loaded.objectURL, alt: "当前封面" });
+      image.referrerPolicy = "no-referrer";
+      cover.append(image);
+      coverButton.dataset.originalUrl = loaded.objectURL;
+      coverButton.disabled = false;
+      const source = coverLabelFromSource(loaded.response.headers.get("X-Cover-Source"));
+      const fallback = loaded.response.headers.get("X-Cover-Fallback") === "1";
+      const saved = view?.saved_source_label || "";
+      if (sourceNode) {
+        if (fallback && saved && saved !== source) {
+          sourceNode.textContent = `当前显示：${source}（候选暂不可用） · 已保存：${saved}`;
+        } else if (view) {
+          sourceNode.textContent = `封面：${source} · ${view.manual ? "手动选择" : "自动选择"}`;
+        } else {
+          sourceNode.textContent = `封面：${source}`;
+        }
+      }
+      return;
+    } catch (error) {
+      if (error?.name === "AbortError" || stale()) return;
+      lastError = error;
+    }
+  }
+  if (lastError) {
     cover.classList.remove("is-pending", "is-loaded");
     cover.classList.add("is-empty");
     clear(cover);

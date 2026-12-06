@@ -909,3 +909,125 @@ func TestOrdinaryRedirectKeepsLegacyBehaviorWithoutOptIn(t *testing.T) {
 		t.Fatalf("ordinary source redirect was not followed as before: %d", targetHits.Load())
 	}
 }
+
+func TestDialGuardDialsTheAddressItValidated(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("cover bytes"))
+	}))
+	defer server.Close()
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dialed atomic.Value
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		dialed.Store(address)
+		return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, network, serverURL.Host)
+	}}
+	cfg := config.Defaults()
+	source := cfg.Sources["avfan"]
+	source.MinInterval = 0
+	source.MaxRetries = 0
+	source.Timeout = config.Duration(2 * time.Second)
+	cfg.Sources["avfan"] = source
+	fetcher := New(staticProvider{transport: transport}, cfg, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer fetcher.Close()
+
+	guard := func(context.Context, string, string) (string, error) { return serverURL.Host, nil }
+	response, fetchErr := fetcher.Get(context.Background(), Request{
+		SourceID:  "avfan",
+		URL:       "http://target.example.test/resource",
+		DialGuard: guard,
+	})
+	if fetchErr != nil {
+		t.Fatal(fetchErr)
+	}
+	if response.Status != http.StatusOK {
+		t.Fatalf("status = %d", response.Status)
+	}
+	if got, _ := dialed.Load().(string); got != serverURL.Host {
+		t.Fatalf("dialed %q, want the validated address %q", got, serverURL.Host)
+	}
+}
+
+func TestDialGuardRejectsAnUnverifiableProxyRoute(t *testing.T) {
+	proxyServer := testproxy.New()
+	defer proxyServer.Close()
+	parsed, err := url.Parse(proxyServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Defaults()
+	source := cfg.Sources["avfan"]
+	source.MinInterval = 0
+	source.MaxRetries = 0
+	source.Timeout = config.Duration(2 * time.Second)
+	cfg.Sources["avfan"] = source
+	fetcher := New(staticProvider{
+		transport: &http.Transport{Proxy: http.ProxyURL(parsed)},
+		mode:      "inherit",
+	}, cfg, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer fetcher.Close()
+
+	var guardCalled atomic.Bool
+	_, fetchErr := fetcher.Get(context.Background(), Request{
+		SourceID: "avfan",
+		URL:      "http://target.example.test/resource",
+		DialGuard: func(context.Context, string, string) (string, error) {
+			guardCalled.Store(true)
+			return "93.184.216.34:80", nil
+		},
+	})
+	var classified *Error
+	if !errors.As(fetchErr, &classified) || classified.Kind != NetworkError ||
+		!strings.Contains(classified.Message, "cannot be verified") {
+		t.Fatalf("proxy route error = %#v", fetchErr)
+	}
+	if guardCalled.Load() {
+		t.Fatal("guard was called even though the proxy receives the hostname")
+	}
+	if proxyServer.Hits.Load() != 0 {
+		t.Fatalf("proxy was contacted despite the policy refusal: %d", proxyServer.Hits.Load())
+	}
+}
+
+func TestAllowUnverifiedProxyRouteIsAnExplicitPolicy(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("proxied cover"))
+	}))
+	defer target.Close()
+	proxyServer := testproxy.New()
+	defer proxyServer.Close()
+	proxyServer.ForwardTarget = target.URL
+	parsed, err := url.Parse(proxyServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Defaults()
+	source := cfg.Sources["avfan"]
+	source.MinInterval = 0
+	source.MaxRetries = 0
+	source.Timeout = config.Duration(2 * time.Second)
+	cfg.Sources["avfan"] = source
+	fetcher := New(staticProvider{
+		transport: &http.Transport{Proxy: http.ProxyURL(parsed)},
+		mode:      "inherit",
+	}, cfg, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer fetcher.Close()
+
+	response, fetchErr := fetcher.Get(context.Background(), Request{
+		SourceID:                  "avfan",
+		URL:                       "http://target.example.test/resource",
+		DialGuard:                 func(context.Context, string, string) (string, error) { return "93.184.216.34:80", nil },
+		AllowUnverifiedProxyRoute: true,
+	})
+	if fetchErr != nil {
+		t.Fatal(fetchErr)
+	}
+	if response.Status != http.StatusOK || string(response.Body) != "proxied cover" {
+		t.Fatalf("status=%d body=%q", response.Status, response.Body)
+	}
+	if proxyServer.Hits.Load() == 0 {
+		t.Fatal("explicit policy did not route through the proxy")
+	}
+}

@@ -43,3 +43,25 @@ jobs:
         run: sh -n deploy/backup.sh deploy/restore.sh deploy/healthcheck.sh deploy/lib/env.sh
       - name: Test environment parser
         run: sh deploy/lib/env_test.sh
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Playwright
+        run: |
+          npm install --prefix web/console --no-audit --no-fund
+          web/console/node_modules/.bin/playwright install --with-deps chromium
+      - name: Cover browser check
+        run: node web/console/browser_check.mjs
+      - name: Upload browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cover-browser-evidence
+          path: web/console/.browser-evidence/
+          if-no-files-found: ignore

@@ -418,6 +418,44 @@ func TestSnapshotRelabelsLegacyMomoCandidateToRowSite(t *testing.T) {
 	}
 }
 
+func TestCoverCandidatePruningKeepsOneFallbackPerSource(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	movie := domain.Movie{ID: "per-source-movie", Title: "per source", SourceID: "import"}
+	if err := st.UpsertMovie(ctx, &movie); err != nil {
+		t.Fatal(err)
+	}
+	older := domain.CoverCandidate{Source: "sehuatang", URL: "https://sehuatang.invalid/only.jpg"}
+	olderID := covermeta.CandidateID(older.Source, older.URL)
+	if _, err := st.RegisterMovieCoverCandidate(ctx, movie.ID, older); err != nil {
+		t.Fatal(err)
+	}
+	// A burst of one source's generations must not evict another source's last
+	// image, even though every new row is newer than it.
+	for index := 0; index < maxMovieCoverCandidates+8; index++ {
+		candidate := domain.CoverCandidate{
+			Source: "avfan",
+			URL:    "https://avfan.example/generation-" + strconv.Itoa(index) + ".jpg",
+		}
+		if _, err := st.RegisterMovieCoverCandidate(ctx, movie.ID, candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	candidates, err := st.MovieCoverCandidates(ctx, movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, candidate := range candidates {
+		if candidate.ID == olderID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("pruning evicted the only candidate of another source: %#v", candidates)
+	}
+}
+
 func TestCoverCandidateHistoryIsBounded(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

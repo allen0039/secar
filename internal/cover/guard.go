@@ -97,42 +97,62 @@ func URLGuard(allowPrivate bool) func(context.Context, *url.URL) error {
 	}
 }
 
-// GuardDial re-validates the address the transport is about to connect to.
-// URLGuard runs before the request and on every redirect, but DNS can answer
-// differently by the time the connection is opened. Checking the dial target
-// closes that gap for direct and SOCKS connections; a route through an HTTP
-// proxy is handled by the caller's explicit credential policy instead.
-func GuardDial(allowPrivate bool) func(context.Context, string, string) error {
-	return func(ctx context.Context, _, address string) error {
-		if allowPrivate {
-			return nil
-		}
-		host, _, err := net.SplitHostPort(address)
+// GuardDial validates the address the transport is about to connect to and
+// returns the concrete address that dialing must use. URLGuard runs before the
+// request and on every redirect, but DNS can answer differently by the time the
+// connection is opened. Resolving once here and handing the validated address
+// back to the dialer closes that gap for direct connections: the address that
+// passed the policy is the address actually dialed, while the URL host and TLS
+// server name remain unchanged. A route through an HTTP proxy cannot verify the
+// target and is refused by the fetcher unless the caller explicitly opts in.
+func GuardDial(allowPrivate bool) func(context.Context, string, string) (string, error) {
+	return guardDial(allowPrivate, net.DefaultResolver.LookupNetIP)
+}
+
+func guardDial(allowPrivate bool, lookup func(context.Context, string, string) ([]netip.Addr, error)) func(context.Context, string, string) (string, error) {
+	return func(ctx context.Context, _, address string) (string, error) {
+		host, port, err := net.SplitHostPort(address)
 		if err != nil {
-			return errors.New("cover dial address is invalid")
+			return "", errors.New("cover dial address is invalid")
 		}
 		host = strings.ToLower(strings.TrimSuffix(host, "."))
 		if host == "" {
-			return errors.New("cover dial host is missing")
+			return "", errors.New("cover dial host is missing")
 		}
 		if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
-			if !publicAddr(addr) {
-				return errors.New("cover dial address is not public")
+			addr = addr.Unmap()
+			if !allowPrivate && !publicAddr(addr) {
+				return "", errors.New("cover dial address is not public")
 			}
-			return nil
+			return net.JoinHostPort(addr.String(), port), nil
 		}
-		addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		addresses, err := lookup(ctx, "ip", host)
 		if err != nil {
-			return fmt.Errorf("cover dial host cannot be resolved: %w", err)
+			return "", fmt.Errorf("cover dial host cannot be resolved: %w", err)
 		}
-		if len(addresses) == 0 {
-			return errors.New("cover dial host has no address")
-		}
+		chosen := netip.Addr{}
 		for _, addr := range addresses {
-			if !publicAddr(addr) {
-				return errors.New("cover dial host resolves to a non-public address")
+			addr = addr.Unmap()
+			if !addr.IsValid() {
+				continue
+			}
+			// Every answer must satisfy the policy even though only one is
+			// dialed, so a host that resolves to a public and a private address
+			// cannot be used to smuggle the private one past the guard.
+			if !allowPrivate && !publicAddr(addr) {
+				return "", errors.New("cover dial host resolves to a non-public address")
+			}
+			if !chosen.IsValid() || (!chosen.Is4() && addr.Is4()) {
+				// Prefer an IPv4 answer when both families exist; the previous
+				// hostname dial let the standard dialer's address selection do
+				// that, and one validated address must not make the request
+				// depend on an unavailable IPv6 route.
+				chosen = addr
 			}
 		}
-		return nil
+		if !chosen.IsValid() {
+			return "", errors.New("cover dial host has no address")
+		}
+		return net.JoinHostPort(chosen.String(), port), nil
 	}
 }

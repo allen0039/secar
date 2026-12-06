@@ -746,7 +746,7 @@ func TestConsoleRoutesAndIntegrationSettings(t *testing.T) {
 	if pageResponse.StatusCode != http.StatusOK || !bytes.Contains(pageBody, []byte("影片与投递管理台")) {
 		t.Fatalf("console page status=%d body=%q", pageResponse.StatusCode, pageBody)
 	}
-	if csp := pageResponse.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "img-src 'self' data: https:") {
+	if csp := pageResponse.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "img-src 'self' data: https: blob:") {
 		t.Fatalf("console CSP = %q", csp)
 	}
 	if csp := pageResponse.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "media-src 'self' https:") {

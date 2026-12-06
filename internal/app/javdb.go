@@ -480,6 +480,22 @@ func (a *App) EnrichMovieFromJavDB(ctx context.Context, identifier string) (*Enr
 	if err := a.Store.UpsertMovie(ctx, &merged); err != nil {
 		return nil, err
 	}
+	// The fill-only merge keeps the primary cover, so the JavDB image never
+	// reaches movies.cover_url on a movie that already had one. A successful
+	// same-movie enrichment still proves the image belongs to this movie, so
+	// record it as an independent lower-priority candidate; it then remains
+	// available if the primary cover later disappears or starts failing.
+	if rawURL := strings.TrimSpace(candidate.CoverURL); rawURL != "" {
+		source := provider
+		if strings.EqualFold(source, javdbapi.SourceID) {
+			source = "javdb"
+		}
+		if _, err := a.Store.RegisterMovieCoverCandidate(ctx, merged.ID, domain.CoverCandidate{
+			Source: source, URL: rawURL, Referer: coverRefererForURL(candidate.URL), Origin: "auto",
+		}); err != nil {
+			return nil, err
+		}
+	}
 	if candidate.ExternalID != "" {
 		_ = a.Store.UpsertExternalRef(ctx, provider, "movie", candidate.ExternalID, candidate.URL, merged.ID)
 	}

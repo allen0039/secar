@@ -1,0 +1,9 @@
+{
+  "name": "secar-console-browser-check",
+  "private": true,
+  "type": "module",
+  "description": "Playwright check for the checked-in console cover flow",
+  "devDependencies": {
+    "playwright": "1.49.1"
+  }
+}

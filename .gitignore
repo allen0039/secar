@@ -20,4 +20,6 @@ master.key
 /coverage.out
 /coverage.html
 /artifacts/
+/web/console/node_modules/
+/web/console/.browser-evidence/
 .DS_Store

@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -615,6 +616,187 @@ func TestCoverSelectionRejectsUnusableCandidateAndKeepsVersion(t *testing.T) {
 		map[string]any{"candidate_id": goodID, "version": 0}, token)
 	if status != http.StatusConflict {
 		t.Fatalf("stale selection status = %d", status)
+	}
+}
+
+func TestLegacyCrawledCoverSurvivesFirstPrimaryOverwrite(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	ctx := context.Background()
+	movieID := "legacy-upgrade"
+	oldURL := "https://old.avfan.example/legacy.jpg"
+	newURL := "https://new.avfan.example/fresh.jpg"
+	// The v0.3.25 shape: a crawled cover_url with no candidate table row and no
+	// field_authorship at all.
+	if _, err := env.app.Store.DB().ExecContext(ctx, `
+		INSERT INTO movies(id, normalized_code, title, cover_url, metadata_json, created_at, updated_at)
+		VALUES($1, 'LEG-001', 'legacy', $2, '{}'::jsonb, now(), now())`, movieID, oldURL); err != nil {
+		t.Fatal(err)
+	}
+	stub.serve(oldURL, coverPNG(t, 20, 30))
+	stub.serve(newURL, coverPNG(t, 20, 31))
+	stub.failURL(newURL)
+
+	// A normal AVFan discovery write replaces the stored value.
+	update := domain.Movie{
+		ID: movieID, NormalizedCode: "LEG-001", Title: "legacy",
+		SourceID: "avfan", CoverURL: newURL, URL: "https://avfan.example/v/legacy",
+	}
+	if err := env.app.Store.UpsertMovie(ctx, &update); err != nil {
+		t.Fatal(err)
+	}
+	oldID := cover.CandidateID("avfan", oldURL)
+	candidates, err := env.app.Store.MovieCoverCandidates(ctx, movieID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundOld := false
+	for _, candidate := range candidates {
+		if candidate.ID == oldID {
+			foundOld = true
+			if candidate.Source != "avfan" {
+				t.Fatalf("legacy cover attributed to %q, want avfan", candidate.Source)
+			}
+		}
+	}
+	if !foundOld {
+		t.Fatalf("the overwritten cover was not preserved: %#v", candidates)
+	}
+
+	// The new AVFan image fails; the original crawled image still displays.
+	status, _, headers := env.request(t, http.MethodGet, "/api/movies/"+movieID+"/cover", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("fallback cover status = %d", status)
+	}
+	if headers.Get("X-Cover-Candidate") != oldID || headers.Get("X-Cover-Fallback") != "1" {
+		t.Fatalf("fallback headers = candidate %q fallback %q",
+			headers.Get("X-Cover-Candidate"), headers.Get("X-Cover-Fallback"))
+	}
+
+	// Once the new AVFan URL works again it becomes the current cover without a
+	// restart: a successful explicit fetch clears the recorded failure.
+	stub.mu.Lock()
+	delete(stub.fail, newURL)
+	stub.mu.Unlock()
+	newID := cover.CandidateID("avfan", newURL)
+	if status, _, _ := env.request(t, http.MethodGet,
+		"/api/movies/"+movieID+"/cover?candidate="+newID, nil, ""); status != http.StatusOK {
+		t.Fatalf("recovery fetch status = %d", status)
+	}
+	status, _, headers = env.request(t, http.MethodGet, "/api/movies/"+movieID+"/cover", nil, "")
+	if status != http.StatusOK || headers.Get("X-Cover-Candidate") != newID ||
+		headers.Get("X-Cover-Fallback") == "1" {
+		t.Fatalf("recovered cover status=%d candidate=%q fallback=%q",
+			status, headers.Get("X-Cover-Candidate"), headers.Get("X-Cover-Fallback"))
+	}
+}
+
+func TestCoverCardsFallBackAfterExplicitCandidateFailure(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	avfanURL := "https://avfan.example/list-fallback.jpg"
+	importURL := "https://sehuatang.invalid/list-fallback.jpg"
+	movie := domain.Movie{
+		ID: "list-fallback", Title: "list fallback", SourceID: "avfan",
+		CoverURL: avfanURL,
+	}
+	seedCoverMovie(t, env, movie)
+	importID := registerCover(t, env, movie.ID, "import", importURL)
+	stub.serve(importURL, coverPNG(t, 24, 36))
+	stub.failURL(avfanURL)
+
+	status, body, _ := env.request(t, http.MethodGet, "/api/movies/covers?ids="+movie.ID, nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("batch status = %d body = %#v", status, body)
+	}
+	covers, _ := body["covers"].(map[string]any)
+	card, _ := covers[movie.ID].(map[string]any)
+	avfanID := cover.CandidateID("avfan", avfanURL)
+	if card["candidate_id"] != avfanID {
+		t.Fatalf("cold card = %#v, want the higher-priority AVFan candidate", card)
+	}
+	if fallbacks, _ := card["fallbacks"].([]any); len(fallbacks) == 0 {
+		t.Fatalf("batch did not expose a fallback candidate: %#v", card)
+	}
+	imageURL := stringOf(card["url"])
+	status, _, headers := env.request(t, http.MethodGet, imageURL, nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("card image status = %d", status)
+	}
+	if headers.Get("X-Cover-Candidate") != importID || headers.Get("X-Cover-Fallback") != "1" {
+		t.Fatalf("card fallback headers = candidate %q fallback %q",
+			headers.Get("X-Cover-Candidate"), headers.Get("X-Cover-Fallback"))
+	}
+
+	stub.mu.Lock()
+	delete(stub.fail, avfanURL)
+	stub.mu.Unlock()
+	if status, _, _ := env.request(t, http.MethodGet,
+		"/api/movies/"+movie.ID+"/cover?candidate="+avfanID, nil, ""); status != http.StatusOK {
+		t.Fatalf("AVFan recovery fetch status = %d", status)
+	}
+	status, body, _ = env.request(t, http.MethodGet, "/api/movies/covers?ids="+movie.ID, nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("second batch status = %d", status)
+	}
+	covers, _ = body["covers"].(map[string]any)
+	card, _ = covers[movie.ID].(map[string]any)
+	if card["candidate_id"] != avfanID {
+		t.Fatalf("recovered card = %#v, want the AVFan candidate", card)
+	}
+	status, _, headers = env.request(t, http.MethodGet, stringOf(card["url"]), nil, "")
+	if status != http.StatusOK || headers.Get("X-Cover-Candidate") != avfanID || headers.Get("X-Cover-Fallback") == "1" {
+		t.Fatalf("recovered card image status=%d candidate=%q fallback=%q",
+			status, headers.Get("X-Cover-Candidate"), headers.Get("X-Cover-Fallback"))
+	}
+}
+
+func TestCoverFallbackSkipsManyKnownFailedHighPriorityCandidates(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	workingURL := "https://sehuatang.invalid/working.jpg"
+	movie := domain.Movie{ID: "failed-budget", Title: "budget", SourceID: "import"}
+	seedCoverMovie(t, env, movie)
+	workingID := registerCover(t, env, movie.ID, "import", workingURL)
+	stub.serve(workingURL, coverPNG(t, 16, 24))
+	ctx := context.Background()
+	failed := 0
+	for index := 0; index < 5; index++ {
+		rawURL := "https://avfan.example/dead-" + strconv.Itoa(index) + ".jpg"
+		id := registerCover(t, env, movie.ID, "avfan", rawURL)
+		stub.failURL(rawURL)
+		if _, err := env.app.CoverProxy.Fetch(ctx, movie.ID, id, "avfan", rawURL, ""); err == nil {
+			t.Fatalf("dead candidate %d unexpectedly fetched", index)
+		}
+		failed++
+	}
+	status, _, headers := env.request(t, http.MethodGet, "/api/movies/"+movie.ID+"/cover", nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("%d known-failed high-priority candidates exhausted the budget: status=%d", failed, status)
+	}
+	if headers.Get("X-Cover-Candidate") != workingID || stub.callCount(workingURL) == 0 {
+		t.Fatalf("fallback candidate = %q calls=%d", headers.Get("X-Cover-Candidate"), stub.callCount(workingURL))
+	}
+}
+
+func TestCoverSelectionRejectsTruncatedImage(t *testing.T) {
+	env, stub := newCoverEnvironment(t)
+	movie := domain.Movie{ID: "select-truncated", Title: "truncated", SourceID: "avfan"}
+	seedCoverMovie(t, env, movie)
+	full := coverPNG(t, 40, 60)
+	truncated := full[:33] // complete IHDR, no image body or IEND
+	rawURL := "https://img.test/truncated.png"
+	stub.serve(rawURL, truncated)
+	candidateID := registerCover(t, env, movie.ID, "avfan", rawURL)
+	token := env.csrf(t)
+	status, _, _ := env.request(t, http.MethodPost, "/api/movies/"+movie.ID+"/cover/select",
+		map[string]any{"candidate_id": candidateID, "version": 0}, token)
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("truncated candidate status = %d", status)
+	}
+	state, err := env.app.Store.MovieCoverState(context.Background(), movie.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.ManualCandidateID != "" || state.Version != 0 {
+		t.Fatalf("truncated image was saved: %#v", state)
 	}
 }
 

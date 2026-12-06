@@ -65,6 +65,39 @@ func NormalizeSource(source string) string {
 	}
 }
 
+// SourceFromURL is the last-resort attribution for a cover that predates the
+// candidate table and has no stored authorship. Records upgraded from older
+// versions can have a crawled movies.cover_url but no field_authorship and no
+// source id (the movies table has neither a source nor a url column), so the
+// only surviving provenance is the image host itself. Only whole host labels
+// are matched: an unrelated domain that merely contains a source name as a
+// substring must not be attributed to it.
+func SourceFromURL(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "unknown"
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if host == "" {
+		return "unknown"
+	}
+	for _, label := range strings.Split(host, ".") {
+		switch label {
+		case "avfan", "avbase":
+			return "avfan"
+		case "javdb", "jdforrepam":
+			return "javdb"
+		case "sehuatang":
+			return "sehuatang"
+		case "agaghhh", "1080xin", "x1080":
+			return "x1080"
+		case "momo":
+			return "momo"
+		}
+	}
+	return "unknown"
+}
+
 // ImporterSource reports whether an id names an import pipeline rather than the
 // site that hosted an image. MOMO CSV rows are labelled momo by the importer,
 // but their image belongs to the row's source_site; treating the importer name

@@ -349,9 +349,20 @@ func (s *Store) UpsertMovie(ctx context.Context, movie *domain.Movie) error {
 		movie.ID = stableMovieID(*movie)
 	}
 	t := now()
-	_, _, err := upsertMovieQuery(ctx, s.db, movie, t)
+	// The pre-read and the candidate registration belong to the same unit as the
+	// value replacement: a failed write must not leave a preserved candidate for
+	// a cover that was never overwritten, and a failed registration must not
+	// commit the loss of the old image.
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, _, err := upsertMovieQuery(ctx, tx, movie, t); err != nil {
 		return mapError(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	movie.CreatedAt = t
 	movie.UpdatedAt = t
@@ -885,9 +896,29 @@ func upsertMovieQuery(ctx context.Context, execer movieQueryRower, movie *domain
 	if movie.ID == "" {
 		movie.ID = stableMovieID(*movie)
 	}
+	// Rows created before the candidate table existed can carry a crawled
+	// cover_url with no provenance row at all. The upsert below may replace that
+	// value, after which the original image can never be reconstructed. Read the
+	// pre-update value through the same execer (a transaction when the caller
+	// owns one) and keep it as a bounded candidate under its real source.
+	previous, err := existingMovieCoverCandidate(ctx, execer, movie.ID)
+	if err != nil {
+		return movie.ID, false, err
+	}
 	var created bool
 	if err := execer.QueryRowContext(ctx, upsertMovieSQL, movieUpsertArgs(movie, t)...).Scan(&created); err != nil {
 		return movie.ID, false, err
+	}
+	if previous != nil {
+		replaced := true
+		if incoming, ok := movieCoverCandidate(*movie); ok && strings.EqualFold(incoming.URL, previous.URL) {
+			replaced = false
+		}
+		if replaced {
+			if _, err := registerMovieCoverCandidateExec(ctx, execer, movie.ID, *previous); err != nil {
+				return movie.ID, created, err
+			}
+		}
 	}
 	if candidate, ok := movieCoverCandidate(*movie); ok {
 		if _, err := registerMovieCoverCandidateExec(ctx, execer, movie.ID, candidate); err != nil {
@@ -895,6 +926,46 @@ func upsertMovieQuery(ctx context.Context, execer movieQueryRower, movie *domain
 		}
 	}
 	return movie.ID, created, nil
+}
+
+// existingMovieCoverCandidate reconstructs the provenance of the cover value an
+// upsert is about to overwrite. Older records have no field_authorship and no
+// source id, so attribution falls back to the image host; a local /covers
+// mirror is not a remote candidate and is skipped.
+func existingMovieCoverCandidate(ctx context.Context, execer movieQueryRower, movieID string) (*domain.CoverCandidate, error) {
+	var rawURL string
+	var metadataRaw []byte
+	err := execer.QueryRowContext(ctx, `
+		SELECT COALESCE(cover_url,''), COALESCE(metadata_json,'{}'::jsonb)
+		FROM movies WHERE id=$1`, movieID).Scan(&rawURL, &metadataRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" || covermeta.ValidateCoverURL(rawURL) != nil {
+		return nil, nil
+	}
+	metadata := map[string]any{}
+	if len(metadataRaw) > 0 {
+		// Malformed metadata only costs the most precise attribution; the URL
+		// host is still a usable source.
+		_ = json.Unmarshal(metadataRaw, &metadata)
+	}
+	source := covermeta.ResolveImageSource(
+		metadataString(metadata, "field_authorship", "cover_url"),
+		metadataString(metadata, "import", "source_site"),
+		metadataString(metadata, "import_source_site"),
+		covermeta.SourceFromURL(rawURL),
+	)
+	referer := ""
+	if parsed, err := url.Parse(metadataString(metadata, "import", "url")); err == nil &&
+		(parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
+		referer = parsed.Scheme + "://" + parsed.Host + "/"
+	}
+	return &domain.CoverCandidate{Source: source, URL: rawURL, Referer: referer, Origin: "auto"}, nil
 }
 
 // movieCoverCandidate turns the cover value that a discovery, detail, search or
@@ -928,6 +999,9 @@ func movieCoverSource(movie domain.Movie) string {
 		movie.SourceID,
 		metadataString(movie.Metadata, "import", "source_site"),
 		metadataString(movie.Metadata, "import_source_site"),
+		// An upgraded record may have neither authorship nor a loaded source id
+		// on read paths; the image host is then the only surviving attribution.
+		covermeta.SourceFromURL(movie.CoverURL),
 	)
 }
 

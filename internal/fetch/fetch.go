@@ -64,17 +64,26 @@ type Request struct {
 	// proxying refuse private, loopback and link-local targets even when an
 	// upstream redirects to one.
 	URLGuard func(context.Context, *url.URL) error
-	// DialGuard re-checks the address the transport is about to connect to.
-	// URLGuard runs before the request, but DNS can answer differently (or a
-	// redirect can point at a name that changes between the check and the
-	// dial). When set, the request uses a clone of the source transport whose
-	// dialer calls this function with the real host:port.
-	DialGuard func(context.Context, string, string) error
+	// DialGuard validates the address the transport is about to connect to and
+	// returns the concrete address dialing must use. URLGuard runs before the
+	// request, but DNS can answer differently (or a redirect can point at a name
+	// that changes between the check and the dial). Resolving here and dialing
+	// the returned address makes the validated peer the actual peer; the URL
+	// host and TLS server name stay untouched. An empty return keeps the
+	// original address. When set, the request uses a clone of the source
+	// transport whose dialer calls this function with the real host:port.
+	DialGuard func(context.Context, string, string) (string, error)
 	// StripCredentialsOnProxy drops Cookie and Authorization when the route
 	// goes through a configured proxy. An HTTP proxy resolves the origin
 	// itself, so a connect-time address check cannot guarantee the peer; this
 	// explicit policy keeps session credentials off that path.
 	StripCredentialsOnProxy bool
+	// AllowUnverifiedProxyRoute permits a request that sets DialGuard to use a
+	// configured proxy even though the proxy resolves the target itself and the
+	// connect-time check can only see the proxy. It is an explicit security
+	// policy for deployments that trust their proxy; the default refuses such a
+	// route rather than implying the target address was verified.
+	AllowUnverifiedProxyRoute bool
 	// MaxBodyBytes, when positive, overrides the source body limit for
 	// this request only. It lets a large one-off download (for example a
 	// Telegram CSV) use a bigger bound without widening every Telegram call.
@@ -448,6 +457,13 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 			proxied = true
 		}
 	}
+	if req.DialGuard != nil && proxied && !req.AllowUnverifiedProxyRoute {
+		// A proxy resolves the destination itself; the local dialer only sees the
+		// proxy address, so the target policy cannot be enforced. Refusing is the
+		// default: stripping credentials alone does not stop a proxy from reaching
+		// a restricted address.
+		return result(nil, &Error{Kind: NetworkError, Message: "proxied request target cannot be verified"})
+	}
 	if req.StripCredentialsOnProxy && proxied {
 		// An HTTP proxy resolves the destination itself, so a connect-time
 		// address check can only see the proxy. Keep session credentials off
@@ -468,8 +484,16 @@ func (f *Fetcher) execute(ctx context.Context, req Request, state *sourceState, 
 			baseDial = dialer.DialContext
 		}
 		guarded.DialContext = func(dialCtx context.Context, network, address string) (net.Conn, error) {
-			if err := req.DialGuard(dialCtx, network, address); err != nil {
+			dialAddress, err := req.DialGuard(dialCtx, network, address)
+			if err != nil {
 				return nil, err
+			}
+			if strings.TrimSpace(dialAddress) != "" {
+				// Dial the address the guard actually validated. Handing the
+				// original hostname back to the resolver would let a second DNS
+				// answer (or a poisoned cache) select a different peer after the
+				// check, which is the rebinding gap this guard exists to close.
+				address = dialAddress
 			}
 			return baseDial(dialCtx, network, address)
 		}

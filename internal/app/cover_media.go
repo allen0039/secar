@@ -34,6 +34,9 @@ const (
 	// attempt has its own upstream timeout, so a movie with many broken sources
 	// still answers in bounded time.
 	maxCoverAttempts = 4
+	// maxCoverCardFallbacks bounds the extra per-card URLs in the list batch
+	// response. The response is read by every visible card, so it stays small.
+	maxCoverCardFallbacks = 3
 	// coverRequestBudget bounds the whole request, including waiting for a
 	// download slot, the candidate attempts and any local fallback. Without it a
 	// queue of slow upstreams could hold an HTTP handler far longer than one
@@ -89,14 +92,15 @@ type CoverMedia struct {
 // API resolves all visible cards in one query so opening a page cannot turn
 // into three database round-trips per poster.
 type MovieCoverCard struct {
-	MovieID     string `json:"movie_id"`
-	CandidateID string `json:"candidate_id,omitempty"`
-	Source      string `json:"source,omitempty"`
-	SourceLabel string `json:"source_label,omitempty"`
-	Status      string `json:"status"`
-	Version     int64  `json:"version,omitempty"`
-	URL         string `json:"url,omitempty"`
-	Local       bool   `json:"local,omitempty"`
+	MovieID     string   `json:"movie_id"`
+	CandidateID string   `json:"candidate_id,omitempty"`
+	Source      string   `json:"source,omitempty"`
+	SourceLabel string   `json:"source_label,omitempty"`
+	Status      string   `json:"status"`
+	Version     int64    `json:"version,omitempty"`
+	URL         string   `json:"url,omitempty"`
+	Fallbacks   []string `json:"fallbacks,omitempty"`
+	Local       bool     `json:"local,omitempty"`
 }
 
 // firstCollectionImage returns the first usable image from a collected post so
@@ -365,6 +369,20 @@ func (a *App) MovieCoverCards(ctx context.Context, movieIDs []string) (map[strin
 		card.SourceLabel = cover.SourceLabel(chosen.Source)
 		card.Status = chosenStatus
 		card.URL = coverProxyPath(movieID, chosen.ID, snapshot.State.Version)
+		// Give the browser a bounded list of other usable candidates. The cover
+		// endpoint already falls back server-side, but an image can still fail to
+		// decode in the browser (a truncated response, a decoder quirk); the card
+		// must then move on instead of staying a placeholder for the whole page.
+		for _, candidate := range ordered {
+			if candidate.ID == chosen.ID || len(card.Fallbacks) >= maxCoverCardFallbacks {
+				continue
+			}
+			if status, _ := a.CoverProxy.Status(movieID, candidate.ID); status == "failed" {
+				continue
+			}
+			card.Fallbacks = append(card.Fallbacks,
+				coverProxyPath(movieID, candidate.ID, snapshot.State.Version))
+		}
 		cards[movieID] = card
 	}
 	return cards, nil
@@ -391,7 +409,15 @@ func (a *App) SelectMovieCover(ctx context.Context, movieID, candidateID string,
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, coverRequestBudget)
 	defer cancel()
-	if _, err := a.fetchCoverCandidate(checkCtx, snapshot.MovieID, *chosen, false); err != nil {
+	media, err := a.fetchCoverCandidate(checkCtx, snapshot.MovieID, *chosen, false)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCoverCandidateUnusable, err)
+	}
+	// The proxy validates the container while caching; manual confirmation is
+	// stricter and may decode a bounded image end to end. Otherwise a response
+	// with a plausible dimension header but a cut-off body could be saved as the
+	// operator's choice.
+	if _, _, _, err := cover.ValidateCoverData(media.Data); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCoverCandidateUnusable, err)
 	}
 	if _, err := a.Store.RegisterMovieCoverCandidate(ctx, snapshot.MovieID, *chosen); err != nil {
@@ -415,48 +441,81 @@ func (a *App) RestoreAutomaticCover(ctx context.Context, movieID string, expecte
 }
 
 // ServeMovieCover resolves one candidate and returns validated image bytes.
-// The client never supplies a URL, only a candidate id.
+// The client never supplies a URL, only a candidate id. An explicit candidate is
+// still an optimisation, not a promise: when its bytes cannot be produced (a
+// cold cache, an upstream failure or a truncated image), the server falls back
+// through the same bounded, precedence-ordered list the automatic path uses.
+// Candidates already recorded as failed are skipped until the failure TTL
+// expires, so a pile of dead historical URLs cannot consume the attempt budget
+// and hide a working image.
 func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) (*CoverMedia, error) {
 	ctx, cancel := context.WithTimeout(ctx, coverRequestBudget)
 	defer cancel()
 	candidateID = strings.TrimSpace(candidateID)
+	var snapshot *store.CoverSnapshot
+	var lastErr error
+	attempts := 0
+	triedExplicit := ""
 	if candidateID != "" {
 		candidate, err := a.Store.MovieCoverCandidate(ctx, movieID, candidateID)
-		if err == nil {
+		switch {
+		case err == nil:
 			// A candidate recorded by an older version can still carry an alias or
 			// the import pipeline name; resolve it before request headers are
 			// chosen, exactly as the read-only snapshot does for the panel.
 			candidate.Source = covermeta.NormalizeSource(candidate.Source)
 			if candidate.Source == "momo" || candidate.Source == "import" {
-				if snapshot, snapErr := a.Store.MovieCoverSnapshot(ctx, movieID); snapErr == nil {
+				if snap, snapErr := a.Store.MovieCoverSnapshot(ctx, movieID); snapErr == nil {
 					candidate.Source = covermeta.ResolveImageSource(candidate.Source,
-						metadataValueString(snapshot.Metadata, "import", "source_site"),
-						metadataValueString(snapshot.Metadata, "import_source_site"))
+						metadataValueString(snap.Metadata, "import", "source_site"),
+						metadataValueString(snap.Metadata, "import_source_site"))
 				}
 			}
-			return a.fetchCoverCandidate(ctx, movieID, *candidate, false)
-		}
-		if !errors.Is(err, store.ErrNotFound) {
+			attempts++
+			if media, fetchErr := a.fetchCoverCandidate(ctx, movieID, *candidate, false); fetchErr == nil {
+				return media, nil
+			} else {
+				lastErr = fetchErr
+			}
+			triedExplicit = candidate.ID
+			if snapshot, err = a.Store.MovieCoverSnapshot(ctx, movieID); err != nil {
+				return nil, err
+			}
+		case errors.Is(err, store.ErrNotFound):
+			// The candidate may be the traceable legacy or screenshot URL that the
+			// panel showed before anything was persisted. Resolving it in memory
+			// keeps preview read-only; confirmation is what stores it.
+			if snapshot, err = a.Store.MovieCoverSnapshot(ctx, movieID); err != nil {
+				return nil, err
+			}
+			transient := a.coverCandidates(ctx, snapshot, true)
+			found := false
+			for index := range transient {
+				if transient[index].ID != candidateID {
+					continue
+				}
+				found = true
+				attempts++
+				if media, fetchErr := a.fetchCoverCandidate(ctx, movieID, transient[index], false); fetchErr == nil {
+					return media, nil
+				} else {
+					lastErr = fetchErr
+				}
+				triedExplicit = transient[index].ID
+				break
+			}
+			if !found {
+				return nil, err
+			}
+		default:
 			return nil, err
 		}
-		// The candidate may be the traceable legacy or screenshot URL that the
-		// panel showed before anything was persisted. Resolving it in memory
-		// keeps preview read-only; confirmation is what stores it.
-		snapshot, snapshotErr := a.Store.MovieCoverSnapshot(ctx, movieID)
-		if snapshotErr != nil {
-			return nil, snapshotErr
-		}
-		transient := a.coverCandidates(ctx, snapshot, true)
-		for index := range transient {
-			if transient[index].ID == candidateID {
-				return a.fetchCoverCandidate(ctx, movieID, transient[index], false)
-			}
-		}
-		return nil, err
 	}
-	snapshot, err := a.Store.MovieCoverSnapshot(ctx, movieID)
-	if err != nil {
-		return nil, err
+	if snapshot == nil {
+		var err error
+		if snapshot, err = a.Store.MovieCoverSnapshot(ctx, movieID); err != nil {
+			return nil, err
+		}
 	}
 	candidates := a.coverCandidates(ctx, snapshot, false)
 	ordered := a.orderCoverCandidates(snapshot, candidates)
@@ -468,12 +527,22 @@ func (a *App) ServeMovieCover(ctx context.Context, movieID, candidateID string) 
 		return nil, ErrCoverUnavailable
 	}
 	selectedID := ordered[0].ID
-	var lastErr error
 	for index := range ordered {
-		if index >= maxCoverAttempts || ctx.Err() != nil {
+		if attempts >= maxCoverAttempts || ctx.Err() != nil {
 			break
 		}
 		candidate := ordered[index]
+		if candidate.ID == triedExplicit {
+			continue
+		}
+		// A recent failure is a fact, not a hint: retrying it inside the same
+		// request would spend the budget on an image the proxy just rejected.
+		// Status becomes unknown again when the TTL expires, which is how a
+		// recovered source is picked up without restarting anything.
+		if status, _ := a.CoverProxy.Status(snapshot.MovieID, candidate.ID); status == "failed" {
+			continue
+		}
+		attempts++
 		media, fetchErr := a.fetchCoverCandidate(ctx, snapshot.MovieID, candidate, candidate.ID != selectedID)
 		if fetchErr == nil {
 			return media, nil
@@ -519,6 +588,18 @@ func metadataValueString(metadata map[string]any, path ...string) string {
 	}
 	text, _ := current.(string)
 	return text
+}
+
+// coverRefererForURL returns the page origin recorded on a provider result. It
+// is the best available Referer when a candidate is registered independently of
+// the movie row (for example a JavDB detail cover that lost the fill-only merge
+// because the primary cover was already set).
+func coverRefererForURL(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host + "/"
 }
 
 func coverProxyPath(movieID, candidateID string, version int64) string {
@@ -669,11 +750,29 @@ func (a *App) coverRequestHeaders(source, referer, rawURL string) map[string]str
 			baseURL = strings.TrimRight(settings.JavDBBaseURL, "/") + "/"
 		}
 		cookie = settings.JavDBCookie
-	case "sehuatang", "agaghhh", "x1080":
+	case "sehuatang":
 		if strings.TrimSpace(settings.SehuatangBaseURL) != "" {
 			baseURL = strings.TrimRight(settings.SehuatangBaseURL, "/") + "/"
 		}
 		cookie = settings.SehuatangCookie
+	case "agaghhh":
+		// x1080/AGAGHHH is its own image site. Using the Sehuatang base URL put
+		// the wrong Referer on every request; the configured source is the
+		// authoritative page origin. There is no AGAGHHH cookie setting.
+		if configured := sourceBaseURL(a.Config, "agaghhh"); configured != "" {
+			baseURL = strings.TrimRight(configured, "/") + "/"
+		}
+	case "x1080":
+		// A legacy alias may still arrive as x1080; prefer a source configured
+		// under that exact id, then the AGAGHHH source it belongs to. It must
+		// never inherit Sehuatang's Referer or cookie.
+		configured := sourceBaseURL(a.Config, "x1080")
+		if configured == "" {
+			configured = sourceBaseURL(a.Config, "agaghhh")
+		}
+		if configured != "" {
+			baseURL = strings.TrimRight(configured, "/") + "/"
+		}
 	}
 	headers := map[string]string{}
 	if strings.TrimSpace(baseURL) != "" {

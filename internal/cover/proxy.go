@@ -43,6 +43,13 @@ type Proxy struct {
 	// for deployments that intentionally proxy a LAN-hosted image server; the
 	// shipped configuration leaves it false.
 	AllowPrivate bool
+	// AllowProxiedTarget permits cover downloads through a configured HTTP
+	// proxy. A proxy resolves the destination itself, so the connect-time dial
+	// guard only sees the proxy and cannot verify the target; treating that as
+	// acceptable is an explicit trust decision. The shipped configuration
+	// leaves it false and refuses the route instead of assuming the target was
+	// checked.
+	AllowProxiedTarget bool
 
 	initOnce sync.Once
 	slots    chan struct{}
@@ -185,11 +192,13 @@ func (p *Proxy) fetchUpstream(ctx context.Context, movieID, candidateID, source,
 		ProtectRedirect: true,
 		URLGuard:        URLGuard(p.AllowPrivate),
 		DialGuard:       GuardDial(p.AllowPrivate),
-		// Cookies are only sent to an explicitly allowed HTTPS origin; an HTTP
-		// proxy would resolve the target itself, so this is the explicit policy
-		// for a route whose connect address cannot be verified.
-		StripCredentialsOnProxy: true,
-		MaxBodyBytes:            p.MaxBytes,
+		// Cookies are only sent to an explicitly allowed HTTPS origin. A route
+		// through an HTTP proxy resolves the target itself, so the connect-time
+		// guard cannot verify the peer. Such a route is refused unless the
+		// deployment has explicitly opted into a trusted proxy.
+		StripCredentialsOnProxy:   true,
+		AllowUnverifiedProxyRoute: p.AllowProxiedTarget,
+		MaxBodyBytes:              p.MaxBytes,
 	})
 	if err != nil {
 		p.recordFailure(movieID, candidateID, err.Error())
