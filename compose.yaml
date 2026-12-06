@@ -56,8 +56,8 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        MGB_VERSION: ${MGB_VERSION:-0.3.24}
-    image: ${MGB_IMAGE:-ghcr.io/allen0039/secar:0.3.24}
+        MGB_VERSION: ${MGB_VERSION:-0.3.25}
+    image: ${MGB_IMAGE:-ghcr.io/allen0039/secar:0.3.25}
     restart: unless-stopped
     mem_limit: ${MGB_APP_MEM_LIMIT:-0}
     init: true
